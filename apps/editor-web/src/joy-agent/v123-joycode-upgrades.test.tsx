@@ -19,6 +19,7 @@ import {
 import type { JoyCodeProjectSessionNativeHost } from '../joy-code-session-native-adapter.js';
 import { acpLiveTurnStore } from './acp-live-turn-store.js';
 import { acpSelectionStore } from './acp-selection-store.js';
+import { loadAcpInstalledAgents } from './ui/AcpHarnessesAccordion.js';
 import { createJoyCodeSessionCoordinator } from './session-coordinator.js';
 import {
   deriveCleanConversationTitle,
@@ -900,5 +901,222 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('passes autoApprove to desktop.acp.prompt, coalesces burst stream deltas per animation frame, and preserves interrupted tool timeline on cancel (S2-ui, S8-ui, P3-2)', async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    const rafMap = new Map<number, FrameRequestCallback>();
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafMap.set(id, cb);
+      rafQueue.push(cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      rafMap.delete(id);
+    }) as typeof cancelAnimationFrame;
+    try {
+      const harness = installAcpBridgeMock();
+      acpSelectionStore.select({
+        agentId: 'grok',
+        agentName: 'Grok Build',
+        modelOptionId: 'grok-4.7',
+        modelName: 'Grok 4.7',
+        reasoningEffort: 'high',
+        writeApprovalPolicy: 'auto-apply-reversible',
+        autoApprove: true,
+      });
+
+      const storage = memoryStorage();
+      const project = buildReferenceSpikeProject();
+      const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+      activeContainer = document.createElement('div');
+      document.body.append(activeContainer);
+      activeRoot = createRoot(activeContainer);
+
+      act(() => {
+        activeRoot!.render(
+          <AgentPanel
+            project={project}
+            selectedClipIds={[]}
+            playheadUs={0}
+            agentContext={buildEditorContext(project)}
+            onUndo={() => undefined}
+            session={session}
+            settings={DEFAULT_AGENT_POLICY}
+            storage={storage as never}
+            creativeBriefOptedIn
+          />,
+        );
+      });
+
+      typeAndSend(activeContainer, 'Batch edit and render');
+      const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt')!;
+      const payload = promptCall.payload as {
+        requestId: string;
+        conversationId: string;
+        autoApprove?: boolean;
+      };
+      // S8-ui: autoApprove passed directly on prompt payload.
+      expect(payload.autoApprove).toBe(true);
+
+      // S2-ui: burst of 10 streamed tokens inside 1 frame coalesces to 1 leading + 1 trailing flush.
+      let storeCommits = 0;
+      const unsubCount = acpLiveTurnStore.subscribe(() => {
+        storeCommits += 1;
+      });
+      act(() => {
+        for (let i = 0; i < 10; i += 1) {
+          harness.emitStream({
+            requestId: payload.requestId,
+            type: 'part',
+            kind: 'text',
+            text: `tok${i} `,
+          });
+        }
+      });
+      // Only 1 leading flush happened during the burst of 10 tokens!
+      expect(storeCommits).toBe(1);
+      // Flush scheduled animation frame -> coalesced trailing flush delivers all 10 tokens.
+      act(() => {
+        for (const [id, cb] of [...rafMap.entries()]) {
+          rafMap.delete(id);
+          cb(16);
+        }
+      });
+      expect(storeCommits).toBe(2);
+      expect(acpLiveTurnStore.getActiveTurn(payload.conversationId)?.text).toBe(
+        'tok0 tok1 tok2 tok3 tok4 tok5 tok6 tok7 tok8 tok9 ',
+      );
+      unsubCount();
+
+      // P3-2: Start a tool and cancel before it finishes -> interrupted tool timeline is preserved in completed turn meta!
+      act(() => {
+        harness.emitUi({
+          kind: 'tool-call',
+          conversationId: payload.conversationId,
+          requestId: payload.requestId,
+          toolCall: {
+            callId: 'tc-interrupted-1',
+            title: 'Bash',
+            status: 'in_progress',
+            input: { command: 'node render.mjs' },
+          },
+        });
+      });
+      const stopBtn = activeContainer.querySelector<HTMLButtonElement>(
+        'button[data-composer-action="stop"]',
+      )!;
+      act(() => stopBtn.click());
+
+      const snap = acpLiveTurnStore.getSnapshot();
+      const savedMetas = Object.values(snap.completedMetaByMessageId);
+      expect(savedMetas.length).toBeGreaterThanOrEqual(1);
+      const latestMeta = savedMetas[savedMetas.length - 1]!;
+      expect(
+        latestMeta.timeline?.some((seg) => seg.kind === 'tool' && seg.id === 'tc-interrupted-1'),
+      ).toBe(true);
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('keeps writeApprovalPolicy separate from autoApprove on desktop.acp.prompt and syncs desktop.acp.set-auto-approve live mid-turn (P1-1, P2-2)', async () => {
+    const harness = installAcpBridgeMock();
+    // Policy separation: writeApprovalPolicy='auto-apply-reversible' WITHOUT autoApprove=true
+    // MUST send autoApprove: false on desktop.acp.prompt while keeping configOverrides.writeApprovalPolicy.
+    acpSelectionStore.select({
+      agentId: 'grok',
+      agentName: 'Grok Build',
+      modelOptionId: 'grok-4.7',
+      modelName: 'Grok 4.7',
+      writeApprovalPolicy: 'auto-apply-reversible',
+      autoApprove: false,
+    });
+
+    const storage = memoryStorage();
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    activeContainer = document.createElement('div');
+    document.body.append(activeContainer);
+    activeRoot = createRoot(activeContainer);
+
+    act(() => {
+      activeRoot!.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={storage as never}
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    typeAndSend(activeContainer, 'Apply reversible edit');
+    const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt')!;
+    const payload = promptCall.payload as {
+      requestId: string;
+      conversationId: string;
+      autoApprove?: boolean;
+      configOverrides?: Record<string, string>;
+    };
+    expect(payload.autoApprove).toBe(false);
+    expect(payload.configOverrides?.writeApprovalPolicy).toBe('auto-apply-reversible');
+
+    // Emit permission request mid-turn and click approval card "Auto Approve" ->
+    // MUST invoke desktop.acp.set-auto-approve with { conversationId, enabled: true }.
+    act(() => {
+      harness.emitUi({
+        kind: 'permission-request',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        permissionId: 'perm-mid-1',
+        callId: 'tc-mid-1',
+        title: 'joy_edit: clip.add',
+        toolKind: 'edit',
+      });
+    });
+    const autoApproveBtn = activeContainer.querySelector<HTMLButtonElement>(
+      '.joy-code-approval-actions button.is-auto-approve',
+    )!;
+    expect(autoApproveBtn).not.toBeNull();
+    act(() => autoApproveBtn.click());
+
+    expect(
+      harness.invokeCalls
+        .filter((c) => c.channel === 'desktop.acp.set-auto-approve')
+        .map((c) => c.payload),
+    ).toEqual([{ conversationId: payload.conversationId, enabled: true }]);
+
+    // Clicking the composer Auto Approve pill mid-turn revokes immediately via desktop.acp.set-auto-approve.
+    const composerPill = activeContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-auto-approve-pill"]',
+    )!;
+    expect(composerPill).not.toBeNull();
+    act(() => composerPill.click());
+
+    expect(
+      harness.invokeCalls
+        .filter((c) => c.channel === 'desktop.acp.set-auto-approve')
+        .map((c) => c.payload),
+    ).toEqual([
+      { conversationId: payload.conversationId, enabled: true },
+      { conversationId: payload.conversationId, enabled: false },
+    ]);
+
+    // P2-2: loadAcpInstalledAgents forwards { forceRefresh } to desktop.acp.list-agents.
+    await loadAcpInstalledAgents(true);
+    expect(
+      harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.list-agents').at(-1)?.payload,
+    ).toEqual({ forceRefresh: true });
   });
 });

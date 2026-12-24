@@ -47,6 +47,7 @@ import { buildContextMenuDescriptors } from './context-menu-builder.js';
 import { createHostHealth, createWorkerSupervisor } from './worker-supervisor.js';
 import { resolveWorkerEntry } from './worker-entry.js';
 import { HEADLESS_RENDER_ARGUMENT, startHeadlessRender } from './headless-render.js';
+import { executeNativeLiveHeadlessRender } from './live-headless-render.js';
 import { installGpuEncodeFallback } from './gpu-encode-fallback.js';
 import { localMediaResponse } from './local-media-response.js';
 import { createIpcHandlers, dispatchIpcRequest } from './ipc-handlers.js';
@@ -897,7 +898,61 @@ if (invalidManagedProfile) {
     localDatabase.projectHeads,
     localDatabase.projectDocuments,
   );
-  const folderControl = createProjectFolderControl(folderWorker);
+  // S7: Cache bound folder roots & project dirs in memory instead of opening/closing SQLite on every call.
+  const boundFolderRootCache = new Map<string, string>();
+  let cachedProjectDirs: string[] | null = null;
+  const invalidateFolderCatalogCache = (projectId?: string): void => {
+    cachedProjectDirs = null;
+    if (projectId !== undefined) {
+      boundFolderRootCache.delete(projectId);
+    } else {
+      boundFolderRootCache.clear();
+    }
+  };
+  const rawFolderControl = createProjectFolderControl(folderWorker);
+  const folderControl: typeof rawFolderControl = {
+    ...rawFolderControl,
+    create: async (...args) => {
+      const res = await rawFolderControl.create(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    duplicate: async (...args) => {
+      const res = await rawFolderControl.duplicate(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    registerSelected: async (...args) => {
+      const res = await rawFolderControl.registerSelected(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    softTrashFolder: async (...args) => {
+      const res = await rawFolderControl.softTrashFolder(...args);
+      invalidateFolderCatalogCache(args[0]);
+      return res;
+    },
+    restoreTrashedFolder: async (...args) => {
+      const res = await rawFolderControl.restoreTrashedFolder(...args);
+      invalidateFolderCatalogCache(args[0]);
+      return res;
+    },
+    permanentlyDeleteTrashedFolder: async (...args) => {
+      const res = await rawFolderControl.permanentlyDeleteTrashedFolder(...args);
+      invalidateFolderCatalogCache(args[0]);
+      return res;
+    },
+    rebuildLibraryIndex: async () => {
+      const res = await rawFolderControl.rebuildLibraryIndex();
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    close: async (projectId) => {
+      const res = await rawFolderControl.close(projectId);
+      invalidateFolderCatalogCache(projectId);
+      return res;
+    },
+  };
   const waveformPeaks = createWaveformPeakIpc({
     cache: new WaveformPeakCache(
       join(paths.mediaRoot, 'waveform-peaks'),
@@ -925,7 +980,7 @@ if (invalidManagedProfile) {
     catalogPath: paths.databaseFile,
     projectsRoot,
   });
-  const folderPackageImport = createNativeFolderPackageImport({
+  const rawFolderPackageImport = createNativeFolderPackageImport({
     worker: folderPackageWorker,
     choosePackage: async () => {
       const win = mainWindow;
@@ -937,14 +992,28 @@ if (invalidManagedProfile) {
       return !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : undefined;
     },
   });
+  const folderPackageImport: typeof rawFolderPackageImport = {
+    ...rawFolderPackageImport,
+    invoke: async (...args) => {
+      const res = await rawFolderPackageImport.invoke(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+  };
   const acpSkillCoordinator = createDesktopSkillCoordinator();
   let lastExportDirectory: string | undefined;
   const resolveBoundProjectFolderRoot = (targetProjectId: string): string | undefined => {
+    const cached = boundFolderRootCache.get(targetProjectId);
+    if (cached !== undefined) return cached;
     try {
       const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
       try {
         const disposition = catalog.projectDisposition(targetProjectId);
-        return disposition.kind === 'bound' ? disposition.record.root : undefined;
+        if (disposition.kind === 'bound') {
+          boundFolderRootCache.set(targetProjectId, disposition.record.root);
+          return disposition.record.root;
+        }
+        return undefined;
       } finally {
         catalog.close();
       }
@@ -1029,11 +1098,60 @@ if (invalidManagedProfile) {
         folderPorts.heads.commit(request as Parameters<typeof folderPorts.heads.commit>[0]),
     },
     resolveProjectFolderRoot: (projectId) => resolveBoundProjectFolderRoot(projectId),
+    importLocalFile: async (input) => {
+      const res = (await folderControl.importLocalFile(input.projectId, {
+        filePath: input.filePath,
+        assetId: input.assetId,
+        expectedRevision: input.expectedRevision,
+        mediaKind: input.kind,
+        displayName: input.displayName,
+        mimeType: input.mimeType,
+      })) as Record<string, unknown> | undefined;
+      if (
+        res &&
+        res['kind'] === 'imported' &&
+        typeof res['sha256'] === 'string' &&
+        typeof res['bytes'] === 'number'
+      ) {
+        return {
+          ok: true,
+          assetId: typeof res['assetId'] === 'string' ? res['assetId'] : input.assetId,
+          sha256: res['sha256'],
+          bytes: res['bytes'],
+          stagedPath:
+            typeof res['stagedPath'] === 'string'
+              ? res['stagedPath']
+              : join(input.folderRoot, 'assets', `${res['sha256']}.bin`),
+        };
+      }
+      return {
+        ok: false,
+        error: `Worker local file import failed (${String(res?.['kind'] ?? 'unavailable')}).`,
+      };
+    },
     stageFolderAsset: (input) =>
       stageLiveMcpFolderAsset({
         ...input,
         restoreStream: (targetProjectId, request, mode) =>
           folderControl.restoreStream(targetProjectId, request, mode),
+      }),
+    runHeadlessRender: (input) =>
+      executeNativeLiveHeadlessRender(input, {
+        databasePath: paths.databaseFile,
+        readHead: async (targetProjectId) => {
+          const head = (await folderPorts.heads.readHead(targetProjectId)) as unknown as
+            LiveProjectHeadLike | undefined;
+          return head && head.bundle
+            ? { projectId: targetProjectId, revision: head.revision, bundle: head.bundle }
+            : undefined;
+        },
+        resolveElectronLaunch: () => ({
+          command: process.execPath,
+          prefixArgs: app.isPackaged
+            ? []
+            : [path.resolve(dirname(fileURLToPath(import.meta.url)), '../..')],
+        }),
+        tempRoot: app.getPath('temp'),
       }),
     registerLocalAsset: (asset, filePath) => {
       localDatabase.localAssets.registerStored(asset as never, filePath);
@@ -1054,6 +1172,7 @@ if (invalidManagedProfile) {
     acpBindings: localDatabase.acpBindings,
     profileId: () => telegramProfileId,
     projectDirs: () => {
+      if (cachedProjectDirs !== null) return cachedProjectDirs;
       const dirs = configuredProjectsRoot ? [configuredProjectsRoot] : [];
       try {
         const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
@@ -1067,6 +1186,7 @@ if (invalidManagedProfile) {
       } catch {
         /* fallback to configuredProjectsRoot */
       }
+      cachedProjectDirs = dirs;
       return dirs;
     },
     liveMcpBridge: () => liveMcpBridge,
@@ -2015,9 +2135,18 @@ if (invalidManagedProfile) {
       waveformPeaks.revoke(waveformPage);
       waveformPage = {};
     };
-    didStartLoadingHandlers.push(replaceAgentStreamPage);
-    rendererGoneHandlers.push(replaceAgentStreamPage);
-    windowClosedHandlers.push(replaceAgentStreamPage);
+    didStartLoadingHandlers.push(() => {
+      invalidateFolderCatalogCache();
+      replaceAgentStreamPage();
+    });
+    rendererGoneHandlers.push(() => {
+      invalidateFolderCatalogCache();
+      replaceAgentStreamPage();
+    });
+    windowClosedHandlers.push(() => {
+      invalidateFolderCatalogCache();
+      replaceAgentStreamPage();
+    });
     const cancelPairedTitle = () => {
       if (mainWindow === win) pairedTitle.cancel();
     };

@@ -96,13 +96,23 @@ export function prepareTextTemplateInsertion(
         resolvedText,
       ),
       y:
-        placement === 'top' || placement === 'upper'
-          ? visualComposition.height * 0.2
-          : placement === 'bottom'
-            ? visualComposition.height * 0.8
-            : placement === 'lower-third'
-              ? visualComposition.height * 0.72
-              : visualComposition.height / 2,
+        visualComposition.height > visualComposition.width
+          ? placement === 'top'
+            ? (visualComposition.height * 240) / 1920
+            : placement === 'upper'
+              ? (visualComposition.height * 320) / 1920
+              : placement === 'lower-third'
+                ? (visualComposition.height * 1320) / 1920
+                : placement === 'bottom'
+                  ? (visualComposition.height * 1360) / 1920
+                  : visualComposition.height / 2
+          : placement === 'top' || placement === 'upper'
+            ? visualComposition.height * 0.2
+            : placement === 'bottom'
+              ? visualComposition.height * 0.8
+              : placement === 'lower-third'
+                ? visualComposition.height * 0.72
+                : visualComposition.height / 2,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,

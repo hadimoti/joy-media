@@ -117,6 +117,46 @@ describe('text template insertion', () => {
     }
   });
 
+  it('aligns 9:16 portrait placement presets with CLI & Live MCP safe-zone Y coordinates (P2-2)', () => {
+    const timeline = emptySpikeProject({ trackCount: 1, durationUs: 24_000_000 });
+    const root = INITIAL_EDITOR_PROJECT.rootCompositionId;
+    const portrait = {
+      ...INITIAL_EDITOR_PROJECT,
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        [root]: {
+          ...INITIAL_EDITOR_PROJECT.compositions[root]!,
+          width: 1080,
+          height: 1920,
+        },
+      },
+    };
+    const template = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
+    const expected: ReadonlyArray<
+      readonly ['top' | 'upper' | 'center' | 'lower-third' | 'bottom', number]
+    > = [
+      ['top', 240],
+      ['upper', 320],
+      ['center', 960],
+      ['lower-third', 1320],
+      ['bottom', 1360],
+    ];
+    for (const [preset, expectedY] of expected) {
+      const prepared = prepareTextTemplateInsertion(
+        timeline,
+        portrait,
+        template,
+        0,
+        `p2-${preset}`,
+        undefined,
+        preset,
+      );
+      expect(prepared?.document.visualObjects[prepared.inserted.objectId]?.transform.y).toBe(
+        expectedY,
+      );
+    }
+  });
+
   it('creates a native object, clip binding, and timeline item as one compound edit', () => {
     const session = new EditorSession(
       memoryStorage(),

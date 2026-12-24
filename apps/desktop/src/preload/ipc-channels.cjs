@@ -56,6 +56,7 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.acp.steer',
   'desktop.acp.cancel',
   'desktop.acp.permission',
+  'desktop.acp.set-auto-approve',
   'desktop.acp.bindings.inspect',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',

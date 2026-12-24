@@ -3715,3 +3715,89 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(refusedMismatch).toMatchObject({ ok: false, code: 'wrong-project' });
   });
 });
+
+describe('P2-4: qualifyWin32Drive caching & transient DriveFormat handling', () => {
+  it('does not poison cache when DriveFormat is empty or probe throws, and caches definite formats', async () => {
+    const { qualifyWin32Drive } = await import('./project-folder-store.js');
+    const cache = new Map<string, boolean>();
+    let calls = 0;
+
+    // Transient empty DriveFormat (e.g. BitLocker-locked or unready drive) -> false, NOT cached
+    expect(
+      qualifyWin32Drive(
+        'E:',
+        () => {
+          calls += 1;
+          return ':3';
+        },
+        cache,
+      ),
+    ).toBe(false);
+    expect(cache.has('E:')).toBe(false);
+
+    // Probe error -> false, NOT cached
+    expect(
+      qualifyWin32Drive(
+        'E:',
+        () => {
+          calls += 1;
+          throw new Error('drive locked');
+        },
+        cache,
+      ),
+    ).toBe(false);
+    expect(cache.has('E:')).toBe(false);
+
+    // Subsequent unlock returning NTFS:3 succeeds and caches true
+    expect(
+      qualifyWin32Drive(
+        'e:',
+        () => {
+          calls += 1;
+          return 'NTFS:3';
+        },
+        cache,
+      ),
+    ).toBe(true);
+    expect(cache.get('E:')).toBe(true);
+    expect(calls).toBe(3);
+
+    // Cached hit avoids re-probing
+    expect(
+      qualifyWin32Drive(
+        'E:',
+        () => {
+          calls += 1;
+          return 'FAT32:2';
+        },
+        cache,
+      ),
+    ).toBe(true);
+    expect(calls).toBe(3);
+
+    // Definite non-NTFS / removable drive caches false
+    let removableCalls = 0;
+    expect(
+      qualifyWin32Drive(
+        'F:',
+        () => {
+          removableCalls += 1;
+          return 'exFAT:2';
+        },
+        cache,
+      ),
+    ).toBe(false);
+    expect(cache.get('F:')).toBe(false);
+    expect(
+      qualifyWin32Drive(
+        'F:',
+        () => {
+          removableCalls += 1;
+          return 'NTFS:3';
+        },
+        cache,
+      ),
+    ).toBe(false);
+    expect(removableCalls).toBe(1);
+  });
+});

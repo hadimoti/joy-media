@@ -26,6 +26,8 @@ const result = await build({
   absWorkingDir: repoRoot,
   entryPoints: [resolve(cliRoot, 'src', 'bin.ts')],
   bundle: true,
+  minify: true,
+  treeShaking: true,
   platform: 'node',
   target: 'node22',
   format: 'esm',

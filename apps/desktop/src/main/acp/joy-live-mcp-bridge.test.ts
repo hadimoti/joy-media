@@ -2565,4 +2565,429 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       ),
     ).toBe(true);
   });
+
+  it('S1, S4, S6, S7 & P3-3: executes atomic batched joy_edit operations[] in 1 readHead/1 commit/1 undo, supports zero-blocking importLocalFile, joy_render, compact header, and joy.timeline.clipObjects.v1', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createHash } = await import('node:crypto');
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'joy-live-s1-batch-'));
+    try {
+      const folderRoot = join(tmpRoot, 'batch-proj-aaaaaaaaaaaaaaaa.joyproj');
+      mkdirSync(join(folderRoot, 'assets'), { recursive: true });
+      const wavPath = join(tmpRoot, 'score.wav');
+      const wavBytes = Buffer.from('RIFF....WAVEfmt batched-speed-test');
+      const wavSha = createHash('sha256').update(wavBytes).digest('hex');
+      writeFileSync(wavPath, wavBytes);
+
+      const coordinator = createDesktopSkillCoordinator();
+      coordinator.bindWindow({
+        windowId: 201,
+        title: 'JOY Media — Batch Speed',
+        projectId: 'proj-batch-speed',
+        workspaceState: 'Writable',
+        browserWindow: createMockWindow(),
+      });
+
+      let currentHead: LiveProjectHeadLike = {
+        projectId: 'proj-batch-speed',
+        revision: 'rev-1',
+        bundle: {
+          visual: {
+            schemaVersion: 1,
+            id: 'proj-batch-speed',
+            title: 'Batch Speed',
+            rootCompositionId: 'root',
+            assets: {},
+            visualObjects: {
+              'legacy-text-obj': {
+                id: 'legacy-text-obj',
+                kind: 'text',
+                text: 'Legacy Clip Map',
+                transform: {
+                  x: 540,
+                  y: 960,
+                  scaleX: 1,
+                  scaleY: 1,
+                  rotationDeg: 0,
+                  opacity: 1,
+                  crop: { left: 0, top: 0, right: 0, bottom: 0 },
+                },
+              },
+            },
+            variables: {},
+            markers: [],
+            captionDocuments: {},
+            pluginData: {
+              'joy.timeline.clipObjects.v1': {
+                'legacy-clip-1': 'legacy-text-obj',
+              },
+            },
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                pixelAspectRatio: { num: 1, den: 1 },
+                frameRate: { num: 30, den: 1 },
+                durationUs: 10_000_000,
+                tracks: [
+                  {
+                    id: 'track-v1',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'V1',
+                    order: 1,
+                    enabled: true,
+                    locked: false,
+                    clips: [
+                      {
+                        id: 'legacy-clip-1',
+                        kind: 'video',
+                        assetId: 'joy.text:clean-title',
+                        startUs: 0,
+                        durationUs: 1_000_000,
+                        sourceInUs: 0,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+          timeline: {
+            schemaVersion: 0,
+            id: 'proj-batch-speed',
+            title: 'Batch Speed',
+            rootCompositionId: 'root',
+            compositions: {
+              root: {
+                id: 'root',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 10_000_000,
+                tracks: [
+                  {
+                    id: 'track-v1',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'V1',
+                    order: 1,
+                    enabled: true,
+                    locked: false,
+                    clips: [
+                      {
+                        id: 'legacy-clip-1',
+                        kind: 'video',
+                        assetId: 'joy.text:clean-title',
+                        startUs: 0,
+                        durationUs: 1_000_000,
+                        sourceInUs: 0,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+
+      let readCount = 0;
+      let commitCount = 0;
+      let notifyCount = 0;
+      let importLocalFileCalls = 0;
+      let legacyStageCalls = 0;
+
+      const execRpc = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: tmpRoot,
+        resolveProjectFolderRoot: () => folderRoot,
+        importLocalFile: async (input) => {
+          importLocalFileCalls += 1;
+          const dest = join(folderRoot, 'assets', `${wavSha}.bin`);
+          writeFileSync(dest, wavBytes);
+          return {
+            ok: true,
+            assetId: input.assetId,
+            sha256: wavSha,
+            bytes: wavBytes.byteLength,
+            stagedPath: dest,
+          };
+        },
+        stageFolderAsset: async () => {
+          legacyStageCalls += 1;
+          return { ok: true };
+        },
+        runHeadlessRender: async (input) => ({
+          outputPath: input.outputPath,
+          durationSec: 24,
+          bytes: 1_048_576,
+          width: input.width ?? 1080,
+          height: input.height ?? 1920,
+          fps: input.fps ?? 30,
+        }),
+        onHeadCommitted: () => {
+          notifyCount += 1;
+        },
+        heads: {
+          readHead: async () => {
+            readCount += 1;
+            return currentHead;
+          },
+          commit: async (req) => {
+            commitCount += 1;
+            const bundle = req.bundle as { visual: unknown; timeline: unknown };
+            expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+            expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+            const nextRev = `rev-${Number(currentHead.revision.split('-')[1]) + 1}`;
+            currentHead = {
+              projectId: req.projectId,
+              revision: nextRev,
+              bundle: req.bundle as NonNullable<LiveProjectHeadLike['bundle']>,
+            };
+            return { resultingRevision: nextRev };
+          },
+        },
+      });
+
+      const controller = new AbortController();
+
+      // Verify P3-3: joy.timeline.clipObjects.v1 is resolved in inspectProject
+      const initialInspect = await execRpc.inspectProject({}, controller.signal);
+      const v1Clips = (
+        initialInspect['tracks'] as Array<{ id: string; clips: Array<Record<string, unknown>> }>
+      ).find((t) => t.id === 'track-v1')!.clips;
+      expect(v1Clips[0]!['visualObjectId']).toBe('legacy-text-obj');
+
+      // Reset counters before measuring the 10-op atomic batch
+      readCount = 0;
+      commitCount = 0;
+      notifyCount = 0;
+
+      const batchRes = await execRpc.applyEdit(
+        {
+          idempotencyKey: 'batch-10-ops',
+          operations: [
+            { kind: 'composition.setDuration', durationUs: 24_000_000 },
+            { kind: 'timeline.addTrack', trackId: 'track-a1', name: 'A1', family: 'audio' },
+            {
+              kind: 'media.import',
+              filePath: wavPath,
+              trackId: 'track-a1',
+              startUs: 0,
+              durationUs: 12_000_000,
+            },
+            {
+              kind: 'text.insertTemplate',
+              trackId: 'track-v1',
+              content: 'Card 1',
+              startUs: 1_000_000,
+              durationUs: 3_000_000,
+              placementPreset: 'upper',
+            },
+            {
+              kind: 'text.insertTemplate',
+              trackId: 'track-v1',
+              content: 'Card 2',
+              startUs: 4_000_000,
+              durationUs: 3_000_000,
+              placementPreset: 'center',
+            },
+            {
+              kind: 'text.insertTemplate',
+              trackId: 'track-v1',
+              content: 'Card 3',
+              startUs: 7_000_000,
+              durationUs: 3_000_000,
+              placementPreset: 'lower-third',
+            },
+            {
+              kind: 'text.insertTemplate',
+              trackId: 'track-v1',
+              content: 'Card 4',
+              startUs: 10_000_000,
+              durationUs: 3_000_000,
+              placementPreset: 'bottom',
+            },
+            {
+              kind: 'text.insertTemplate',
+              trackId: 'track-v1',
+              content: 'Card 5',
+              startUs: 13_000_000,
+              durationUs: 3_000_000,
+              placementPreset: 'top',
+            },
+            {
+              kind: 'motion.setKeyframe',
+              objectId: 'legacy-text-obj',
+              propertyId: 'opacity',
+              timeUs: 0,
+              value: 1,
+            },
+            { kind: 'marker.add', timeUs: 12_000_000, label: 'Midpoint' },
+          ],
+        },
+        controller.signal,
+      );
+
+      expect(batchRes['ok']).toBe(true);
+      expect(batchRes['appliedCount']).toBe(10);
+      expect(batchRes['operationKind']).toBe('batch');
+      expect((batchRes['results'] as unknown[]).length).toBe(10);
+      // Exactly 1 readHead, 1 commit, 1 notification, 1 fast worker import, 0 legacy base64 chunk stages
+      expect(readCount).toBe(1);
+      expect(commitCount).toBe(1);
+      expect(notifyCount).toBe(1);
+      expect(importLocalFileCalls).toBe(1);
+      expect(legacyStageCalls).toBe(0);
+
+      // Atomic rollback on mid-batch error: 0 commits!
+      const commitsBeforeFail = commitCount;
+      await expect(
+        execRpc.applyEdit(
+          {
+            operations: [
+              { kind: 'marker.add', timeUs: 5_000_000, label: 'Should rollback' },
+              { kind: 'timeline.removeClip', clipId: 'nonexistent-clip' },
+            ],
+          },
+          controller.signal,
+        ),
+      ).rejects.toThrow(/not found/i);
+      expect(commitCount).toBe(commitsBeforeFail);
+
+      // Bounds validation: 0 ops, >32 ops, and ambiguous dual operation+operations rejected (P3-2)
+      await expect(execRpc.applyEdit({ operations: [] }, controller.signal)).rejects.toThrow(
+        /between 1 and 32/i,
+      );
+      await expect(
+        execRpc.applyEdit(
+          {
+            operation: { kind: 'marker.add', timeUs: 1000 },
+            operations: [{ kind: 'marker.add', timeUs: 2000 }],
+          },
+          controller.signal,
+        ),
+      ).rejects.toThrow(/not both/i);
+      await expect(
+        execRpc.applyEdit(
+          {
+            operations: Array.from({ length: 33 }, (_, i) => ({
+              kind: 'marker.add',
+              timeUs: i * 1000,
+            })),
+          },
+          controller.signal,
+        ),
+      ).rejects.toThrow(/between 1 and 32/i);
+
+      // Single undo reverts the ENTIRE 10-op batch atomically!
+      const undone = await execRpc.undoEdit({}, controller.signal);
+      expect(undone['ok']).toBe(true);
+      expect((currentHead.bundle!.visual!['markers'] as unknown[]).length).toBe(0);
+
+      // P3-1: Importing then re-importing identical file reuses existing asset without calling importLocalFile twice
+      await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'timeline.addTrack',
+            trackId: 'track-a1-reuse',
+            name: 'A1 Reuse',
+            family: 'audio',
+          },
+        },
+        controller.signal,
+      );
+      const callsBeforeFirst = importLocalFileCalls;
+      const firstImport = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'media.import',
+            filePath: wavPath,
+            trackId: 'track-a1-reuse',
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(firstImport['ok']).toBe(true);
+      expect(importLocalFileCalls).toBe(callsBeforeFirst + 1);
+      const secondImport = await execRpc.applyEdit(
+        {
+          operation: {
+            kind: 'media.import',
+            filePath: wavPath,
+            trackId: 'track-a1-reuse',
+            startUs: 5_000_000,
+            durationUs: 5_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(secondImport['ok']).toBe(true);
+      expect(secondImport['assetId']).toBe(firstImport['assetId']);
+      expect(importLocalFileCalls).toBe(callsBeforeFirst + 1);
+
+      // Live MCP HTTP server exposes joy_render + compact header + validates outputPath safely
+      const bridge = await startJoyLiveMcpBridge({
+        coordinator,
+        rpc: execRpc,
+        writeApprovalPolicy: 'auto-apply-reversible',
+      });
+      try {
+        const listRes = await rpcCall(bridge, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+        const tools = (listRes.json['result'] as { tools: Array<{ name: string }> }).tools;
+        expect(tools.some((t) => t.name === 'joy_render')).toBe(true);
+
+        const compact = await bridge.getCompactProjectHeader?.();
+        expect(compact?.header).toContain('[JOY Live Project Header]');
+        expect(compact?.header).toContain('projectId=proj-batch-speed');
+        expect(compact?.header).toContain('operations:[...]');
+
+        const badRender = await rpcCall(bridge, {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'joy_render',
+            arguments: { outputPath: 'relative/output.mp4' },
+          },
+        });
+        expect((badRender.json['result'] as { isError?: boolean }).isError).toBe(true);
+
+        const outMp4 = join(tmpRoot, 'final-render.mp4');
+        const goodRender = await rpcCall(bridge, {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'joy_render',
+            arguments: { outputPath: outMp4, profile: 'encode' },
+          },
+        });
+        const renderContent = JSON.parse(
+          (goodRender.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as Record<string, unknown>;
+        expect(renderContent).toMatchObject({
+          ok: true,
+          outputPath: outMp4,
+          durationSec: 24,
+          bytes: 1_048_576,
+          width: 1080,
+          height: 1920,
+          fps: 30,
+        });
+      } finally {
+        await bridge.close();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

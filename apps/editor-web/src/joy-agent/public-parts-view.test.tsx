@@ -4,11 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatRelativeTurnTime,
+  InlinePublicAssistantTurn,
   PublicPartsConversationView,
   redactPublicToolDetail,
   shouldAutoScrollConversation,
+  WorkingElapsedLabel,
   type PublicConversationTurn,
 } from './public-parts-view.js';
+import { JoyCodeInlineText, JoyCodeMarkdown } from '../joy-code-inline-marks.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -427,5 +430,49 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     expect(sequence[1]?.textContent).toContain('Run');
     expect(sequence[1]?.textContent).toContain('node render.mjs');
     expect(sequence[2]?.textContent).toContain('Step 2: encoding master MP4.');
+  });
+
+  it('isolates 1-second timer ticks inside WorkingElapsedLabel without re-rendering parent and memoizes markdown/turn components (S2-ui)', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = createRoot(host);
+      activeRoots.push({ root, host });
+
+      let parentRenders = 0;
+      const startedAtMs = Date.now();
+
+      function ParentProbe() {
+        parentRenders += 1;
+        return (
+          <div data-testid="parent-probe">
+            <WorkingElapsedLabel startedAtMs={startedAtMs} />
+          </div>
+        );
+      }
+
+      await act(async () => {
+        root.render(<ParentProbe />);
+      });
+      expect(parentRenders).toBe(1);
+      expect(host.querySelector('.joy-public-elapsed')?.textContent).toBe('0:00');
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(host.querySelector('.joy-public-elapsed')?.textContent).toBe('0:05');
+      // Parent MUST NOT have re-rendered during 5 seconds of 1 Hz ticks!
+      expect(parentRenders).toBe(1);
+
+      const memoSymbol = Symbol.for('react.memo');
+      expect((InlinePublicAssistantTurn as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+        memoSymbol,
+      );
+      expect((JoyCodeMarkdown as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
+      expect((JoyCodeInlineText as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

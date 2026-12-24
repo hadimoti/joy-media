@@ -6,12 +6,13 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
+  promises as fsp,
   readSync,
 } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { validateAndPrepareLiveRenderOutputPath } from '../live-headless-render.js';
 import {
   isDestructiveTimelineOperationRequest,
   type AcpWriteApprovalPolicy,
@@ -91,6 +92,10 @@ export interface LiveEditorRpcAdapter {
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
   undoEdit(
+    args: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>>;
+  renderProject?(
     args: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
@@ -229,6 +234,11 @@ export function isDestructiveTimelineEdit(
   toolName: string,
   args: Readonly<Record<string, unknown>>,
 ): boolean {
+  if (toolName === 'joy_edit' && Array.isArray(args['operations'])) {
+    return (args['operations'] as unknown[]).some((op) =>
+      isDestructiveTimelineOperationRequest(toolName, { ...args, operation: op }),
+    );
+  }
   return isDestructiveTimelineOperationRequest(toolName, args);
 }
 
@@ -389,7 +399,7 @@ const LIVE_MCP_TOOLS = Object.freeze([
   {
     name: 'joy_edit',
     description:
-      'Apply or stage a transactional, undoable timeline/project edit in the live JOY Media Desktop window. Pass operation.kind from supportedOperations returned by joy_project_inspect (e.g. timeline.addMarker, marker.remove, timeline.trimClip, text.setContent).',
+      'Apply or stage transactional, undoable timeline/project edits in the live JOY Media Desktop window. Prefer batching multi-step edits into ONE call via operations: [op1, op2, ...] (1..32 ops, atomic single commit + single undo). Compact op specs: media.import({filePath,trackId?,startUs?,durationUs?,displayName?,mediaKind?}), timeline.addTrack({family:"visual"|"audio",name?,trackId?,order?}), composition.setDuration({durationUs}), text.insertTemplate({trackId?,templateId?,content,startUs,durationUs,placementPreset?|"top"|"upper"|"center"|"lower-third"|"bottom",xPx?,yPx?,fontFamily?,fontSizePx?,fontWeight?,color?,maxWidthPx?,accentWord?,accentColor?,highlightSpans?}), text.setContent|text.setStyle({objectId|clipId,content?,fontFamily?,fontSizePx?,fontWeight?,color?,maxWidthPx?,xPx?,yPx?,accentWord?,accentColor?,highlightSpans?}), motion.setKeyframe({binding:{ownerKind,ownerId,propertyId,timeDomain},key:{timeUs,value,interpolation,bezier?}} or {objectId|clipId,propertyId|property,timeUs,value,interpolation?}), motion.removeKeyframe({binding|objectId|clipId,propertyId|property,timeUs}), timeline.trimClip({clipId,newStartUs,newEndUs|durationUs}), timeline.splitClip({clipId,atUs|splitTimeUs,newClipId?}), timeline.moveClip({clipId,newStartUs,targetTrackId?}), timeline.removeClip({clipId}), marker.add({timeUs|timeSec,label?,color?,kind?}).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -398,7 +408,8 @@ const LIVE_MCP_TOOLS = Object.freeze([
         idempotencyKey: { type: 'string' },
         operation: {
           type: 'object',
-          description: 'Edit operation payload. Must include "kind" (e.g. "timeline.addMarker").',
+          description:
+            'Single edit operation payload (backwards-compatible). Must include "kind". For 2+ edits, prefer "operations" array to apply atomically in one commit.',
           properties: {
             kind: {
               type: 'string',
@@ -407,11 +418,52 @@ const LIVE_MCP_TOOLS = Object.freeze([
           },
           required: ['kind'],
         },
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 32,
+          description:
+            'Atomic batch of 1..32 edit operations applied sequentially on one head commit and one undo entry.',
+          items: {
+            type: 'object',
+            properties: {
+              kind: {
+                type: 'string',
+                description: 'Operation kind from joy_project_inspect.supportedOperations.',
+              },
+            },
+            required: ['kind'],
+          },
+        },
         approvedProposalId: { type: 'string' },
       },
-      required: ['operation'],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  },
+  {
+    name: 'joy_render',
+    description:
+      'Render/export the committed live JOY Media project to an MP4 file on disk in one call, returning {outputPath, durationSec, bytes, width, height, fps}.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        outputPath: {
+          type: 'string',
+          description: 'Absolute destination path ending in .mp4.',
+        },
+        profile: {
+          type: 'string',
+          enum: ['encode', 'master', 'draft'],
+          description: 'Render profile (default: encode).',
+        },
+        width: { type: 'integer' },
+        height: { type: 'integer' },
+        fps: { type: 'number' },
+      },
+      required: ['outputPath'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
     name: 'joy_undo',
@@ -512,6 +564,9 @@ export interface JoyLiveMcpBridge {
   approveProposal(proposalId: string): boolean;
   listStagedProposals(): readonly LiveEditorStagedProposal[];
   getMcpServerDescriptor(): AcpMcpServerDescriptor;
+  getCompactProjectHeader?(): Promise<
+    { readonly key: string; readonly header: string } | undefined
+  >;
   close(): Promise<void>;
 }
 
@@ -808,6 +863,30 @@ export async function startJoyLiveMcpBridge(
       }
     }
 
+    if (name === 'joy_render') {
+      if (!options.rpc.renderProject) {
+        return toolResultPayload(
+          {
+            code: 'MCP_TOOL_ERROR',
+            message: 'Headless live project rendering is unavailable in this Desktop session.',
+          },
+          true,
+        );
+      }
+      try {
+        const data = await options.coordinator.runWindowBoundOperation({
+          windowId: active.windowId,
+          projectId,
+          requestId,
+          requireWritable: false,
+          run: (signal) => options.rpc.renderProject!({ ...rawArgs, projectId }, signal),
+        });
+        return toolResultPayload(data, false);
+      } catch (error) {
+        return formatBridgeError(error, active.projectId);
+      }
+    }
+
     if (name === 'joy_edit' || name === 'joy_scene_write_html') {
       const destructive = isDestructiveTimelineEdit(name, rawArgs);
       const approvedProposalId =
@@ -825,7 +904,13 @@ export async function startJoyLiveMcpBridge(
 
       if (mustStage) {
         const proposalId = `prop-${randomUUID().slice(0, 12)}`;
-        const opKind = readOperationKind(rawArgs['operation']) || name;
+        const opKind =
+          Array.isArray(rawArgs['operations']) && rawArgs['operations'].length > 0
+            ? `batch(${rawArgs['operations'].length} ops: ${(rawArgs['operations'] as unknown[])
+                .slice(0, 4)
+                .map((op) => readOperationKind(op) || 'op')
+                .join(', ')}${rawArgs['operations'].length > 4 ? ', ...' : ''})`
+            : readOperationKind(rawArgs['operation']) || name;
         const proposal: LiveEditorStagedProposal = {
           proposalId,
           toolName: name,
@@ -1130,6 +1215,41 @@ export async function startJoyLiveMcpBridge(
       url,
       headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
     }),
+    getCompactProjectHeader: async () => {
+      const active = options.coordinator.getActiveWindowBinding();
+      if (!active) return undefined;
+      try {
+        const controller = new AbortController();
+        const snapshot = await options.rpc.inspectProject(
+          { projectId: active.projectId },
+          controller.signal,
+        );
+        const rev = typeof snapshot['revision'] === 'string' ? snapshot['revision'] : '';
+        if (!rev) return undefined;
+        const w = typeof snapshot['width'] === 'number' ? snapshot['width'] : 1920;
+        const h = typeof snapshot['height'] === 'number' ? snapshot['height'] : 1080;
+        const fr = snapshot['frameRate'] as { num?: number; den?: number } | undefined;
+        const fps =
+          typeof fr?.num === 'number' && typeof fr?.den === 'number' && fr.den > 0
+            ? Math.round((fr.num / fr.den) * 100) / 100
+            : 30;
+        const durUs = typeof snapshot['durationUs'] === 'number' ? snapshot['durationUs'] : 0;
+        const durSec = Math.round((durUs / 1_000_000) * 100) / 100;
+        const tracks = Array.isArray(snapshot['tracks'])
+          ? (snapshot['tracks'] as Array<Record<string, unknown>>)
+              .slice(0, 16)
+              .map(
+                (t) =>
+                  `${String(t['id'] ?? '?')}(${String(t['family'] ?? 'visual')},${Number(t['clipsCount'] ?? 0)})`,
+              )
+              .join(', ')
+          : 'none';
+        const header = `[JOY Live Project Header]\nprojectId=${active.projectId} revision=${rev} canvas=${w}x${h}@${fps}fps duration=${durSec}s tracks=[${tracks}]\nBatch multi-step edits into ONE joy_edit call using operations:[...] (1..32 ops). Use joy_render({outputPath}) to export MP4 directly.`;
+        return { key: `${active.projectId}:${rev}`, header };
+      } catch {
+        return undefined;
+      }
+    },
     close: () =>
       new Promise<void>((resolveClose) => {
         for (const sse of activeSseResponses) {
@@ -1342,7 +1462,11 @@ export async function buildLiveProjectHeadInspection(options: {
   >;
   const pluginData = (visualDoc?.['pluginData'] ?? {}) as Record<string, unknown>;
   const clipObjectMap: Record<string, string> = {};
-  for (const key of ['joy.clipObjects', 'joy-media.clip-objects.v1']) {
+  for (const key of [
+    'joy.clipObjects',
+    'joy-media.clip-objects.v1',
+    'joy.timeline.clipObjects.v1',
+  ]) {
     const rawMap = pluginData[key];
     if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
       for (const [cid, oid] of Object.entries(rawMap as Record<string, unknown>)) {
@@ -1952,9 +2076,13 @@ export function mutateLiveBundleForOperation(
   options: {
     readonly importedAsset?: LiveImportedAssetMetadata | undefined;
     readonly idPrefix?: string | undefined;
+    /** When true, mutates `rawBundle` directly (caller already performed the single clone). */
+    readonly inPlace?: boolean | undefined;
   } = {},
 ): LiveBundleEditOutcome {
-  const bundle = structuredClone(rawBundle) as Record<string, unknown>;
+  const bundle = options.inPlace
+    ? (rawBundle as Record<string, unknown>)
+    : (structuredClone(rawBundle) as Record<string, unknown>);
   const timeline = ((bundle['timeline'] as Record<string, unknown> | undefined) ?? {}) as Record<
     string,
     unknown
@@ -3409,11 +3537,56 @@ function inferLiveMediaMimeType(kind: 'video' | 'audio' | 'image', ext: string):
   }
 }
 
+export interface LiveImportLocalFileInput {
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly assetId: string;
+  readonly kind: 'video' | 'audio' | 'image';
+  readonly displayName: string;
+  readonly mimeType: string;
+  readonly filePath: string;
+  readonly folderRoot: string;
+}
+
+export interface LiveImportLocalFileResult {
+  readonly ok: boolean;
+  readonly assetId?: string | undefined;
+  readonly sha256?: string | undefined;
+  readonly bytes?: number | undefined;
+  readonly stagedPath?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface LiveHeadlessRenderInput {
+  readonly projectId: string;
+  readonly folderRoot: string;
+  readonly outputPath: string;
+  readonly profile: 'encode' | 'master' | 'draft';
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly fps?: number | undefined;
+  readonly signal: AbortSignal;
+}
+
+export interface LiveHeadlessRenderResult {
+  readonly outputPath: string;
+  readonly durationSec: number;
+  readonly bytes: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+}
+
+const MAX_LIVE_EDIT_BATCH_OPS = 32;
+
 export function createLiveProjectHeadRpcExecutor(deps: {
   readonly coordinator: DesktopSkillCoordinator;
   readonly projectsRoot: string | null;
   readonly heads: LiveProjectHeadPortLike;
   readonly resolveProjectFolderRoot?: ((projectId: string) => string | undefined) | undefined;
+  /** Fast single-pass async worker import (`S4`): avoids main-thread readFileSync and base64 chunking. */
+  readonly importLocalFile?:
+    ((input: LiveImportLocalFileInput) => Promise<LiveImportLocalFileResult>) | undefined;
   readonly stageFolderAsset?:
     ((input: LiveStageFolderAssetInput) => Promise<LiveStageFolderAssetResult>) | undefined;
   readonly registerLocalAsset?:
@@ -3429,6 +3602,8 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         filePath: string,
       ) => void)
     | undefined;
+  readonly runHeadlessRender?:
+    ((input: LiveHeadlessRenderInput) => Promise<LiveHeadlessRenderResult>) | undefined;
   readonly onHeadCommitted?:
     | ((info: {
         readonly projectId: string;
@@ -3436,7 +3611,10 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         readonly mediaImported?: boolean | undefined;
       }) => void)
     | undefined;
-}): Pick<LiveEditorRpcAdapter, 'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit'> {
+}): Pick<
+  LiveEditorRpcAdapter,
+  'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit' | 'renderProject'
+> {
   const undoStacks = new Map<
     string,
     Array<{
@@ -3537,16 +3715,48 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           { expectedRevision, actualRevision: head.revision },
         );
       }
-      const rawOp =
-        args['operation'] &&
-        typeof args['operation'] === 'object' &&
-        !Array.isArray(args['operation'])
-          ? (args['operation'] as Record<string, unknown>)
-          : {};
-      const rawKind = readOperationKind(rawOp);
+      if (args['operation'] !== undefined && args['operations'] !== undefined) {
+        throw new Error('joy_edit accepts either "operation" or "operations", not both.');
+      }
+      let opList: Record<string, unknown>[];
+      if (Array.isArray(args['operations'])) {
+        const rawBatch = args['operations'] as unknown[];
+        if (rawBatch.length < 1 || rawBatch.length > MAX_LIVE_EDIT_BATCH_OPS) {
+          throw new Error(
+            `joy_edit operations[] must contain between 1 and ${MAX_LIVE_EDIT_BATCH_OPS} operations (received ${rawBatch.length}).`,
+          );
+        }
+        opList = rawBatch.map((item, idx) => {
+          if (!isPlainRecord(item) || readOperationKind(item).length === 0) {
+            throw new Error(
+              `joy_edit operations[${idx}] must be an object with a non-empty "kind".`,
+            );
+          }
+          return item;
+        });
+      } else if (isPlainRecord(args['operation'])) {
+        opList = [args['operation']];
+      } else {
+        throw new Error('joy_edit requires either "operation" or "operations" (1..32 items).');
+      }
 
-      let importedAsset: LiveImportedAssetMetadata | undefined;
-      if (rawKind === 'media.import' || rawKind === 'importMedia') {
+      const idKey =
+        typeof args['idempotencyKey'] === 'string' && args['idempotencyKey'].trim().length > 0
+          ? args['idempotencyKey'].trim()
+          : `live-edit-${randomUUID().slice(0, 10)}`;
+      const baseIdPrefix =
+        idKey.replace(/[^A-Za-z0-9_-]/g, '').slice(-8) || randomUUID().slice(0, 8);
+      // Preserve `head.bundle` untouched for undo and perform ONE single clone for the entire batch (S7).
+      const baseBundle = head.bundle as Record<string, unknown>;
+      const workingBundle = structuredClone(baseBundle) as Record<string, unknown>;
+      const folderRoot = deps.resolveProjectFolderRoot?.(projectId);
+      const folderExists = Boolean(folderRoot && existsSync(folderRoot));
+      let anyMediaImported = false;
+      const results: Array<Record<string, unknown>> = [];
+
+      const prepareImportedAsset = async (
+        rawOp: Record<string, unknown>,
+      ): Promise<LiveImportedAssetMetadata> => {
         const rawFile = typeof rawOp['filePath'] === 'string' ? rawOp['filePath'].trim() : '';
         if (!rawFile) {
           throw new Error('media.import requires filePath.');
@@ -3559,12 +3769,6 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         if (lst.isSymbolicLink() || !lst.isFile()) {
           throw new Error('media.import rejects symlinks and non-regular files.');
         }
-        const bytesBuf = readFileSync(resolvedFile);
-        const sourceByteCount = bytesBuf.byteLength;
-        if (sourceByteCount < 1) {
-          throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
-        }
-        const sha256 = createHash('sha256').update(bytesBuf).digest('hex');
         const ext = extname(resolvedFile).toLowerCase();
         const inferredKind: 'video' | 'audio' | 'image' =
           rawOp['mediaKind'] === 'audio' || /\.(?:wav|mp3|aac|flac|m4a|ogg|opus)$/i.test(ext)
@@ -3574,80 +3778,192 @@ export function createLiveProjectHeadRpcExecutor(deps: {
               : 'video';
         const mimeType = inferLiveMediaMimeType(inferredKind, ext);
         const displayName = sanitizeLiveMediaDisplayName(rawOp['displayName'], resolvedFile);
-        const rawVisualAssets = head.bundle?.visual?.['assets'];
+        const workingVisual = isPlainRecord(workingBundle['visual']) ? workingBundle['visual'] : {};
+        const rawVisualAssets = workingVisual['assets'];
         const existingVisualAssets =
           rawVisualAssets && typeof rawVisualAssets === 'object' && !Array.isArray(rawVisualAssets)
             ? (rawVisualAssets as Record<string, unknown>)
             : {};
-        let reusedAssetId: string | undefined;
-        for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
-          if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+
+        const mintFreshAssetId = (): string => {
+          let candidate: string;
+          do {
+            candidate = `folder-import-${randomBytes(16).toString('hex')}`;
+          } while (Object.hasOwn(existingVisualAssets, candidate));
+          return candidate;
+        };
+
+        let assetId: string | undefined;
+        let sha256: string | undefined;
+        let byteCount: number | undefined;
+        let stagedPath = resolvedFile;
+
+        // P3-1: Fast same-size/same-kind candidate check so duplicate re-imports reuse existing assets
+        // without re-invoking importLocalFile (and brand-new files still never read on the main thread).
+        const hasSameSizeCandidate = Object.values(existingVisualAssets).some((rawAsset) => {
+          if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) return false;
           const assetRec = rawAsset as Record<string, unknown>;
-          if (
-            assetRec['sha256'] === sha256 &&
-            assetRec['bytes'] === sourceByteCount &&
+          return (
+            assetRec['bytes'] === lst.size &&
             assetRec['kind'] === inferredKind &&
             assetRec['originalIdentity'] === undefined
-          ) {
-            reusedAssetId = existingId;
-            break;
-          }
-        }
-        const folderRoot = deps.resolveProjectFolderRoot?.(projectId);
-        const folderAssetBinPath =
-          folderRoot && existsSync(folderRoot)
-            ? join(folderRoot, 'assets', `${sha256}.bin`)
-            : undefined;
-        const canReuseExisting =
-          reusedAssetId !== undefined &&
-          (folderAssetBinPath === undefined || existsSync(folderAssetBinPath));
-        let assetId: string;
-        if (canReuseExisting) {
-          assetId = reusedAssetId!;
-        } else {
-          do {
-            assetId = `folder-import-${randomBytes(16).toString('hex')}`;
-          } while (Object.hasOwn(existingVisualAssets, assetId));
-        }
-        let stagedPath = resolvedFile;
-        if (canReuseExisting) {
-          if (folderAssetBinPath !== undefined) {
-            stagedPath = folderAssetBinPath;
-          }
-        } else if (folderRoot && existsSync(folderRoot)) {
-          if (deps.stageFolderAsset) {
-            const staged = await deps.stageFolderAsset({
-              projectId,
-              expectedRevision: head.revision,
-              assetId,
-              kind: inferredKind,
-              displayName,
-              mimeType,
-              sha256,
-              bytes: sourceByteCount,
-              filePath: resolvedFile,
-              folderRoot,
-            });
-            if (!staged.ok) {
-              throw new Error(
-                staged.error ?? `Failed to stage "${displayName}" into project folder.`,
-              );
+          );
+        });
+
+        let cachedBytesBuf: Buffer | undefined;
+        const findReusableExistingAsset = async (): Promise<
+          | {
+              readonly assetId: string;
+              readonly sha256: string;
+              readonly bytes: number;
+              readonly stagedPath: string;
             }
-            stagedPath = staged.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
-          } else {
-            stagedPath = stageFolderAssetDirectly({
-              folderRoot,
-              sourcePath: resolvedFile,
-              assetId,
-              kind: inferredKind,
-              displayName,
-              sha256,
-              bytes: sourceByteCount,
-              mimeType,
-            });
+          | undefined
+        > => {
+          if (!cachedBytesBuf) {
+            cachedBytesBuf = await fsp.readFile(resolvedFile);
+          }
+          const sourceByteCount = cachedBytesBuf.byteLength;
+          if (sourceByteCount < 1) {
+            throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+          }
+          const digest = createHash('sha256').update(cachedBytesBuf).digest('hex');
+          for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
+            if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+            const assetRec = rawAsset as Record<string, unknown>;
+            if (
+              assetRec['sha256'] === digest &&
+              assetRec['bytes'] === sourceByteCount &&
+              assetRec['kind'] === inferredKind &&
+              assetRec['originalIdentity'] === undefined
+            ) {
+              const folderAssetBinPath =
+                folderExists && folderRoot
+                  ? join(folderRoot, 'assets', `${digest}.bin`)
+                  : undefined;
+              if (folderAssetBinPath === undefined || existsSync(folderAssetBinPath)) {
+                return {
+                  assetId: existingId,
+                  sha256: digest,
+                  bytes: sourceByteCount,
+                  stagedPath: folderAssetBinPath ?? resolvedFile,
+                };
+              }
+            }
+          }
+          return undefined;
+        };
+
+        if (hasSameSizeCandidate) {
+          const reused = await findReusableExistingAsset();
+          if (reused) {
+            assetId = reused.assetId;
+            sha256 = reused.sha256;
+            byteCount = reused.bytes;
+            stagedPath = reused.stagedPath;
           }
         }
-        const byteCount = sourceByteCount;
+
+        if (assetId === undefined && folderExists && folderRoot && deps.importLocalFile) {
+          // Fast zero-blocking single-pass worker import (S4): no main-thread file read or base64 IPC.
+          if (lst.size < 1) {
+            throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+          }
+          const mintedId = mintFreshAssetId();
+          const imported = await deps.importLocalFile({
+            projectId,
+            expectedRevision: head.revision,
+            assetId: mintedId,
+            kind: inferredKind,
+            displayName,
+            mimeType,
+            filePath: resolvedFile,
+            folderRoot,
+          });
+          if (
+            imported.ok &&
+            imported.sha256 &&
+            typeof imported.bytes === 'number' &&
+            imported.bytes >= 1
+          ) {
+            assetId = imported.assetId ?? mintedId;
+            sha256 = imported.sha256;
+            byteCount = imported.bytes;
+            stagedPath = imported.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
+          } else if (!deps.stageFolderAsset) {
+            throw new Error(
+              imported.error ?? `Failed to import "${displayName}" into project folder.`,
+            );
+          }
+        }
+
+        if (assetId === undefined || sha256 === undefined || byteCount === undefined) {
+          const bytesBuf = cachedBytesBuf ?? (await fsp.readFile(resolvedFile));
+          const sourceByteCount = bytesBuf.byteLength;
+          if (sourceByteCount < 1) {
+            throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+          }
+          sha256 = createHash('sha256').update(bytesBuf).digest('hex');
+          let reusedAssetId: string | undefined;
+          for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
+            if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+            const assetRec = rawAsset as Record<string, unknown>;
+            if (
+              assetRec['sha256'] === sha256 &&
+              assetRec['bytes'] === sourceByteCount &&
+              assetRec['kind'] === inferredKind &&
+              assetRec['originalIdentity'] === undefined
+            ) {
+              reusedAssetId = existingId;
+              break;
+            }
+          }
+          const folderAssetBinPath =
+            folderExists && folderRoot ? join(folderRoot, 'assets', `${sha256}.bin`) : undefined;
+          const canReuseExisting =
+            reusedAssetId !== undefined &&
+            (folderAssetBinPath === undefined || existsSync(folderAssetBinPath));
+          assetId = canReuseExisting ? reusedAssetId! : mintFreshAssetId();
+          if (canReuseExisting) {
+            if (folderAssetBinPath !== undefined) {
+              stagedPath = folderAssetBinPath;
+            }
+          } else if (folderExists && folderRoot) {
+            if (deps.stageFolderAsset) {
+              const staged = await deps.stageFolderAsset({
+                projectId,
+                expectedRevision: head.revision,
+                assetId,
+                kind: inferredKind,
+                displayName,
+                mimeType,
+                sha256,
+                bytes: sourceByteCount,
+                filePath: resolvedFile,
+                folderRoot,
+              });
+              if (!staged.ok) {
+                throw new Error(
+                  staged.error ?? `Failed to stage "${displayName}" into project folder.`,
+                );
+              }
+              stagedPath = staged.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
+            } else {
+              stagedPath = stageFolderAssetDirectly({
+                folderRoot,
+                sourcePath: resolvedFile,
+                assetId,
+                kind: inferredKind,
+                displayName,
+                sha256,
+                bytes: sourceByteCount,
+                mimeType,
+              });
+            }
+          }
+          byteCount = sourceByteCount;
+        }
+
         deps.registerLocalAsset?.(
           {
             id: assetId,
@@ -3659,7 +3975,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           },
           stagedPath,
         );
-        importedAsset = {
+        return {
           assetId,
           kind: inferredKind,
           displayName,
@@ -3673,23 +3989,35 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           ...(typeof rawOp['width'] === 'number' ? { width: Math.trunc(rawOp['width']) } : {}),
           ...(typeof rawOp['height'] === 'number' ? { height: Math.trunc(rawOp['height']) } : {}),
         };
+      };
+
+      for (let i = 0; i < opList.length; i += 1) {
+        const rawOp = opList[i]!;
+        const rawKind = readOperationKind(rawOp);
+        let importedAsset: LiveImportedAssetMetadata | undefined;
+        if (rawKind === 'media.import' || rawKind === 'importMedia') {
+          importedAsset = await prepareImportedAsset(rawOp);
+          anyMediaImported = true;
+        }
+        const mutated = mutateLiveBundleForOperation(workingBundle, rawOp, {
+          importedAsset,
+          inPlace: true,
+          idPrefix: opList.length === 1 ? baseIdPrefix : `${baseIdPrefix}-${i}`,
+        });
+        results.push({
+          index: i,
+          operationKind: mutated.operationKind,
+          ...mutated.receiptExtras,
+        });
       }
 
-      const idKey =
-        typeof args['idempotencyKey'] === 'string' && args['idempotencyKey'].trim().length > 0
-          ? args['idempotencyKey'].trim()
-          : `live-edit-${randomUUID().slice(0, 10)}`;
-      const baseBundle = structuredClone(head.bundle) as Record<string, unknown>;
-      const mutated = mutateLiveBundleForOperation(baseBundle, rawOp, {
-        importedAsset,
-        idPrefix: idKey.replace(/[^A-Za-z0-9_-]/g, '').slice(-8) || randomUUID().slice(0, 8),
-      });
-      const opDigest = createHash('sha256').update(canonicalJson(rawOp)).digest('hex');
+      const digestPayload = opList.length === 1 ? opList[0]! : opList;
+      const opDigest = createHash('sha256').update(canonicalJson(digestPayload)).digest('hex');
       const committed = await deps.heads.commit({
         projectId,
         requestKey: `live-mcp:${idKey}`,
         expectedRevision: head.revision,
-        bundle: mutated.bundle,
+        bundle: workingBundle,
         policyDigest: 'joy-live-mcp-v1',
         operationDigest: opDigest,
       });
@@ -3706,15 +4034,83 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       deps.onHeadCommitted?.({
         projectId,
         revision: committed.resultingRevision,
-        ...(importedAsset ? { mediaImported: true } : {}),
+        ...(anyMediaImported ? { mediaImported: true } : {}),
       });
+      if (results.length === 1) {
+        const first = results[0]!;
+        const { index: _ignoredIdx, operationKind, ...firstExtras } = first;
+        return {
+          ok: true,
+          projectId,
+          previousRevision: head.revision,
+          revision: committed.resultingRevision,
+          appliedCount: 1,
+          operationKind,
+          ...firstExtras,
+          results,
+        };
+      }
       return {
         ok: true,
         projectId,
         previousRevision: head.revision,
         revision: committed.resultingRevision,
-        operationKind: mutated.operationKind,
-        ...mutated.receiptExtras,
+        appliedCount: results.length,
+        operationKind: 'batch',
+        results,
+      };
+    },
+    renderProject: async (args, signal) => {
+      if (!deps.runHeadlessRender) {
+        throw new Error('Headless live project rendering is not configured in this host.');
+      }
+      const resolved = await resolveHeadForArgs(args);
+      if (!resolved.ok) {
+        const activeHint = resolved.activeProjectId
+          ? ` Active projectId is "${resolved.activeProjectId}".`
+          : '';
+        return {
+          ok: false,
+          code: 'PROJECT_NOT_FOUND',
+          ...(resolved.activeProjectId ? { activeProjectId: resolved.activeProjectId } : {}),
+          message: `Project "${resolved.requestedProjectId}" has no saved head.${activeHint}`,
+        };
+      }
+      const { projectId } = resolved;
+      const folderRoot = deps.resolveProjectFolderRoot?.(projectId);
+      if (!folderRoot || !existsSync(folderRoot)) {
+        throw new Error(`Project "${projectId}" has no saved .joyproj folder on disk to render.`);
+      }
+      const rawOut = typeof args['outputPath'] === 'string' ? args['outputPath'].trim() : '';
+      const outputPath = validateAndPrepareLiveRenderOutputPath(rawOut, folderRoot);
+      const profile: 'encode' | 'master' | 'draft' =
+        args['profile'] === 'master' || args['profile'] === 'draft' ? args['profile'] : 'encode';
+      const width =
+        typeof args['width'] === 'number' && Number.isInteger(args['width']) && args['width'] > 0
+          ? args['width']
+          : undefined;
+      const height =
+        typeof args['height'] === 'number' && Number.isInteger(args['height']) && args['height'] > 0
+          ? args['height']
+          : undefined;
+      const fps =
+        typeof args['fps'] === 'number' && Number.isFinite(args['fps']) && args['fps'] > 0
+          ? args['fps']
+          : undefined;
+      const rendered = await deps.runHeadlessRender({
+        projectId,
+        folderRoot,
+        outputPath,
+        profile,
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+        signal,
+      });
+      return {
+        ok: true,
+        projectId,
+        ...rendered,
       };
     },
     undoEdit: async (args) => {

@@ -1679,6 +1679,28 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       const result = response.value as { kind?: unknown; value?: unknown } | undefined;
       return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
     },
+    async importLocalFile(
+      projectId: string,
+      request: {
+        readonly filePath: string;
+        readonly assetId: string;
+        readonly expectedRevision: string;
+        readonly mediaKind: 'audio' | 'video' | 'image';
+        readonly displayName: string;
+        readonly mimeType: string;
+      },
+    ): Promise<unknown> {
+      if (stopped || recoveryClosing || closingProjects.has(projectId))
+        return { kind: 'unavailable' };
+      try {
+        const response = await client.request(projectId, 'media.import-local-file', request);
+        if (!response.ok) return { kind: 'unavailable' };
+        const value = unpack(response);
+        return object(value) ? value : { kind: 'unavailable' };
+      } catch {
+        return { kind: 'unavailable' };
+      }
+    },
     async softTrashFolder(projectId: string, reason?: string): Promise<unknown> {
       const response = await client.request(
         projectId,

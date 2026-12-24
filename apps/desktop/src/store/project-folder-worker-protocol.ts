@@ -28,6 +28,7 @@ export const PROJECT_FOLDER_OPERATIONS = [
   'media.restore-original',
   'media.recovery',
   'media.import.inspect',
+  'media.import-local-file',
   'media.import-replacement',
   'head.inspect',
   'joy-code.project-session',

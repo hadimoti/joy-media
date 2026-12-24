@@ -1,32 +1,10 @@
-import { handleCaptionCommand } from './commands/caption-cmd.js';
-import { handleCatalogCommand } from './commands/catalog.js';
 /* global console, process */
-import { handleAgentCommand } from './commands/agent-cmd.js';
-import { handleAssetsCommand } from './commands/assets-cmd.js';
-import { handleStockCommand } from './commands/stock-cmd.js';
 import {
-  handleCapabilityCommand,
-  handleMachineSchemaCommand,
-  handleOperationsCommand,
-} from './commands/operations-cmd.js';
-import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
-import { handleDoctorCommand } from './commands/doctor-cmd.js';
-import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
-import { handleFolderAwareEdit } from './commands/edit-cmd.js';
-import { isSpeedEditKind, SPEED_EDIT_OPTIONS } from './commands/speed-curve-edit.js';
-import { isTransitionOperationKind } from './commands/transition-edit.js';
-import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
-import { handleProjectCommand } from './commands/project-cmd.js';
-import { handleQcCommand } from './commands/qc-cmd.js';
+  isSpeedEditKind,
+  isTransitionOperationKind,
+  SPEED_EDIT_OPTIONS,
+} from './commands/edit-kinds.js';
 import { handleRenderCommand, handleRenderHeadlessProjectCommand } from './commands/render-cmd.js';
-import { handleRenderJobCommand } from './commands/render-jobs.js';
-import { handleTimelineCommand } from './commands/timeline-cmd.js';
-import { handleFolderAwareTimelineQuery } from './commands/saved-timeline-query.js';
-import { handleSavedGraphCommand } from './commands/saved-graph-cmd.js';
-import { handleSceneCommand } from './commands/scene-cmd.js';
-import { handleWorkerCommand } from './commands/worker-cmd.js';
-import { handleWorkflowCommand } from './commands/workflow-cmd.js';
-import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
 import {
   type CliOptionSpec,
   type ParsedCommandLine,
@@ -52,23 +30,6 @@ import {
 } from './machine-command.js';
 import { CLI_VERSION } from './version.js';
 export { CLI_VERSION } from './version.js';
-
-import {
-  handleRenderBusCommand,
-  handleRenderEncodeCommand,
-  handleRenderGifCommand,
-  handleRenderSequenceCommand,
-} from './commands/render-encode.js';
-import {
-  handleRenderMasterCommand,
-  handleRenderStatusCommand,
-  handleRenderWorkprintCommand,
-  runFilmWorkerSubcommand,
-} from './commands/film-render.js';
-import { handleRenderStoryboardCommand } from './commands/storyboard-export.js';
-import { handleStudioCommand } from './commands/studio.js';
-import { handleProfileCommand } from './commands/profile-command.js';
-import { handleMonitorFrameCommand, handleRenderCoverCommand } from './commands/monitor-frame.js';
 
 export interface CliFlags {
   bundle?: string | undefined;
@@ -2234,91 +2195,172 @@ async function dispatchParsed(
   }
   try {
     switch (command) {
-      case 'agent':
+      case 'agent': {
+        const [{ ConfigFileError, migrateLegacyProviders }, { handleAgentCommand }] =
+          await Promise.all([import('./utils/config.js'), import('./commands/agent-cmd.js')]);
         try {
           migrateLegacyProviders();
         } catch (err) {
           if (!(err instanceof ConfigFileError)) throw err;
         }
         return await handleAgentCommand(subArgs, flags);
-      case 'assets':
+      }
+      case 'assets': {
+        const { handleAssetsCommand } = await import('./commands/assets-cmd.js');
         return await handleAssetsCommand(subArgs, flags);
-      case 'stock':
+      }
+      case 'stock': {
+        const { handleStockCommand } = await import('./commands/stock-cmd.js');
         return await handleStockCommand(subArgs, flags);
-      case 'operations':
+      }
+      case 'operations': {
+        const { handleOperationsCommand } = await import('./commands/operations-cmd.js');
         return await handleOperationsCommand(subArgs, flags);
-      case 'caption':
+      }
+      case 'caption': {
+        const { handleCaptionCommand } = await import('./commands/caption-cmd.js');
         return await handleCaptionCommand(subArgs, flags);
-      case 'catalog':
+      }
+      case 'catalog': {
+        const { handleCatalogCommand } = await import('./commands/catalog.js');
         return handleCatalogCommand(subArgs, flags);
-      case 'capabilities':
+      }
+      case 'capabilities': {
+        const { handleCapabilityCommand } = await import('./commands/operations-cmd.js');
         return handleCapabilityCommand(subArgs, flags);
-      case 'schema':
+      }
+      case 'schema': {
+        const { handleMachineSchemaCommand } = await import('./commands/operations-cmd.js');
         return handleMachineSchemaCommand(subArgs, flags);
-      case 'edit':
+      }
+      case 'edit': {
+        const { handleFolderAwareEdit } = await import('./commands/edit-cmd.js');
         return await handleFolderAwareEdit(subArgs, flags);
+      }
       case 'settings':
       case 'guide':
       case 'workspace':
       case 'plugin':
-      case 'profile':
+      case 'profile': {
+        const { handleProfileCommand } = await import('./commands/profile-command.js');
         return handleProfileCommand(command, subArgs, flags);
-      case 'studio':
+      }
+      case 'studio': {
+        const { handleStudioCommand } = await import('./commands/studio.js');
         return await handleStudioCommand(subArgs, flags, parseStudioEditArguments);
-      case 'project':
+      }
+      case 'project': {
+        const { handleProjectCommand } = await import('./commands/project-cmd.js');
         return await handleProjectCommand(subArgs, flags);
-      case 'graph':
+      }
+      case 'graph': {
+        const { handleSavedGraphCommand } = await import('./commands/saved-graph-cmd.js');
         return handleSavedGraphCommand(subArgs, flags);
-      case 'scene':
+      }
+      case 'scene': {
+        const { handleSceneCommand } = await import('./commands/scene-cmd.js');
         return await handleSceneCommand(subArgs, flags);
-      case 'workflow':
+      }
+      case 'workflow': {
+        const { handleWorkflowCommand } = await import('./commands/workflow-cmd.js');
         return handleWorkflowCommand(subArgs, flags);
-      case 'timeline':
-        if (subArgs[0] === 'query')
+      }
+      case 'timeline': {
+        if (subArgs[0] === 'query') {
+          const { handleFolderAwareTimelineQuery } =
+            await import('./commands/saved-timeline-query.js');
           return await handleFolderAwareTimelineQuery('timeline', subArgs.slice(1), flags);
+        }
+        const { handleTimelineCommand } = await import('./commands/timeline-cmd.js');
         return await handleTimelineCommand(subArgs, flags);
-      case 'track':
-        if (subArgs[0] === 'list')
+      }
+      case 'track': {
+        if (subArgs[0] === 'list') {
+          const { handleFolderAwareTimelineQuery } =
+            await import('./commands/saved-timeline-query.js');
           return await handleFolderAwareTimelineQuery('track', subArgs.slice(1), flags);
+        }
         reportUsageError('track', 'Use track list --project <catalog-id>', flags.json);
         return 2;
-      case 'worker':
+      }
+      case 'worker': {
+        const { handleWorkerCommand } = await import('./commands/worker-cmd.js');
         return await handleWorkerCommand(subArgs, flags);
-      case 'render':
-        if (subArgs[0] === '_film-worker')
+      }
+      case 'render': {
+        if (subArgs[0] === '_film-worker') {
+          const { runFilmWorkerSubcommand } = await import('./commands/film-render.js');
           return await runFilmWorkerSubcommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'workprint')
+        }
+        if (subArgs[0] === 'workprint') {
+          const { handleRenderWorkprintCommand } = await import('./commands/film-render.js');
           return await handleRenderWorkprintCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'master')
+        }
+        if (subArgs[0] === 'master') {
+          const { handleRenderMasterCommand } = await import('./commands/film-render.js');
           return await handleRenderMasterCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'status')
+        }
+        if (subArgs[0] === 'status') {
+          const { handleRenderStatusCommand } = await import('./commands/film-render.js');
           return await handleRenderStatusCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'headless')
+        }
+        if (subArgs[0] === 'headless') {
           return await handleRenderHeadlessProjectCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'encode')
+        }
+        if (subArgs[0] === 'encode') {
+          const { handleRenderEncodeCommand } = await import('./commands/render-encode.js');
           return await handleRenderEncodeCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'cover') return await handleRenderCoverCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'gif') return await handleRenderGifCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'sequence')
+        }
+        if (subArgs[0] === 'cover') {
+          const { handleRenderCoverCommand } = await import('./commands/monitor-frame.js');
+          return await handleRenderCoverCommand(subArgs.slice(1), flags);
+        }
+        if (subArgs[0] === 'gif') {
+          const { handleRenderGifCommand } = await import('./commands/render-encode.js');
+          return await handleRenderGifCommand(subArgs.slice(1), flags);
+        }
+        if (subArgs[0] === 'sequence') {
+          const { handleRenderSequenceCommand } = await import('./commands/render-encode.js');
           return await handleRenderSequenceCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'bus') return await handleRenderBusCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'storyboard')
+        }
+        if (subArgs[0] === 'bus') {
+          const { handleRenderBusCommand } = await import('./commands/render-encode.js');
+          return await handleRenderBusCommand(subArgs.slice(1), flags);
+        }
+        if (subArgs[0] === 'storyboard') {
+          const { handleRenderStoryboardCommand } = await import('./commands/storyboard-export.js');
           return await handleRenderStoryboardCommand(subArgs.slice(1), flags);
+        }
         return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);
-      case 'monitor':
+      }
+      case 'monitor': {
+        const { handleMonitorFrameCommand } = await import('./commands/monitor-frame.js');
         return await handleMonitorFrameCommand(subArgs, flags);
-      case 'verify':
+      }
+      case 'verify': {
+        const { handleVerifyExportCommand } = await import('./commands/verify-export-cmd.js');
         return await handleVerifyExportCommand(subArgs, flags);
-      case 'job':
+      }
+      case 'job': {
+        const { handleRenderJobCommand } = await import('./commands/render-jobs.js');
         return await handleRenderJobCommand(subArgs, flags);
-      case 'qc':
+      }
+      case 'qc': {
+        const { handleQcCommand } = await import('./commands/qc-cmd.js');
         return await handleQcCommand(subArgs, flags);
-      case 'benchmark':
+      }
+      case 'benchmark': {
+        const { handleBenchmarkCommand } = await import('./commands/benchmark-cmd.js');
         return await handleBenchmarkCommand(subArgs, flags);
-      case 'doctor':
+      }
+      case 'doctor': {
+        const { handleDoctorCommand } = await import('./commands/doctor-cmd.js');
         return await handleDoctorCommand(subArgs, flags);
-      case 'doctor-local':
+      }
+      case 'doctor-local': {
+        const { handleDoctorLocalCommand } = await import('./commands/doctor-local-cmd.js');
         return await handleDoctorLocalCommand(flags);
+      }
       case 'skills': {
         const { handleSkillsCommand } = await import('./commands/skills-cmd.js');
         return await handleSkillsCommand(subArgs, {

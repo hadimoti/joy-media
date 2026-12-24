@@ -17,6 +17,7 @@ export type JoyMcpProtocolVersion = (typeof JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS)
 export const JOY_MCP_DEFAULT_PROTOCOL_VERSION: JoyMcpProtocolVersion = '2025-03-26';
 export const JOY_MCP_HOST_VERSION = '1.2.3' as const;
 export const JOY_MCP_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+export const JOY_MCP_MAX_BATCH_OPERATIONS = 32;
 
 export const JOY_MCP_ERROR_CODES = {
   MCP_NOT_INITIALIZED: 'MCP_NOT_INITIALIZED',
@@ -287,6 +288,16 @@ export interface JoyMcpStockTargetsDiscoveryResult {
 export type JoyMcpTargetsDiscoveryResult =
   JoyMcpProjectTargetsDiscoveryResult | JoyMcpStockTargetsDiscoveryResult;
 
+export interface JoyMcpEditBatchItemReceipt {
+  readonly index: number;
+  readonly operationKind: string;
+  readonly assetId?: string;
+  readonly sceneId?: string;
+  readonly clipId?: string;
+  readonly objectId?: string;
+  readonly trackId?: string;
+}
+
 export interface JoyMcpEditReceipt {
   readonly projectId: string;
   readonly previousRevision: string;
@@ -294,6 +305,8 @@ export interface JoyMcpEditReceipt {
   readonly receiptId: string;
   readonly operationKind: string;
   readonly replayed: boolean;
+  readonly appliedCount?: number;
+  readonly results?: readonly JoyMcpEditBatchItemReceipt[];
   readonly assetId?: string;
   readonly sceneId?: string;
   readonly clipId?: string;
@@ -479,6 +492,12 @@ export interface JoyMcpHostAdapter {
     readonly expectedRevision: string;
     readonly idempotencyKey: string;
     readonly operation: JoyMcpOperation;
+  }) => Promise<JoyMcpEditReceipt>;
+  readonly applyEditBatch?: (input: {
+    readonly projectId: string;
+    readonly expectedRevision: string;
+    readonly idempotencyKey: string;
+    readonly operations: readonly JoyMcpOperation[];
   }) => Promise<JoyMcpEditReceipt>;
   readonly undoEdit: (input: {
     readonly projectId: string;
@@ -1400,7 +1419,7 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
   {
     name: 'joy_edit',
     description:
-      'Apply one schema-validated JOY editor operation under CAS expectedRevision and durable idempotencyKey.',
+      'Apply one schema-validated JOY editor operation (`operation`) or an atomic batch of 1-32 operations (`operations`) under one CAS expectedRevision, one SQLite transaction/undo entry, and one durable idempotencyKey.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1412,8 +1431,19 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
           properties: { kind: { type: 'string', minLength: 1, maxLength: 128 } },
           required: ['kind'],
         },
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: JOY_MCP_MAX_BATCH_OPERATIONS,
+          items: {
+            type: 'object',
+            properties: { kind: { type: 'string', minLength: 1, maxLength: 128 } },
+            required: ['kind'],
+          },
+        },
       },
-      required: ['projectId', 'expectedRevision', 'idempotencyKey', 'operation'],
+      required: ['projectId', 'expectedRevision', 'idempotencyKey'],
+      oneOf: [{ required: ['operation'] }, { required: ['operations'] }],
       additionalProperties: false,
     },
     annotations: {
@@ -2039,7 +2069,11 @@ export function createJoyMcpServer(
       }
       assertSafeJsonStructure(rawArgs);
       for (const key of Object.keys(rawArgs)) {
-        if (!['projectId', 'expectedRevision', 'idempotencyKey', 'operation'].includes(key)) {
+        if (
+          !['projectId', 'expectedRevision', 'idempotencyKey', 'operation', 'operations'].includes(
+            key,
+          )
+        ) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
             `arguments.${key} is not an allowed property`,
@@ -2067,14 +2101,110 @@ export function createJoyMcpServer(
           -32602,
         );
       }
-      const operation = validateJoyMcpOperation(rawArgs.operation, rawArgs.idempotencyKey);
-      const receipt = await adapter.applyEdit({
-        projectId: rawArgs.projectId,
-        expectedRevision: rawArgs.expectedRevision,
-        idempotencyKey: rawArgs.idempotencyKey,
-        operation,
+      const hasSingle = Object.hasOwn(rawArgs, 'operation') && rawArgs.operation !== undefined;
+      const hasBatch = Object.hasOwn(rawArgs, 'operations') && rawArgs.operations !== undefined;
+      if (hasSingle && hasBatch) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_edit accepts either operation or operations, not both.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (!hasSingle && !hasBatch) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_edit requires either operation or operations.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (hasSingle) {
+        const operation = validateJoyMcpOperation(rawArgs.operation, rawArgs.idempotencyKey);
+        const receipt = await adapter.applyEdit({
+          projectId: rawArgs.projectId,
+          expectedRevision: rawArgs.expectedRevision,
+          idempotencyKey: rawArgs.idempotencyKey,
+          operation,
+        });
+        return { ok: true, ...receipt };
+      }
+      if (!Array.isArray(rawArgs.operations)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_edit operations must be an array of 1 to 32 operations.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (
+        rawArgs.operations.length < 1 ||
+        rawArgs.operations.length > JOY_MCP_MAX_BATCH_OPERATIONS
+      ) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          `joy_edit operations must contain between 1 and ${JOY_MCP_MAX_BATCH_OPERATIONS} items (received ${rawArgs.operations.length}).`,
+          'protocol',
+          -32602,
+        );
+      }
+      const safeBatchPrefix =
+        rawArgs.idempotencyKey.replace(/[^A-Za-z0-9._:-]/gu, '-').slice(0, 100) || 'mcp-batch';
+      const validatedOperations: JoyMcpOperation[] = rawArgs.operations.map((rawOp, index) => {
+        try {
+          return validateJoyMcpOperation(rawOp, `${safeBatchPrefix}-op${index}`);
+        } catch (error) {
+          if (error instanceof JoyMcpError) {
+            throw new JoyMcpError(
+              error.code,
+              `operations[${index}]: ${error.message}`,
+              error.kind,
+              error.rpcCode,
+              { ...(error.details ?? {}), operationIndex: index },
+            );
+          }
+          throw error;
+        }
       });
-      return { ok: true, ...receipt };
+      if (adapter.applyEditBatch !== undefined) {
+        const receipt = await adapter.applyEditBatch({
+          projectId: rawArgs.projectId,
+          expectedRevision: rawArgs.expectedRevision,
+          idempotencyKey: rawArgs.idempotencyKey,
+          operations: validatedOperations,
+        });
+        return { ok: true, ...receipt };
+      }
+      if (validatedOperations.length === 1) {
+        const singleOp = validatedOperations[0]!;
+        const receipt = await adapter.applyEdit({
+          projectId: rawArgs.projectId,
+          expectedRevision: rawArgs.expectedRevision,
+          idempotencyKey: rawArgs.idempotencyKey,
+          operation: singleOp,
+        });
+        const itemReceipt: JoyMcpEditBatchItemReceipt = {
+          index: 0,
+          operationKind: receipt.operationKind,
+          ...(receipt.assetId === undefined ? {} : { assetId: receipt.assetId }),
+          ...(receipt.sceneId === undefined ? {} : { sceneId: receipt.sceneId }),
+          ...(receipt.clipId === undefined ? {} : { clipId: receipt.clipId }),
+          ...(receipt.objectId === undefined ? {} : { objectId: receipt.objectId }),
+          ...(receipt.trackId === undefined ? {} : { trackId: receipt.trackId }),
+        };
+        return {
+          ok: true,
+          ...receipt,
+          appliedCount: 1,
+          results: [itemReceipt],
+        };
+      }
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+        'Batch joy_edit operations are not supported by this host adapter.',
+        'tool',
+        -32001,
+      );
     }
 
     const args = validateStrictArgs(rawArgs, toolDef.inputSchema);

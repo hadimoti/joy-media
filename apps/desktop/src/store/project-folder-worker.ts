@@ -11,6 +11,8 @@ import {
 } from './project-documents.js';
 import {
   createFolderProject,
+  importProjectFolderAsset,
+  MAX_FOLDER_ORIGINAL_BYTES,
   openProjectFolder,
   openProjectFolderDiscover,
   projectDirectoryIdentity,
@@ -1678,6 +1680,84 @@ export function createProjectFolderWorkerRuntime(
         return inSession(request, true, (session, database) =>
           restoreFolderOriginal(session.handle, database, restore),
         );
+      },
+      'media.import-local-file': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          typeof p !== 'object' ||
+          p === null ||
+          Array.isArray(p) ||
+          typeof p['filePath'] !== 'string' ||
+          p['filePath'].trim().length === 0 ||
+          p['filePath'].includes('\0') ||
+          typeof p['assetId'] !== 'string' ||
+          !/^folder-import-[a-f0-9]{32}$/u.test(p['assetId']) ||
+          typeof p['expectedRevision'] !== 'string' ||
+          p['expectedRevision'].length === 0 ||
+          p['expectedRevision'].length > 256 ||
+          (p['mediaKind'] !== 'audio' &&
+            p['mediaKind'] !== 'video' &&
+            p['mediaKind'] !== 'image') ||
+          typeof p['displayName'] !== 'string' ||
+          p['displayName'].length === 0 ||
+          p['displayName'].length > 255 ||
+          p['displayName'].includes('\0') ||
+          /[\\/]/u.test(p['displayName']) ||
+          typeof p['mimeType'] !== 'string' ||
+          !/^(audio|video|image)\/[a-z0-9.+-]+$/u.test(p['mimeType']) ||
+          !p['mimeType'].startsWith(`${String(p['mediaKind'])}/`) ||
+          p['mimeType'].length > 255
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid local file import request');
+        }
+        const rawFilePath = p['filePath'].trim();
+        if (!isAbsolute(rawFilePath)) {
+          throw new InvalidProjectHeadInputError('Local file import requires an absolute path');
+        }
+        const resolvedPath = resolve(rawFilePath);
+        const rawStat = await lstat(resolvedPath);
+        if (rawStat.isSymbolicLink() || !rawStat.isFile()) {
+          throw new InvalidProjectHeadInputError(
+            'Local file import rejects symlinks and non-regular files',
+          );
+        }
+        if (rawStat.size < 1 || rawStat.size > MAX_FOLDER_ORIGINAL_BYTES) {
+          throw new InvalidProjectHeadInputError(
+            'Local file size is empty or exceeds project folder limit',
+          );
+        }
+        const canonicalPath = await realpath(resolvedPath);
+        const mediaKind = p['mediaKind'] as 'audio' | 'video' | 'image';
+        const assetId = p['assetId'];
+        const expectedRevision = p['expectedRevision'];
+        const displayName = p['displayName'];
+        const mimeType = p['mimeType'];
+        return inSession(request, true, async (session, database) => {
+          const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (state.kind !== 'found' || state.state !== 'active') {
+            return { kind: 'unavailable' };
+          }
+          if (state.head.revision !== expectedRevision) {
+            return { kind: 'stale', currentRevision: state.head.revision };
+          }
+          const imported = await importProjectFolderAsset(session.handle, {
+            id: assetId,
+            kind: mediaKind,
+            displayName,
+            path: canonicalPath,
+            mimeType,
+          });
+          if (!imported.ok) {
+            return { kind: 'unavailable' };
+          }
+          return {
+            kind: 'imported',
+            assetId: imported.value.id,
+            sha256: imported.value.sha256,
+            bytes: imported.value.bytes,
+            stagedPath: join(session.handle.root, 'assets', `${imported.value.sha256}.bin`),
+          };
+        });
       },
       'media.import-replacement': (request) => {
         const replacement = parseFolderReplacementRequest(request.payload);

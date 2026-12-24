@@ -201,6 +201,7 @@ const cliCmdContent = [
   '@echo off',
   'setlocal DisableDelayedExpansion',
   'set "ELECTRON_RUN_AS_NODE="',
+  'if not defined NODE_COMPILE_CACHE if defined LOCALAPPDATA set "NODE_COMPILE_CACHE=%LOCALAPPDATA%\\JOYMedia\\cli-compile-cache"',
   'set "JOY_BIN_DIR=%~dp0"',
   '"%JOY_BIN_DIR%joy-cli-node.exe" "%JOY_BIN_DIR%..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
   'exit /b %ERRORLEVEL%',
@@ -209,6 +210,7 @@ const cliCmdContent = [
 const cliPs1Content = [
   '$ErrorActionPreference = "Stop"',
   'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
+  'if (-not $env:NODE_COMPILE_CACHE -and $env:LOCALAPPDATA) { $env:NODE_COMPILE_CACHE = Join-Path $env:LOCALAPPDATA "JOYMedia\\cli-compile-cache" }',
   '$joyBin = $PSScriptRoot',
   '& (Join-Path $joyBin "joy-cli-node.exe") (Join-Path $joyBin "..\\resources\\app\\cli\\joy-media-bundle.mjs") @args',
   'exit $LASTEXITCODE',

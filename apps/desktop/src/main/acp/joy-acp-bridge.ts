@@ -291,7 +291,9 @@ export interface JoyAcpBridgeOptions {
 }
 
 export interface JoyAcpBridge {
-  listAgents(): Promise<readonly AcpInstalledAgentInfo[]>;
+  listAgents(options?: {
+    readonly forceRefresh?: boolean | undefined;
+  }): Promise<readonly AcpInstalledAgentInfo[]>;
   signIn(agentId: AcpAgentId): Promise<{ readonly ok: boolean; readonly error?: string }>;
   prompt(
     request: AcpSessionPromptRequest,
@@ -300,6 +302,7 @@ export interface JoyAcpBridge {
   steer(request: AcpSteerRequest): Promise<{ readonly steered: boolean }>;
   cancel(request: AcpCancelRequest): Promise<void>;
   resolvePermission(request: AcpPermissionResolutionRequest): Promise<void>;
+  setAutoApprove?(conversationId: string, enabled: boolean): void;
   requestLiveProposalApproval(
     proposal: LiveEditorStagedProposal,
     signal: AbortSignal,
@@ -459,7 +462,10 @@ function normalizeAcpIntentCopy(text: string): string {
  * prompt activates creative/editing domains. Returns `undefined` on plain/trim
  * prompts so non-creative turns carry zero extra noise.
  */
-export function buildAcpPerTurnSkillBlock(promptText: string): string | undefined {
+export function buildAcpPerTurnSkillBlock(
+  promptText: string,
+  options?: { readonly hasLiveHeader?: boolean | undefined },
+): string | undefined {
   const trimmed = promptText.trim();
   if (trimmed.length === 0) return undefined;
   const normalized = normalizeAcpIntentCopy(trimmed);
@@ -467,7 +473,9 @@ export function buildAcpPerTurnSkillBlock(promptText: string): string | undefine
     return undefined;
   }
   const hints: string[] = [
-    'Use joy_project_inspect before editing. Default new copy/design to English unless another target language is explicitly requested.',
+    options?.hasLiveHeader
+      ? 'Batch multi-step timeline edits into ONE joy_edit operations:[...] call instead of 1-op-per-turn. Default new copy/design to English unless another target language is explicitly requested.'
+      : 'Use joy_project_inspect before editing. Batch multi-step timeline edits into ONE joy_edit operations:[...] call. Default new copy/design to English unless another target language is explicitly requested.',
   ];
   if (ACP_SCENE_3D_RE.test(trimmed) || ACP_SCENE_3D_RE.test(normalized)) {
     hints.push(
@@ -488,7 +496,11 @@ export function buildAcpPerTurnSkillBlock(promptText: string): string | undefine
 }
 
 const DEFAULT_SYSTEM_GUIDANCE =
-  'You are assisting inside JOY Media Desktop. Never edit .joyproj or .sqlite* files directly on disk; use the joy-media-live MCP tools (joy_project_inspect, joy_edit, joy_undo, joy_scene_write_html, joy_scene_inspect_frame) so edits stay transactional and undoable. Long renders or frame captures must either finish synchronously within the turn or be spawned fully detached with redirected stdio so they survive turn boundaries.';
+  'You are assisting inside JOY Media Desktop. Never edit .joyproj or .sqlite* files directly on disk; use the joy-media-live MCP tools (joy_project_inspect, joy_edit, joy_render, joy_undo, joy_scene_write_html, joy_scene_inspect_frame) so edits stay transactional and undoable. Batch multi-step timeline edits into a single joy_edit call via operations:[...] (1..32 ops) and use joy_render to export MP4 directly. Long renders or frame captures must either finish synchronously within the turn or be spawned fully detached with redirected stdio so they survive turn boundaries.';
+
+const STREAM_COALESCE_FLUSH_MS = 32;
+const STREAM_COALESCE_MAX_CHARS = 4096;
+const LIST_AGENTS_CACHE_TTL_MS = 120_000;
 
 const MAX_STREAM_PART_UTF8_BYTES = 8000;
 const DEFAULT_REMOTE_MAX_OUTPUT_BYTES = 256 * 1024;
@@ -738,6 +750,13 @@ interface PendingPermissionEntry {
   readonly resolve: (optionId: string | null) => void;
 }
 
+interface PendingTextChunkBuffer {
+  partId: 'text' | 'thought' | null;
+  kind: 'text' | 'summary' | null;
+  text: string;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 interface ConversationSessionEntry {
   readonly conversationId: string;
   readonly agentId: ExternalAcpAgentId;
@@ -745,9 +764,12 @@ interface ConversationSessionEntry {
   readonly workspaceCwd: string;
   readonly session: AgentSession | CliStreamSession;
   readonly toolCalls: Map<string, AcpToolCallRecord>;
+  readonly pendingText: PendingTextChunkBuffer;
   activeSink: AcpPromptStreamSink | null;
   activeIdentity: JoyCodeStreamIdentity | null;
   activeRequestId: string | null;
+  autoApprove: boolean;
+  lastInjectedHeaderKey: string | null;
   seq: number;
   inFlight: boolean;
   cancelled: boolean;
@@ -780,6 +802,11 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
   const pendingPermissions = new Map<string, PendingPermissionEntry>();
   const activeRemoteRuns = new Map<string, ActiveRemoteRunEntry>();
   const activeRemoteByConversation = new Map<string, string>();
+  const autoApproveByConversation = new Map<string, boolean>();
+  let qwenFallbackToCliStream = false;
+  let cachedAgents: readonly AcpInstalledAgentInfo[] | null = null;
+  let cachedAgentsAtMs = 0;
+  let inFlightListAgents: Promise<readonly AcpInstalledAgentInfo[]> | null = null;
 
   const resolveCapability = (agentId: AcpAgentId): AcpAgentRemoteCapability => {
     if (isAgentId(agentId)) {
@@ -872,9 +899,65 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     entry.activeSink?.publishUiEvent?.(event);
   };
 
+  const flushPendingText = (entry: ConversationSessionEntry): void => {
+    const buf = entry.pendingText;
+    if (buf.timer !== null) {
+      clearTimeout(buf.timer);
+      buf.timer = null;
+    }
+    if (buf.partId === null || buf.kind === null || buf.text.length === 0) {
+      buf.partId = null;
+      buf.kind = null;
+      buf.text = '';
+      return;
+    }
+    const { partId, kind, text } = buf;
+    buf.partId = null;
+    buf.kind = null;
+    buf.text = '';
+    for (const chunk of splitUtf8Chunks(text)) {
+      emitStream(entry, {
+        type: 'part',
+        partId,
+        kind,
+        text: chunk,
+      });
+    }
+  };
+
+  const enqueueTextDelta = (
+    entry: ConversationSessionEntry,
+    partId: 'text' | 'thought',
+    kind: 'text' | 'summary',
+    delta: string,
+  ): void => {
+    if (!entry.inFlight || entry.cancelled || delta.length === 0) return;
+    const buf = entry.pendingText;
+    if (buf.partId !== null && buf.partId !== partId) {
+      flushPendingText(entry);
+    }
+    buf.partId = partId;
+    buf.kind = kind;
+    buf.text += delta;
+    if (buf.text.length >= STREAM_COALESCE_MAX_CHARS) {
+      flushPendingText(entry);
+      return;
+    }
+    if (buf.timer === null) {
+      const timer = setTimeout(() => {
+        flushPendingText(entry);
+      }, STREAM_COALESCE_FLUSH_MS);
+      if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+        (timer as { unref: () => void }).unref();
+      }
+      buf.timer = timer;
+    }
+  };
+
   const invalidateDesktopSessionCache = (conversationId: string): void => {
     const cached = conversations.get(conversationId);
     if (!cached || cached.inFlight) return;
+    flushPendingText(cached);
     conversations.delete(conversationId);
     cached.session.close({ now: true });
   };
@@ -889,14 +972,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     if (kind === 'agent_message_chunk') {
       const content = update['content'] as Record<string, unknown> | undefined;
       if (content?.['type'] === 'text' && typeof content['text'] === 'string') {
-        for (const chunk of splitUtf8Chunks(content['text'])) {
-          emitStream(entry, {
-            type: 'part',
-            partId: 'text',
-            kind: 'text',
-            text: chunk,
-          });
-        }
+        enqueueTextDelta(entry, 'text', 'text', content['text']);
       }
       return;
     }
@@ -904,17 +980,13 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     if (kind === 'agent_thought_chunk') {
       const content = update['content'] as Record<string, unknown> | undefined;
       if (content?.['type'] === 'text' && typeof content['text'] === 'string') {
-        for (const chunk of splitUtf8Chunks(content['text'])) {
-          emitStream(entry, {
-            type: 'part',
-            partId: 'thought',
-            kind: 'summary',
-            text: chunk,
-          });
-        }
+        enqueueTextDelta(entry, 'thought', 'summary', content['text']);
       }
       return;
     }
+
+    // Flush any buffered prose/thought text before emitting any non-text event so ordering stays exact.
+    flushPendingText(entry);
 
     if (kind === 'tool_call') {
       const rawCallId = String(update['toolCallId'] ?? `tc-${randomUUID().slice(0, 8)}`);
@@ -1056,181 +1128,231 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     const liveMcp = options.liveMcpBridge?.();
     const mcpServers = liveMcp ? [liveMcp.getMcpServerDescriptor()] : [];
     const spawnOverride = options.resolveSpawnOverride?.(agentId);
+    const cliOverride = options.resolveCliPath?.(agentId) ?? undefined;
 
+    // S3: Keep interactive Desktop `qwen` on warm persistent `AgentSession` (`qwen --acp --approval-mode yolo`)
+    // whenever available, falling back transparently to `CliStreamSession` if persistent ACP startup fails
+    // (or when a test explicitly injects a CLI-stream-only `cliOverride` without a `spawnOverride`).
     const useBuiltInCliStream =
       spawnOverride === undefined &&
       isCliStreamAgentId(agentId) &&
-      (agentId === 'qwen' ||
+      ((agentId === 'qwen' && (qwenFallbackToCliStream || cliOverride !== undefined)) ||
         (agentId === 'claude' &&
           tryResolveAdapterScript('@agentclientprotocol/claude-agent-acp') === null) ||
         (agentId === 'codex' &&
           tryResolveAdapterScript('@agentclientprotocol/codex-acp') === null));
 
-    const adapterKind: AcpAdapterKind = useBuiltInCliStream ? 'cli-stream-json' : 'acp-stdio';
-
-    // Restore verified durable upstream binding if present (handles cold restart & post-Telegram turns).
-    let restoredResumeId: string | null = null;
-    const authorizedWorkspaceCwd =
-      bindingScope !== undefined ? options.resolveWorkspaceCwd?.(bindingScope) : undefined;
-    let workspaceCwd =
-      authorizedWorkspaceCwd && existsSync(authorizedWorkspaceCwd)
-        ? authorizedWorkspaceCwd
-        : options.cwd();
-    const cachedUpstream = lastUpstreamByConversation.get(conversationId);
-    if (
-      cachedUpstream &&
-      cachedUpstream.agentId === agentId &&
-      !isSyntheticOrInvalidUpstreamSessionId(cachedUpstream.upstreamSessionId, agentId)
-    ) {
-      restoredResumeId = cachedUpstream.upstreamSessionId;
-      if (cachedUpstream.workspaceCwd && existsSync(cachedUpstream.workspaceCwd)) {
-        workspaceCwd = cachedUpstream.workspaceCwd;
-      }
-    }
-    if (options.acpBindings) {
-      const persisted = bindingScope
-        ? options.acpBindings.findLatestForScope({
-            profileId: bindingScope.profileId,
-            catalogProjectId: bindingScope.catalogProjectId,
-            timelineProjectId: bindingScope.timelineProjectId,
-            sessionId: bindingScope.sessionId,
-            conversationId: bindingScope.conversationId,
-            agentId,
-            adapterKind,
-          })
-        : options.acpBindings.findLatestVerifiedForConversation(
-            options.profileId?.() ?? DEFAULT_PROFILE_ID,
-            conversationId,
-            agentId,
-            adapterKind,
-          );
+    const resolveWorkspaceAndResume = (targetAdapterKind: AcpAdapterKind) => {
+      let restoredResumeId: string | null = null;
+      const authorizedWorkspaceCwd =
+        bindingScope !== undefined ? options.resolveWorkspaceCwd?.(bindingScope) : undefined;
+      let workspaceCwd =
+        authorizedWorkspaceCwd && existsSync(authorizedWorkspaceCwd)
+          ? authorizedWorkspaceCwd
+          : options.cwd();
+      const cachedUpstream = lastUpstreamByConversation.get(conversationId);
       if (
-        persisted &&
-        persisted.status === 'verified' &&
-        !isSyntheticOrInvalidUpstreamSessionId(persisted.upstreamSessionId, agentId)
+        cachedUpstream &&
+        cachedUpstream.agentId === agentId &&
+        !isSyntheticOrInvalidUpstreamSessionId(cachedUpstream.upstreamSessionId, agentId)
       ) {
-        restoredResumeId = persisted.upstreamSessionId;
-        if (persisted.workspaceCwd && existsSync(persisted.workspaceCwd)) {
-          workspaceCwd = persisted.workspaceCwd;
+        restoredResumeId = cachedUpstream.upstreamSessionId;
+        if (cachedUpstream.workspaceCwd && existsSync(cachedUpstream.workspaceCwd)) {
+          workspaceCwd = cachedUpstream.workspaceCwd;
         }
       }
-    }
-
-    const cliOverride = options.resolveCliPath?.(agentId) ?? undefined;
-    let entryRef: ConversationSessionEntry | null = null;
-    const session: AgentSession | CliStreamSession = useBuiltInCliStream
-      ? new CliStreamSession({
-          agent: agentId,
-          cwd: workspaceCwd,
-          mcpServers,
-          systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
-          ...(options.appHomes ? { appHomes: options.appHomes } : {}),
-          ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
-          ...(restoredResumeId ? { resumeSessionId: restoredResumeId } : {}),
-          ...(cliOverride ? { cliPathOverride: cliOverride } : {}),
-          ...(options.listAgentsOptions?.pathDirs
-            ? { pathDirs: options.listAgentsOptions.pathDirs }
-            : {}),
-          ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
-          onUpdate: (update) => {
-            if (entryRef) handleSessionUpdate(entryRef, update);
-          },
-        })
-      : new AgentSession({
-          agent: agentId,
-          cwd: workspaceCwd,
-          mcpServers,
-          systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
-          ...(options.appHomes ? { appHomes: options.appHomes } : {}),
-          ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
-          ...(restoredResumeId ? { resume: restoredResumeId } : {}),
-          ...(spawnOverride ? { spawnOverride } : {}),
-          onUpdate: (update) => {
-            if (entryRef) handleSessionUpdate(entryRef, update);
-          },
-          onProtectedFileRejected: ({ target, reason }) => {
-            if (!entryRef) return;
-            emitStream(entryRef, {
-              type: 'part',
-              partId: 'guard',
-              kind: 'summary',
-              text: reason.slice(0, MAX_STREAM_PART_UTF8_BYTES),
-            });
-            emitUi(entryRef, {
-              kind: 'protected-file-rejected',
+      if (options.acpBindings) {
+        const lookupAdapterKind = agentId === 'qwen' ? undefined : targetAdapterKind;
+        const persisted = bindingScope
+          ? options.acpBindings.findLatestForScope({
+              profileId: bindingScope.profileId,
+              catalogProjectId: bindingScope.catalogProjectId,
+              timelineProjectId: bindingScope.timelineProjectId,
+              sessionId: bindingScope.sessionId,
+              conversationId: bindingScope.conversationId,
+              agentId,
+              ...(lookupAdapterKind !== undefined ? { adapterKind: lookupAdapterKind } : {}),
+            })
+          : options.acpBindings.findLatestVerifiedForConversation(
+              options.profileId?.() ?? DEFAULT_PROFILE_ID,
               conversationId,
-              requestId: entryRef.activeRequestId ?? 'acp-req',
-              target,
-              reason,
-            });
-          },
-          onPermission: async (params) => {
-            if (!entryRef || entryRef.cancelled) return null;
-            const rawOptions = Array.isArray(params['options'])
-              ? (params['options'] as Array<Record<string, unknown>>).map((o) => ({
-                  optionId: String(o['optionId'] ?? ''),
-                  name: String(o['name'] ?? o['optionId'] ?? 'Option'),
-                  kind: String(o['kind'] ?? 'allow_once'),
-                }))
-              : [];
-            const toolCall = (params['toolCall'] as Record<string, unknown> | undefined) ?? {};
-            const callId = sanitizeStreamCallId(
-              String(toolCall['toolCallId'] ?? `perm-${randomUUID().slice(0, 8)}`),
-              'perm',
+              agentId,
+              lookupAdapterKind,
             );
-            const permissionId = sanitizeStreamId(`perm-${randomUUID().slice(0, 12)}`, 'perm');
-            return new Promise<string | null>((resolvePerm) => {
-              pendingPermissions.set(permissionId, {
-                permissionId,
-                conversationId,
-                options: rawOptions.map((o) => ({ optionId: o.optionId, kind: o.kind })),
-                resolve: resolvePerm,
-              });
-              emitStream(entryRef!, {
-                type: 'approval',
-                callId,
-                approvalId: permissionId,
-              });
-              emitUi(entryRef!, {
-                kind: 'permission-request',
-                conversationId,
-                requestId: entryRef!.activeRequestId ?? 'acp-req',
-                permissionId,
-                callId,
-                title: String(toolCall['title'] ?? 'Tool permission request'),
-                toolKind: String(toolCall['kind'] ?? 'other'),
-                ...(typeof toolCall['name'] === 'string' ? { toolName: toolCall['name'] } : {}),
-                ...(toolCall['rawInput'] !== undefined ? { arguments: toolCall['rawInput'] } : {}),
-                options: rawOptions,
-              });
-            });
-          },
-          onExit: () => {
-            for (const [permId, perm] of pendingPermissions) {
-              if (perm.conversationId === conversationId) {
-                pendingPermissions.delete(permId);
-                perm.resolve(null);
-              }
-            }
-          },
-        });
-
-    entryRef = {
-      conversationId,
-      agentId,
-      adapterKind,
-      workspaceCwd,
-      session,
-      toolCalls: new Map(),
-      activeSink: null,
-      activeIdentity: null,
-      activeRequestId: null,
-      seq: 0,
-      inFlight: false,
-      cancelled: false,
+        if (
+          persisted &&
+          persisted.status === 'verified' &&
+          !isSyntheticOrInvalidUpstreamSessionId(persisted.upstreamSessionId, agentId)
+        ) {
+          restoredResumeId = persisted.upstreamSessionId;
+          if (persisted.workspaceCwd && existsSync(persisted.workspaceCwd)) {
+            workspaceCwd = persisted.workspaceCwd;
+          }
+        }
+      }
+      return { workspaceCwd, restoredResumeId };
     };
 
-    const info = await session.start();
+    const buildSessionEntry = (
+      targetAdapterKind: AcpAdapterKind,
+      asCliStream: boolean,
+    ): ConversationSessionEntry => {
+      const { workspaceCwd, restoredResumeId } = resolveWorkspaceAndResume(targetAdapterKind);
+      let entryRef: ConversationSessionEntry | null = null;
+      const session: AgentSession | CliStreamSession = asCliStream
+        ? new CliStreamSession({
+            agent: agentId as 'claude' | 'codex' | 'qwen',
+            cwd: workspaceCwd,
+            mcpServers,
+            systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
+            ...(options.appHomes ? { appHomes: options.appHomes } : {}),
+            ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
+            ...(restoredResumeId ? { resumeSessionId: restoredResumeId } : {}),
+            ...(cliOverride ? { cliPathOverride: cliOverride } : {}),
+            ...(options.listAgentsOptions?.pathDirs
+              ? { pathDirs: options.listAgentsOptions.pathDirs }
+              : {}),
+            ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
+            onUpdate: (update) => {
+              if (entryRef) handleSessionUpdate(entryRef, update);
+            },
+          })
+        : new AgentSession({
+            agent: agentId,
+            cwd: workspaceCwd,
+            mcpServers,
+            systemGuidance: options.systemGuidance ?? DEFAULT_SYSTEM_GUIDANCE,
+            ...(options.appHomes ? { appHomes: options.appHomes } : {}),
+            ...(options.projectDirs ? { projectDirs: options.projectDirs() } : {}),
+            ...(options.listAgentsOptions?.pathDirs
+              ? { pathDirs: options.listAgentsOptions.pathDirs }
+              : {}),
+            ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
+            ...(restoredResumeId ? { resume: restoredResumeId } : {}),
+            ...(spawnOverride ? { spawnOverride } : {}),
+            onUpdate: (update) => {
+              if (entryRef) handleSessionUpdate(entryRef, update);
+            },
+            onProtectedFileRejected: ({ target, reason }) => {
+              if (!entryRef) return;
+              flushPendingText(entryRef);
+              emitStream(entryRef, {
+                type: 'part',
+                partId: 'guard',
+                kind: 'summary',
+                text: reason.slice(0, MAX_STREAM_PART_UTF8_BYTES),
+              });
+              emitUi(entryRef, {
+                kind: 'protected-file-rejected',
+                conversationId,
+                requestId: entryRef.activeRequestId ?? 'acp-req',
+                target,
+                reason,
+              });
+            },
+            onPermission: async (params) => {
+              if (!entryRef || entryRef.cancelled) return null;
+              flushPendingText(entryRef);
+              const rawOptions = Array.isArray(params['options'])
+                ? (params['options'] as Array<Record<string, unknown>>).map((o) => ({
+                    optionId: String(o['optionId'] ?? ''),
+                    name: String(o['name'] ?? o['optionId'] ?? 'Option'),
+                    kind: String(o['kind'] ?? 'allow_once'),
+                  }))
+                : [];
+              // S8: When autoApprove is enabled, resolve non-protected AgentSession permissions
+              // synchronously in 0 ms inside Main ONLY when an explicit allow option exists.
+              if (entryRef.autoApprove) {
+                const chosen =
+                  rawOptions.find((o) => o.kind === 'allow_always') ??
+                  rawOptions.find((o) => o.kind === 'allow_once');
+                if (chosen && chosen.optionId.length > 0) {
+                  return chosen.optionId;
+                }
+              }
+              const toolCall = (params['toolCall'] as Record<string, unknown> | undefined) ?? {};
+              const callId = sanitizeStreamCallId(
+                String(toolCall['toolCallId'] ?? `perm-${randomUUID().slice(0, 8)}`),
+                'perm',
+              );
+              const permissionId = sanitizeStreamId(`perm-${randomUUID().slice(0, 12)}`, 'perm');
+              return new Promise<string | null>((resolvePerm) => {
+                pendingPermissions.set(permissionId, {
+                  permissionId,
+                  conversationId,
+                  options: rawOptions.map((o) => ({ optionId: o.optionId, kind: o.kind })),
+                  resolve: resolvePerm,
+                });
+                emitStream(entryRef!, {
+                  type: 'approval',
+                  callId,
+                  approvalId: permissionId,
+                });
+                emitUi(entryRef!, {
+                  kind: 'permission-request',
+                  conversationId,
+                  requestId: entryRef!.activeRequestId ?? 'acp-req',
+                  permissionId,
+                  callId,
+                  title: String(toolCall['title'] ?? 'Tool permission request'),
+                  toolKind: String(toolCall['kind'] ?? 'other'),
+                  ...(typeof toolCall['name'] === 'string' ? { toolName: toolCall['name'] } : {}),
+                  ...(toolCall['rawInput'] !== undefined
+                    ? { arguments: toolCall['rawInput'] }
+                    : {}),
+                  options: rawOptions,
+                });
+              });
+            },
+            onExit: () => {
+              for (const [permId, perm] of pendingPermissions) {
+                if (perm.conversationId === conversationId) {
+                  pendingPermissions.delete(permId);
+                  perm.resolve(null);
+                }
+              }
+            },
+          });
+
+      entryRef = {
+        conversationId,
+        agentId,
+        adapterKind: targetAdapterKind,
+        workspaceCwd,
+        session,
+        toolCalls: new Map(),
+        pendingText: { partId: null, kind: null, text: '', timer: null },
+        activeSink: null,
+        activeIdentity: null,
+        activeRequestId: null,
+        autoApprove: autoApproveByConversation.get(conversationId) === true,
+        lastInjectedHeaderKey: null,
+        seq: 0,
+        inFlight: false,
+        cancelled: false,
+      };
+      return entryRef;
+    };
+
+    const initialAdapterKind: AcpAdapterKind = useBuiltInCliStream
+      ? 'cli-stream-json'
+      : 'acp-stdio';
+    let entryRef = buildSessionEntry(initialAdapterKind, useBuiltInCliStream);
+
+    let info;
+    try {
+      info = await entryRef.session.start();
+    } catch (startErr) {
+      if (agentId === 'qwen' && !useBuiltInCliStream && !qwenFallbackToCliStream) {
+        // S3 automatic transparent fallback to CliStreamSession if warm persistent ACP fails to start
+        qwenFallbackToCliStream = true;
+        entryRef.session.close({ now: true });
+        entryRef = buildSessionEntry('cli-stream-json', true);
+        info = await entryRef.session.start();
+      } else {
+        throw startErr;
+      }
+    }
     conversations.set(conversationId, entryRef);
     emitUi(entryRef, {
       kind: 'session-info',
@@ -1243,109 +1365,163 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     return entryRef;
   };
 
-  return {
-    async listAgents(): Promise<readonly AcpInstalledAgentInfo[]> {
-      const discovered = await discoverVendorAgents({
+  const runListAgentsDiscovery = async (): Promise<readonly AcpInstalledAgentInfo[]> => {
+    const preResolvedQwenCli = resolveAgentCli('qwen', {
+      ...(options.listAgentsOptions?.pathDirs
+        ? { pathDirs: options.listAgentsOptions.pathDirs }
+        : {}),
+      ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
+    });
+    const qwenModelsPromise = preResolvedQwenCli?.path
+      ? discoverQwenCliModels(preResolvedQwenCli.path)
+      : Promise.resolve([...DEFAULT_QWEN_CLI_MODELS]);
+    const [discovered, preDiscoveredQwenModels] = await Promise.all([
+      discoverVendorAgents({
         ...(options.listAgentsOptions?.pathDirs
           ? { pathDirs: options.listAgentsOptions.pathDirs }
           : {}),
         ...(options.listAgentsOptions?.home ? { home: options.listAgentsOptions.home } : {}),
         checkAuth: options.listAgentsOptions?.checkAuth ?? true,
-      });
-      const claudeProxy = readClaudeProxyConfig(options.listAgentsOptions?.home);
-      const discoveredQwenEntry = discovered.find((a) => a.id === 'qwen' && a.cli !== null);
-      const discoveredQwenModels = discoveredQwenEntry?.cli?.path
+      }),
+      qwenModelsPromise,
+    ]);
+    const claudeProxy = readClaudeProxyConfig(options.listAgentsOptions?.home);
+    const discoveredQwenEntry = discovered.find((a) => a.id === 'qwen' && a.cli !== null);
+    const discoveredQwenModels =
+      discoveredQwenEntry?.cli?.path && discoveredQwenEntry.cli.path !== preResolvedQwenCli?.path
         ? await discoverQwenCliModels(discoveredQwenEntry.cli.path)
-        : [...DEFAULT_QWEN_CLI_MODELS];
-      return discovered.map((agent) => {
-        const extraConfigOptions: Array<
-          NonNullable<AcpInstalledAgentInfo['configOptions']>[number]
-        > = [];
-        if (agent.id === 'claude' && claudeProxy.models.length > 0) {
-          extraConfigOptions.push({
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            currentValue: claudeProxy.model ?? claudeProxy.models[0]!.value,
-            options: claudeProxy.models.map((m) => ({ value: m.value, name: m.name })),
-          });
-        } else if (agent.id === 'claude' && agent.cli !== null && agent.signedIn === true) {
-          extraConfigOptions.push({
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            currentValue: 'sonnet',
-            options: [
-              { value: 'sonnet', name: 'Claude Sonnet' },
-              { value: 'opus', name: 'Claude Opus' },
-              { value: 'haiku', name: 'Claude Haiku' },
-            ],
-          });
-        } else if (agent.id === 'qwen' && agent.cli !== null) {
-          const qwenModels: Array<{ readonly value: string; readonly name: string }> = [
-            ...discoveredQwenModels,
-          ];
-          const configuredShort = agent.defaultModel?.replace(/^qwen-subscription\//i, '').trim();
-          const matchedDefault = qwenModels.find(
-            (m) => m.value.toLowerCase() === (configuredShort ?? '').toLowerCase(),
-          );
-          if (configuredShort && !matchedDefault) {
-            qwenModels.unshift({ value: configuredShort, name: configuredShort });
-          }
-          extraConfigOptions.push({
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            currentValue: matchedDefault?.value ?? qwenModels[0]?.value ?? 'qwen4-max',
-            options: qwenModels,
-          });
-        } else if (agent.models && agent.models.length > 0) {
-          const currentValue =
-            agent.defaultModel && agent.models.some((m) => m.value === agent.defaultModel)
-              ? agent.defaultModel
-              : agent.models[0]!.value;
-          extraConfigOptions.push({
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            currentValue,
-            options: agent.models.map((m) => ({ value: m.value, name: m.name })),
-          });
+        : discoveredQwenEntry?.cli?.path
+          ? preDiscoveredQwenModels
+          : [...DEFAULT_QWEN_CLI_MODELS];
+    const result = discovered.map((agent) => {
+      const extraConfigOptions: Array<NonNullable<AcpInstalledAgentInfo['configOptions']>[number]> =
+        [];
+      if (agent.id === 'claude' && claudeProxy.models.length > 0) {
+        extraConfigOptions.push({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: claudeProxy.model ?? claudeProxy.models[0]!.value,
+          options: claudeProxy.models.map((m) => ({ value: m.value, name: m.name })),
+        });
+      } else if (agent.id === 'claude' && agent.cli !== null && agent.signedIn === true) {
+        extraConfigOptions.push({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'sonnet',
+          options: [
+            { value: 'sonnet', name: 'Claude Sonnet' },
+            { value: 'opus', name: 'Claude Opus' },
+            { value: 'haiku', name: 'Claude Haiku' },
+          ],
+        });
+      } else if (agent.id === 'qwen' && agent.cli !== null) {
+        const qwenModels: Array<{ readonly value: string; readonly name: string }> = [
+          ...discoveredQwenModels,
+        ];
+        const configuredShort = agent.defaultModel?.replace(/^qwen-subscription\//i, '').trim();
+        const matchedDefault = qwenModels.find(
+          (m) => m.value.toLowerCase() === (configuredShort ?? '').toLowerCase(),
+        );
+        if (configuredShort && !matchedDefault) {
+          qwenModels.unshift({ value: configuredShort, name: configuredShort });
         }
-        const remoteCap = resolveCapability(agent.id as AcpAgentId);
-        return {
-          id: agent.id as AcpAgentId,
-          name: agent.label,
-          summary: agent.summary,
-          installed: agent.cli !== null,
-          authReady: agent.signedIn === true,
-          remoteCapability: {
-            supportsRemotePlanOnly: remoteCap.supportsRemotePlanOnly,
-            exactResumeSupported: remoteCap.exactResumeSupported,
-            historyContinuationSupported: remoteCap.historyContinuationSupported,
-            reason: remoteCap.reason,
-          },
-          ...(agent.account?.plan
-            ? {
-                authLabel: agent.account.org
-                  ? `${agent.account.plan} (${agent.account.org})`
-                  : agent.account.plan,
-              }
-            : agent.account?.email
-              ? { authLabel: agent.account.email }
-              : agent.account?.method
-                ? { authLabel: agent.account.method }
-                : {}),
-          ...(extraConfigOptions.length > 0 ? { configOptions: extraConfigOptions } : {}),
-          ...(agent.install !== null ? { installUrl: agent.install } : {}),
-        };
+        extraConfigOptions.push({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue: matchedDefault?.value ?? qwenModels[0]?.value ?? 'qwen4-max',
+          options: qwenModels,
+        });
+      } else if (agent.models && agent.models.length > 0) {
+        const currentValue =
+          agent.defaultModel && agent.models.some((m) => m.value === agent.defaultModel)
+            ? agent.defaultModel
+            : agent.models[0]!.value;
+        extraConfigOptions.push({
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          currentValue,
+          options: agent.models.map((m) => ({ value: m.value, name: m.name })),
+        });
+      }
+      const remoteCap = resolveCapability(agent.id as AcpAgentId);
+      return {
+        id: agent.id as AcpAgentId,
+        name: agent.label,
+        summary: agent.summary,
+        installed: agent.cli !== null,
+        authReady: agent.signedIn === true,
+        remoteCapability: {
+          supportsRemotePlanOnly: remoteCap.supportsRemotePlanOnly,
+          exactResumeSupported: remoteCap.exactResumeSupported,
+          historyContinuationSupported: remoteCap.historyContinuationSupported,
+          reason: remoteCap.reason,
+        },
+        ...(agent.account?.plan
+          ? {
+              authLabel: agent.account.org
+                ? `${agent.account.plan} (${agent.account.org})`
+                : agent.account.plan,
+            }
+          : agent.account?.email
+            ? { authLabel: agent.account.email }
+            : agent.account?.method
+              ? { authLabel: agent.account.method }
+              : {}),
+        ...(extraConfigOptions.length > 0 ? { configOptions: extraConfigOptions } : {}),
+        ...(agent.install !== null ? { installUrl: agent.install } : {}),
+      };
+    });
+    cachedAgents = result;
+    cachedAgentsAtMs = Date.now();
+    return result;
+  };
+
+  return {
+    async listAgents(listOpts?: {
+      readonly forceRefresh?: boolean | undefined;
+    }): Promise<readonly AcpInstalledAgentInfo[]> {
+      const forceRefresh = listOpts?.forceRefresh === true;
+      if (!forceRefresh && cachedAgents !== null) {
+        const ageMs = Date.now() - cachedAgentsAtMs;
+        if (ageMs < LIST_AGENTS_CACHE_TTL_MS) {
+          return cachedAgents;
+        }
+        // Stale-while-revalidate: trigger coalesced background refresh and return cached immediately.
+        if (inFlightListAgents === null) {
+          inFlightListAgents = runListAgentsDiscovery().finally(() => {
+            inFlightListAgents = null;
+          });
+          void inFlightListAgents.catch(() => {});
+        }
+        return cachedAgents;
+      }
+      if (forceRefresh) {
+        const fresh = runListAgentsDiscovery().finally(() => {
+          if (inFlightListAgents === fresh) inFlightListAgents = null;
+        });
+        inFlightListAgents = fresh;
+        return fresh;
+      }
+      if (inFlightListAgents !== null) {
+        return inFlightListAgents;
+      }
+      const discovery = runListAgentsDiscovery().finally(() => {
+        if (inFlightListAgents === discovery) inFlightListAgents = null;
       });
+      inFlightListAgents = discovery;
+      return discovery;
     },
 
     async signIn(agentId: AcpAgentId): Promise<{ readonly ok: boolean; readonly error?: string }> {
       if (!isAgentId(agentId)) {
         return { ok: false, error: `Unsupported ACP agent "${String(agentId)}".` };
       }
+      cachedAgents = null;
+      cachedAgentsAtMs = 0;
       return openAgentSignIn(agentId, {
         ...(options.listAgentsOptions?.pathDirs
           ? { pathDirs: options.listAgentsOptions.pathDirs }
@@ -1400,7 +1576,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         sessionId: request.sessionId,
         conversationId: request.conversationId,
         agentId: request.agentId,
-        adapterKind: capability.adapterKind,
+        ...(request.agentId === 'qwen' ? {} : { adapterKind: capability.adapterKind }),
       });
 
       const historyAvailable = capability.historyContinuationSupported;
@@ -1585,6 +1761,10 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       entry.activeSink = sink;
       entry.activeIdentity = identity;
       entry.activeRequestId = request.requestId;
+      if (request.autoApprove !== undefined) {
+        autoApproveByConversation.set(request.conversationId, request.autoApprove);
+        entry.autoApprove = request.autoApprove;
+      }
       entry.seq = 0;
       entry.inFlight = true;
       entry.cancelled = false;
@@ -1598,7 +1778,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
               sessionId: bindingScope.sessionId,
               conversationId: bindingScope.conversationId,
               agentId: request.agentId,
-              adapterKind: entry.adapterKind,
+              ...(request.agentId === 'qwen' ? {} : { adapterKind: entry.adapterKind }),
             })
           : undefined;
       if (existingBinding && existingBinding.status === 'verified') {
@@ -1619,12 +1799,27 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       }
 
       const supportsImages = entry.session.info?.promptCapabilities?.['image'] === true;
+      // S6: Inject compact live project header on Turn 1 or whenever projectId:revision advances.
+      let liveHeaderBlock: Record<string, unknown>[] = [];
+      let hasLiveHeader = false;
+      const liveMcpForHeader = options.liveMcpBridge?.();
+      if (liveMcpForHeader?.getCompactProjectHeader) {
+        const headerInfo = await liveMcpForHeader.getCompactProjectHeader().catch(() => undefined);
+        if (headerInfo) {
+          hasLiveHeader = true;
+          if (headerInfo.key !== entry.lastInjectedHeaderKey) {
+            entry.lastInjectedHeaderKey = headerInfo.key;
+            liveHeaderBlock = [{ type: 'text', text: headerInfo.header }];
+          }
+        }
+      }
       // Keep session systemGuidance stable; route compact creative skill context
       // per turn as a delimited text block only when creative/editing skills activate.
-      const perTurnSkillText = buildAcpPerTurnSkillBlock(request.promptText);
+      const perTurnSkillText = buildAcpPerTurnSkillBlock(request.promptText, { hasLiveHeader });
       const skillGuidanceBlock =
         perTurnSkillText !== undefined ? [{ type: 'text', text: perTurnSkillText }] : [];
       const blocks: Record<string, unknown>[] = [
+        ...liveHeaderBlock,
         ...skillGuidanceBlock,
         ...buildPointedRefBlocks(request.pointedRefs, supportsImages),
         { type: 'text', text: request.promptText },
@@ -1712,6 +1907,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           options.acpBindings?.markTurnIdle(existingBinding.bindingRefId);
         }
 
+        flushPendingText(entry);
         emitStream(
           entry,
           wasCancelled
@@ -1720,6 +1916,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         );
         return { accepted: true, stopReason: wasCancelled ? 'cancelled' : stopReason };
       } catch (error) {
+        flushPendingText(entry);
         if (entry.cancelled) {
           if (existingBinding) {
             options.acpBindings?.markTurnIdle(existingBinding.bindingRefId);
@@ -1742,6 +1939,9 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         return { accepted: true, error: message };
       } finally {
         entry.inFlight = false;
+        entry.activeSink = null;
+        entry.activeIdentity = null;
+        entry.activeRequestId = null;
       }
     },
 
@@ -1881,6 +2081,9 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
             conversationId: request.conversationId,
             agentId: request.agentId,
             adapterKind: request.adapterKind,
+            ...(request.agentId === 'qwen'
+              ? { acceptAlternateAdapterKinds: ['acp-stdio', 'cli-stream-json'] as const }
+              : {}),
             expectedModelId: request.modelId,
             ...(request.effort !== undefined ? { expectedEffort: request.effort } : {}),
             ...(request.expectedConfigGeneration !== undefined
@@ -2490,6 +2693,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       const entry = conversations.get(request.conversationId);
       if (!entry) return;
       entry.cancelled = true;
+      flushPendingText(entry);
       const observedUpstreamId = entry.session.getVerifiedUpstreamSessionId();
       if (
         observedUpstreamId &&
@@ -2538,6 +2742,17 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       }
     },
 
+    setAutoApprove(conversationId: string, enabled: boolean): void {
+      autoApproveByConversation.set(conversationId, enabled);
+      const entry = conversations.get(conversationId);
+      if (entry) {
+        entry.autoApprove = enabled;
+      }
+      options
+        .liveMcpBridge?.()
+        ?.setWriteApprovalPolicy(enabled ? 'auto-apply-reversible' : 'staged-proposal');
+    },
+
     async requestLiveProposalApproval(
       proposal: LiveEditorStagedProposal,
       signal: AbortSignal,
@@ -2546,6 +2761,11 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         (entry) => entry.inFlight && entry.activeSink !== null,
       );
       if (!activeEntry || signal.aborted || activeEntry.cancelled) return 'deferred';
+      flushPendingText(activeEntry);
+      // S8: When autoApprove is enabled, approve live joy_edit writes in 0 ms inside Main.
+      if (activeEntry.autoApprove) {
+        return 'approved';
+      }
       const permissionId = sanitizeStreamId(`live-prop-${proposal.proposalId}`, 'perm');
       const callId = sanitizeStreamCallId(proposal.proposalId, 'prop');
       const optionsList = [
@@ -2614,6 +2834,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       }
       activeRemoteByConversation.clear();
       for (const [conversationId, entry] of conversations) {
+        flushPendingText(entry);
         conversations.delete(conversationId);
         entry.session.close({ now: true });
       }

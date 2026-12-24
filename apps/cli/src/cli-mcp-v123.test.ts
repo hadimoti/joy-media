@@ -582,3 +582,242 @@ describe('BUG-P11-CLI-03..07: SQLite lock handling, inspect clip kinds/bindings,
     }
   });
 });
+
+describe('S10: Stdio MCP host applyEditBatch atomic transactions, replay, rollback, and single undo', () => {
+  async function createTestProjectAndAdapter() {
+    const root = makeTempDir('joy-s10-batch-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    mkdirSync(projectsRoot, { recursive: true });
+    const created = await runCliJson([
+      'project',
+      'create',
+      'Batch Test Project',
+      '--sqlite-path',
+      sqlitePath,
+      '--projects-root',
+      projectsRoot,
+      '--width',
+      '1080',
+      '--height',
+      '1920',
+      '--fps',
+      '30',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    const projectId = String(created.json.projectId);
+    const initialRevision = String(created.json.revision);
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath,
+      allowedProjectRoots: [root],
+      allowedOutputRoots: [root],
+    });
+    return { root, sqlitePath, projectId, initialRevision, adapter };
+  }
+
+  it('commits a 10-operation batch in ONE revision bump, replays idempotently, and restores pre-batch state in ONE joy_undo', async () => {
+    const { projectId, initialRevision, adapter } = await createTestProjectAndAdapter();
+    const { createJoyMcpServer } = await import('@joy-media/agent-tools');
+    const server = createJoyMcpServer(adapter);
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 's10-test', version: '1.0.0' },
+      },
+    });
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+      params: {},
+    });
+
+    const batchOperations = [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        kind: 'text.insertTemplate',
+        templateId: index % 2 === 0 ? 'bold-stack' : 'highlight-word',
+        content: `Beat ${index + 1} Title`,
+        startUs: index * 700_000,
+        durationUs: 650_000,
+        placementPreset: index % 2 === 0 ? 'upper' : 'lower-third',
+      })),
+      { kind: 'caption.setBurnIn', enabled: true },
+      { kind: 'caption.setBurnIn', enabled: false },
+    ];
+
+    const batchResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: initialRevision,
+          idempotencyKey: 'batch-10-ops-1',
+          operations: batchOperations,
+        },
+      },
+    });
+    expect(batchResp?.error).toBeUndefined();
+    const batchResult = batchResp?.result as {
+      content?: readonly { text: string }[];
+      isError?: boolean;
+    };
+    const receipt = JSON.parse(batchResult.content?.[0]?.text ?? '{}') as Record<string, unknown>;
+    expect(batchResult.isError, JSON.stringify(receipt)).not.toBe(true);
+    expect(receipt).toMatchObject({
+      ok: true,
+      projectId,
+      previousRevision: initialRevision,
+      operationKind: 'batch',
+      replayed: false,
+      appliedCount: 10,
+    });
+    const newRevision = String(receipt.revision);
+    expect(newRevision).not.toBe(initialRevision);
+    const results = receipt.results as Array<Record<string, unknown>>;
+    expect(results).toHaveLength(10);
+    expect(results[0]).toMatchObject({ index: 0, operationKind: 'text.insertTemplate' });
+    expect(typeof results[0]?.objectId).toBe('string');
+    expect(typeof results[0]?.clipId).toBe('string');
+    expect(results[0]?.objectId).not.toBe(results[1]?.objectId);
+    expect(results[1]?.objectId).not.toBe(results[2]?.objectId);
+    expect(results[2]?.objectId).not.toBe(results[3]?.objectId);
+
+    const inspectedAfter = await adapter.inspectProject({ projectId });
+    expect(inspectedAfter.revision).toBe(newRevision);
+    expect(inspectedAfter.visualObjects.filter((o) => o.kind === 'text')).toHaveLength(8);
+
+    // Replay same idempotencyKey -> returns identical receipt with replayed: true
+    const replayResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: initialRevision,
+          idempotencyKey: 'batch-10-ops-1',
+          operations: batchOperations,
+        },
+      },
+    });
+    const replayResult = replayResp?.result as { content?: readonly { text: string }[] };
+    const replayReceipt = JSON.parse(replayResult.content?.[0]?.text ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(replayReceipt).toMatchObject({
+      ok: true,
+      revision: newRevision,
+      replayed: true,
+      appliedCount: 10,
+    });
+
+    // Reusing same idempotencyKey with different operations fails with IDEMPOTENCY_CONFLICT
+    const conflictResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: initialRevision,
+          idempotencyKey: 'batch-10-ops-1',
+          operations: [{ kind: 'caption.setBurnIn', enabled: true }],
+        },
+      },
+    });
+    const conflictResult = conflictResp?.result as {
+      isError?: boolean;
+      content?: readonly { text: string }[];
+    };
+    const conflictPayload = JSON.parse(conflictResult.content?.[0]?.text ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(conflictResult.isError).toBe(true);
+    expect(conflictPayload.code).toBe(JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT);
+
+    // Single joy_undo restores exact pre-batch state
+    const undoReceipt = await adapter.undoEdit({
+      projectId,
+      expectedRevision: newRevision,
+      idempotencyKey: 'undo-batch-10-ops-1',
+    });
+    expect(undoReceipt.restoredRevision).toBe(initialRevision);
+    const inspectedUndone = await adapter.inspectProject({ projectId });
+    expect(inspectedUndone.visualObjects.filter((o) => o.kind === 'text')).toHaveLength(0);
+    expect(inspectedUndone.clips).toHaveLength(0);
+  }, 20_000);
+
+  it('aborts atomically with zero partial commit when a mid-batch operation fails compilation', async () => {
+    const { projectId, initialRevision, adapter } = await createTestProjectAndAdapter();
+    const { createJoyMcpServer } = await import('@joy-media/agent-tools');
+    const server = createJoyMcpServer(adapter);
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 's10-rollback-test', version: '1.0.0' },
+      },
+    });
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+      params: {},
+    });
+
+    const failResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: initialRevision,
+          idempotencyKey: 'batch-rollback-1',
+          operations: [
+            {
+              kind: 'text.insertTemplate',
+              templateId: 'bold-stack',
+              content: 'Should Roll Back',
+              startUs: 0,
+              durationUs: 2_000_000,
+              placementPreset: 'center',
+            },
+            { kind: 'caption.setBurnIn', enabled: true },
+            { kind: 'text.setStyle', objectId: 'nonexistent-object-id', fontSizePx: 72 },
+          ],
+        },
+      },
+    });
+    const failResult = failResp?.result as {
+      isError?: boolean;
+      content?: readonly { text: string }[];
+    };
+    const failPayload = JSON.parse(failResult.content?.[0]?.text ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(failResult.isError).toBe(true);
+    expect(failPayload.code).toBe(JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED);
+    expect(String(failPayload.message)).toContain('operations[2]');
+
+    const inspected = await adapter.inspectProject({ projectId });
+    expect(inspected.revision).toBe(initialRevision);
+    expect(inspected.visualObjects).toHaveLength(0);
+    expect(inspected.clips).toHaveLength(0);
+  }, 20_000);
+});

@@ -18,8 +18,10 @@ import {
   constants,
   fstatSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   realpathSync,
   readSync,
   statSync,
@@ -124,11 +126,17 @@ interface NativePngSequencePlan {
   readonly rate: { readonly num: number; readonly den: number };
 }
 
+interface RenderLiveSnapshotScope {
+  readonly headPath: string;
+  readonly assetsDir: string;
+}
+
 interface RenderRequest {
   readonly version: 1;
   readonly kind: 'render';
   readonly databasePath: string;
   readonly folder?: RenderFolderScope;
+  readonly liveSnapshot?: RenderLiveSnapshotScope;
   readonly projectId: string;
   readonly expectedRevision: string;
   readonly preset: string;
@@ -374,6 +382,10 @@ function readRequest(requestPath: string): HeadlessRequest {
   )
     throw new Error('Invalid offscreen render request.');
   const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
+  const liveSnapshot =
+    'liveSnapshot' in request
+      ? parseRenderLiveSnapshotScope(request.liveSnapshot, dirname(requestPath))
+      : undefined;
   const range = 'range' in request ? parseRenderRangeSeconds(request.range) : undefined;
   const rawVideoBitrate = 'videoBitrate' in request ? request.videoBitrate : undefined;
   if (
@@ -410,6 +422,7 @@ function readRequest(requestPath: string): HeadlessRequest {
     kind: 'render',
     databasePath: request.databasePath,
     ...(folder === undefined ? {} : { folder }),
+    ...(liveSnapshot === undefined ? {} : { liveSnapshot }),
     projectId: request.projectId,
     expectedRevision: request.expectedRevision,
     preset: request.preset,
@@ -419,6 +432,33 @@ function readRequest(requestPath: string): HeadlessRequest {
     ...(rawDurationMode === undefined ? {} : { durationMode: rawDurationMode }),
     ...(busId === undefined ? {} : { busId }),
   };
+}
+
+function parseRenderLiveSnapshotScope(
+  value: unknown,
+  stageDirectory: string,
+): RenderLiveSnapshotScope {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 2 ||
+    typeof value.headPath !== 'string' ||
+    typeof value.assetsDir !== 'string'
+  )
+    throw new Error('Invalid live snapshot render scope.');
+  const expectedHeadPath = resolve(join(stageDirectory, 'live-head.json'));
+  const headPath = resolve(value.headPath);
+  const assetsDir = resolve(value.assetsDir);
+  if (
+    headPath !== expectedHeadPath ||
+    !existsSync(headPath) ||
+    !existsSync(assetsDir) ||
+    basename(assetsDir) !== 'assets'
+  )
+    throw new Error('Invalid live snapshot render paths.');
+  const assetsStat = lstatSync(assetsDir);
+  if (assetsStat.isSymbolicLink() || !assetsStat.isDirectory())
+    throw new Error('Invalid live snapshot assets directory.');
+  return { headPath, assetsDir };
 }
 
 function parseRenderFolderScope(value: unknown): RenderFolderScope {
@@ -786,6 +826,19 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         })();
         await folderOpening;
         if (completed) return;
+      } else if (request.kind === 'render' && request.liveSnapshot !== undefined) {
+        const snapshotRaw = JSON.parse(readFileSync(request.liveSnapshot.headPath, 'utf8')) as {
+          readonly projectId?: unknown;
+          readonly revision?: unknown;
+          readonly bundle?: unknown;
+        };
+        if (
+          snapshotRaw.projectId !== request.projectId ||
+          snapshotRaw.revision !== request.expectedRevision ||
+          !isRecord(snapshotRaw.bundle)
+        )
+          throw new Error('The live render snapshot does not match the requested revision.');
+        head = snapshotRaw as ReturnType<typeof readSavedProjectHead>;
       } else if (
         request.kind === 'render' ||
         request.kind === 'sample-frame' ||
@@ -1022,6 +1075,28 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             throw new Error('The verified folder media copy could not be disposed.');
           if (hasReadError) throw readError;
           contents = contents!;
+        } else if (request.kind === 'render' && request.liveSnapshot !== undefined) {
+          if (
+            typeof expected.sha256 !== 'string' ||
+            !/^[a-f0-9]{64}$/u.test(expected.sha256) ||
+            typeof expected.bytes !== 'number' ||
+            !Number.isSafeInteger(expected.bytes) ||
+            expected.bytes < 1
+          )
+            return undefined;
+          if (totalMediaBytes + expected.bytes > MAX_MEDIA_BYTES)
+            throw new Error('The offscreen media limit was exceeded.');
+          totalMediaBytes += expected.bytes;
+          const stagedFile = join(request.liveSnapshot.assetsDir, `${expected.sha256}.bin`);
+          if (!existsSync(stagedFile)) return undefined;
+          const st = lstatSync(stagedFile);
+          if (st.isSymbolicLink() || !st.isFile() || st.size !== expected.bytes) return undefined;
+          contents = await readFile(stagedFile);
+          if (
+            contents.byteLength !== expected.bytes ||
+            createHash('sha256').update(contents).digest('hex') !== expected.sha256
+          )
+            return undefined;
         } else {
           const asset = resolveNativeProjectOriginal(request.databasePath, expected);
           if (asset.status !== 'ready') return undefined;
@@ -1169,10 +1244,14 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           ...(request.preset === 'audio-bus' && request.busId !== undefined
             ? { busId: request.busId }
             : {}),
-          ...(request.preset === 'audio-bus' || renderFolder !== undefined
+          ...(request.preset === 'audio-bus' ||
+          renderFolder !== undefined ||
+          request.liveSnapshot !== undefined
             ? { ownerRevision: head.revision }
             : {}),
-          ...(renderFolder === undefined ? {} : { verifiedFolderMedia: true }),
+          ...(renderFolder === undefined && request.liveSnapshot === undefined
+            ? {}
+            : { verifiedFolderMedia: true }),
           nativeAac: process.platform === 'linux' && request.preset !== 'audio-bus',
         };
       });
@@ -1692,6 +1771,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             lifecycle.ok && lifecycle.value.kind === 'found' && lifecycle.value.state === 'active'
               ? lifecycle.value.head
               : undefined;
+        } else if (request.liveSnapshot !== undefined) {
+          current = head;
         } else {
           current = readSavedProjectHead(request.databasePath, request.projectId);
         }

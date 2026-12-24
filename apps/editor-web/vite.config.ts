@@ -97,6 +97,16 @@ function editorChunk(id: string): string | undefined {
   if (/\/apps\/editor-web\/src\/export-(history|final-verification)\.ts$/.test(moduleId)) {
     return 'joy-export-history';
   }
+  // Project head client, lifecycle, paired-title client, and saved-project font
+  // loaders are pure persistence/platform leaves with no React or panel deps;
+  // keep them out of the entry chunk to protect the 640 KiB budget.
+  if (
+    /\/apps\/editor-web\/src\/(project-head-(client|lifecycle)|paired-title-client|saved-project-fonts|folder-project-font|project-font-registration)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-project-head';
+  }
   if (
     moduleId.endsWith('/apps/editor-web/src/icons.tsx') ||
     moduleId.endsWith('/apps/editor-web/src/AppDialogs.tsx') ||
@@ -129,7 +139,7 @@ function editorChunk(id: string): string | undefined {
     return 'joy-agent-looks';
   }
   if (
-    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|resume-context|conversation-turn|channel-bridge)\.ts$/.test(
+    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|resume-context|conversation-turn|channel-bridge|live-head-refresh)\.ts$/.test(
       moduleId,
     )
   ) {

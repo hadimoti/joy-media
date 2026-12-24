@@ -313,8 +313,10 @@ import {
 import { JoyCodeFailureCard } from './joy-code-failure-card.js';
 import {
   appendStreamedProseChunk,
+  createStreamedProseCodeState,
   JoyCodeInlineText,
   JoyCodeMarkdown,
+  type StreamedProseCodeState,
 } from './joy-code-inline-marks.js';
 import { acpLiveTurnStore, type AcpCompletedTurnMeta } from './joy-agent/acp-live-turn-store.js';
 import {
@@ -1394,7 +1396,8 @@ export function AgentPanel({
   >({});
   const [liveToolParts, setLiveToolParts] = useState<readonly PublicToolPartItem[]>([]);
   const [livePlanSteps, setLivePlanSteps] = useState<readonly PublicTaskStepItem[]>([]);
-  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
+  // Elapsed turn timer origin lives in a ref and ticks inside the memoized
+  // `<WorkingElapsedLabel />` leaf (`S2-ui`), eliminating 1 Hz `AgentPanel` re-renders.
   const activeTurnTimerOriginRef = useRef<{
     readonly key: string;
     readonly startedAtMs: number;
@@ -2802,6 +2805,33 @@ export function AgentPanel({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const pointedContext = usePointedContext();
   const activeAcpSelection = useAcpSelection();
+  const lastSyncedAcpAutoApproveRef = useRef<{
+    readonly conversationId: string;
+    readonly enabled: boolean;
+  } | null>(null);
+  const prevAcpAutoApproveRef = useRef<boolean | undefined>(undefined);
+  const syncAcpAutoApproveToDesktop = useCallback(
+    (conversationId: string | undefined, enabled: boolean) => {
+      if (conversationId === undefined || conversationId.length === 0) return;
+      const last = lastSyncedAcpAutoApproveRef.current;
+      if (last !== null && last.conversationId === conversationId && last.enabled === enabled) {
+        return;
+      }
+      lastSyncedAcpAutoApproveRef.current = { conversationId, enabled };
+      void window.joyDesktop?.invoke?.('desktop.acp.set-auto-approve', {
+        conversationId,
+        enabled,
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    const currentEnabled = activeAcpSelection?.autoApprove === true;
+    const prevEnabled = prevAcpAutoApproveRef.current;
+    prevAcpAutoApproveRef.current = currentEnabled;
+    if (prevEnabled === undefined || prevEnabled === currentEnabled) return;
+    syncAcpAutoApproveToDesktop(activeThread?.id, currentEnabled);
+  }, [activeAcpSelection?.autoApprove, activeThread?.id, syncAcpAutoApproveToDesktop]);
   const [acpCatalogAgents, setAcpCatalogAgents] = useState<readonly AcpInstalledAgentInfo[]>(
     () => getCachedAcpInstalledAgents() ?? [],
   );
@@ -5463,10 +5493,15 @@ export function AgentPanel({
       const startedAtMs = Date.now();
       let collectedText = '';
       let collectedThought = '';
+      const collectedTextCodeState: StreamedProseCodeState = createStreamedProseCodeState();
+      let lastProseSegmentCodeState: StreamedProseCodeState = createStreamedProseCodeState();
       let currentActiveTool: PublicToolPartItem | undefined;
       let currentCompletedTools: PublicToolPartItem[] = [];
       let currentSteps: PublicTaskStepItem[] = [];
       let currentTimeline: PublicTurnTimelineSegment[] = [];
+      let timelineSeq = 0;
+      let syncRafId: number | undefined;
+      let syncDirty = false;
       let finalized = false;
 
       const appendTimelineProse = (chunk: string) => {
@@ -5475,12 +5510,21 @@ export function AgentPanel({
         if (last !== undefined && last.kind === 'prose') {
           currentTimeline = [
             ...currentTimeline.slice(0, -1),
-            { ...last, text: appendStreamedProseChunk(last.text, chunk) },
+            {
+              ...last,
+              text: appendStreamedProseChunk(last.text, chunk, {
+                codeState: lastProseSegmentCodeState,
+              }),
+            },
           ];
         } else {
+          lastProseSegmentCodeState = createStreamedProseCodeState();
+          const initialText = appendStreamedProseChunk('', chunk, {
+            codeState: lastProseSegmentCodeState,
+          });
           currentTimeline = [
             ...currentTimeline.slice(-511),
-            { kind: 'prose', id: `prose-${currentTimeline.length + 1}`, text: chunk },
+            { kind: 'prose', id: `prose-${++timelineSeq}`, text: initialText },
           ];
         }
       };
@@ -5506,7 +5550,8 @@ export function AgentPanel({
         if (
           thoughtTrimmed.length === 0 &&
           currentCompletedTools.length === 0 &&
-          currentSteps.length < 2
+          currentSteps.length < 2 &&
+          currentTimeline.length === 0
         ) {
           return undefined;
         }
@@ -5518,8 +5563,17 @@ export function AgentPanel({
         };
       };
 
-      const syncLiveState = () => {
+      const cancelPendingSyncRaf = () => {
+        if (syncRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(syncRafId);
+        }
+        syncRafId = undefined;
+        syncDirty = false;
+      };
+
+      const flushLiveState = () => {
         if (finalized) return;
+        syncDirty = false;
         acpLiveTurnStore.setActiveTurn(
           {
             reqId,
@@ -5535,6 +5589,32 @@ export function AgentPanel({
           },
           stopNow,
         );
+      };
+
+      // Coalesce high-frequency text/thought deltas to at most one store commit per animation frame
+      // while flushing the leading delta immediately for zero first-token latency (`S2-ui`).
+      const scheduleLiveState = () => {
+        if (finalized) return;
+        if (typeof requestAnimationFrame !== 'function') {
+          flushLiveState();
+          return;
+        }
+        if (syncRafId === undefined) {
+          flushLiveState();
+          syncRafId = requestAnimationFrame(() => {
+            syncRafId = undefined;
+            if (!finalized && syncDirty) {
+              flushLiveState();
+            }
+          });
+        } else {
+          syncDirty = true;
+        }
+      };
+
+      const syncLiveState = () => {
+        cancelPendingSyncRaf();
+        flushLiveState();
       };
 
       const serializePayload = (val: unknown): string | undefined => {
@@ -5648,12 +5728,13 @@ export function AgentPanel({
                     currentTimeline[currentTimeline.length - 1]?.kind === 'tool';
                   collectedText = appendStreamedProseChunk(collectedText, ev['text'], {
                     separatedByTool,
+                    codeState: collectedTextCodeState,
                   });
                   appendTimelineProse(ev['text']);
-                  syncLiveState();
+                  scheduleLiveState();
                 } else if (ev['kind'] === 'summary') {
                   collectedThought += ev['text'];
-                  syncLiveState();
+                  scheduleLiveState();
                 }
               }
             })
@@ -5733,7 +5814,10 @@ export function AgentPanel({
       ) => {
         const meta = buildTurnMeta();
         const shouldAppend =
-          outcome !== 'cancelled' || bodyText.trim().length > 0 || currentCompletedTools.length > 0;
+          outcome !== 'cancelled' ||
+          bodyText.trim().length > 0 ||
+          currentCompletedTools.length > 0 ||
+          currentTimeline.length > 0;
         if (!shouldAppend) return;
 
         if (coordinator.isLeaseCurrent(acpLease)) {
@@ -5778,6 +5862,7 @@ export function AgentPanel({
       };
 
       const cleanupLiveUi = () => {
+        cancelPendingSyncRaf();
         unsubStream?.();
         unsubUi?.();
         if (activeAcpRunControlRef.current?.reqId === reqId) {
@@ -5792,6 +5877,15 @@ export function AgentPanel({
       const stopNow = (opts?: { readonly keepPresenceForPause?: boolean }) => {
         if (finalized) return;
         finalized = true;
+        if (currentActiveTool !== undefined) {
+          const interruptedTool: PublicToolPartItem = {
+            ...currentActiveTool,
+            status: 'failed',
+            errorDetail: 'Interrupted',
+          };
+          upsertTimelineTool(interruptedTool);
+          currentActiveTool = undefined;
+        }
         cleanupLiveUi();
         if (!opts?.keepPresenceForPause) {
           acpPresenceBridge.emitTerminal({
@@ -5800,7 +5894,11 @@ export function AgentPanel({
             stepLabel: `Stopped ${acpLabel}`,
           });
         }
-        if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
+        if (
+          collectedText.trim().length > 0 ||
+          currentCompletedTools.length > 0 ||
+          currentTimeline.length > 0
+        ) {
           appendCompletedSafely(collectedText.trim(), 'cancelled');
         } else {
           coordinator.finish(acpLease, 'cancelled');
@@ -5847,18 +5945,22 @@ export function AgentPanel({
           ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
           : undefined) ?? effectiveAcp.reasoningEffort;
 
+      const acpAutoApproveEnabled = effectiveAcp.autoApprove === true;
+      const writePolicyAutoReversible =
+        acpAutoApproveEnabled || effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible';
       const acpConfigOverrides: Record<string, string> = {
         ...(effectiveAcp.modelOptionId !== undefined ? { model: effectiveAcp.modelOptionId } : {}),
         ...(explicitAcpEffort !== undefined ? { reasoningEffort: explicitAcpEffort } : {}),
-        ...(effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible' ||
-        effectiveAcp.autoApprove === true
-          ? { writeApprovalPolicy: 'auto-apply-reversible' }
-          : {}),
+        ...(writePolicyAutoReversible ? { writeApprovalPolicy: 'auto-apply-reversible' } : {}),
       };
       const acpBindingScope = {
         catalogProjectId: acpLease.scope.catalogProjectId,
         timelineProjectId: acpLease.scope.browserProjectId,
         sessionId: acpLease.scope.sessionId,
+      };
+      lastSyncedAcpAutoApproveRef.current = {
+        conversationId: threadId,
+        enabled: acpAutoApproveEnabled,
       };
       void acpDesktop
         .invoke('desktop.acp.prompt', {
@@ -5866,6 +5968,7 @@ export function AgentPanel({
           conversationId: threadId,
           agentId: effectiveAcp.agentId,
           promptText: body,
+          autoApprove: acpAutoApproveEnabled,
           ...(activePointedRefs.length > 0 ? { pointedRefs: activePointedRefs } : {}),
           ...(Object.keys(acpConfigOverrides).length > 0
             ? { configOverrides: acpConfigOverrides }
@@ -9370,45 +9473,36 @@ export function AgentPanel({
   const isTurnTimerActive = isProcessing || acpLiveTurn !== undefined;
   const timerRunKey = acpTurnKey ?? activeRunId ?? (isTurnTimerActive ? 'active-turn' : undefined);
 
-  useEffect(() => {
-    if (!isTurnTimerActive) {
-      if (!hasApprovalCards) {
-        activeTurnTimerOriginRef.current = null;
-        setLiveElapsedSeconds(0);
-      }
-      return;
-    }
-    let originMs: number;
-    if (acpTurnStartedAtMs !== undefined) {
-      originMs = acpTurnStartedAtMs;
-      activeTurnTimerOriginRef.current = {
-        key: acpTurnKey ?? 'acp-turn',
-        startedAtMs: acpTurnStartedAtMs,
-      };
-    } else if (
-      activeTurnTimerOriginRef.current !== null &&
-      (timerRunKey === undefined ||
-        activeTurnTimerOriginRef.current.key === timerRunKey ||
-        activeTurnTimerOriginRef.current.key === 'active-turn')
-    ) {
-      originMs = activeTurnTimerOriginRef.current.startedAtMs;
-      if (timerRunKey !== undefined && activeTurnTimerOriginRef.current.key === 'active-turn') {
-        activeTurnTimerOriginRef.current = { key: timerRunKey, startedAtMs: originMs };
-      }
+  let activeTurnStartedAtMs: number | undefined;
+  if (!isTurnTimerActive) {
+    if (!hasApprovalCards) {
+      activeTurnTimerOriginRef.current = null;
     } else {
-      originMs = Date.now();
-      activeTurnTimerOriginRef.current = {
-        key: timerRunKey ?? 'active-turn',
-        startedAtMs: originMs,
-      };
+      activeTurnStartedAtMs = activeTurnTimerOriginRef.current?.startedAtMs;
     }
-    const updateElapsed = () => {
-      setLiveElapsedSeconds(Math.max(0, Math.floor((Date.now() - originMs) / 1000)));
+  } else if (acpTurnStartedAtMs !== undefined) {
+    activeTurnStartedAtMs = acpTurnStartedAtMs;
+    activeTurnTimerOriginRef.current = {
+      key: acpTurnKey ?? 'acp-turn',
+      startedAtMs: acpTurnStartedAtMs,
     };
-    updateElapsed();
-    const timer = window.setInterval(updateElapsed, 1000);
-    return () => window.clearInterval(timer);
-  }, [isTurnTimerActive, hasApprovalCards, acpTurnStartedAtMs, acpTurnKey, timerRunKey]);
+  } else if (
+    activeTurnTimerOriginRef.current !== null &&
+    (timerRunKey === undefined ||
+      activeTurnTimerOriginRef.current.key === timerRunKey ||
+      activeTurnTimerOriginRef.current.key === 'active-turn')
+  ) {
+    activeTurnStartedAtMs = activeTurnTimerOriginRef.current.startedAtMs;
+    if (timerRunKey !== undefined && activeTurnTimerOriginRef.current.key === 'active-turn') {
+      activeTurnTimerOriginRef.current = { key: timerRunKey, startedAtMs: activeTurnStartedAtMs };
+    }
+  } else {
+    activeTurnStartedAtMs = Date.now();
+    activeTurnTimerOriginRef.current = {
+      key: timerRunKey ?? 'active-turn',
+      startedAtMs: activeTurnStartedAtMs,
+    };
+  }
 
   const livePauseBridge = useMemo(
     () =>
@@ -10880,7 +10974,9 @@ export function AgentPanel({
                       id: `live-${liveAcp.reqId}`,
                       role: 'assistant',
                       isLive: true,
-                      workingElapsedSeconds: liveElapsedSeconds,
+                      ...(activeTurnStartedAtMs !== undefined
+                        ? { workingStartedAtMs: activeTurnStartedAtMs }
+                        : {}),
                       ...(liveAcp.thought.trim().length > 0
                         ? {
                             reasoning: {
@@ -10972,7 +11068,9 @@ export function AgentPanel({
                         id: `live-${activeRunId ?? 'turn'}`,
                         role: 'assistant',
                         isLive: isProcessing,
-                        workingElapsedSeconds: liveElapsedSeconds,
+                        ...(activeTurnStartedAtMs !== undefined
+                          ? { workingStartedAtMs: activeTurnStartedAtMs }
+                          : {}),
                         ...(livePlanSteps.length >= 2 ? { steps: livePlanSteps } : {}),
                         ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
                         ...(activeToolLabel !== undefined
@@ -11066,6 +11164,7 @@ export function AgentPanel({
                             onClick={() => {
                               const permId = acpPendingForActiveThread.permissionId;
                               acpSelectionStore.setAutoApprove(true);
+                              syncAcpAutoApproveToDesktop(activeThread?.id, true);
                               acpLiveTurnStore.clearPermissionById(permId);
                               void window.joyDesktop?.invoke?.('desktop.acp.permission', {
                                 permissionId: permId,
@@ -12157,7 +12256,10 @@ export function AgentPanel({
                                       aria-pressed="true"
                                       aria-label="Auto Approve active — click to disable"
                                       title="Auto Approve is ON — click to require manual approval"
-                                      onClick={() => acpSelectionStore.setAutoApprove(false)}
+                                      onClick={() => {
+                                        acpSelectionStore.setAutoApprove(false);
+                                        syncAcpAutoApproveToDesktop(activeThread?.id, false);
+                                      }}
                                     >
                                       <span
                                         className="joy-composer-auto-approve-dot"

@@ -1253,12 +1253,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         }),
       };
     },
-    'desktop.acp.list-agents': async (): Promise<IpcResult> => {
+    'desktop.acp.list-agents': async (payload): Promise<IpcResult> => {
       if (deps.acpBridge === undefined) {
         return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
       }
+      const forceRefresh = isRecord(payload) && payload['forceRefresh'] === true;
       try {
-        return { ok: true, data: await deps.acpBridge.listAgents() };
+        return { ok: true, data: await deps.acpBridge.listAgents({ forceRefresh }) };
       } catch (error) {
         return {
           ok: false,
@@ -1318,6 +1319,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           ? { configOverrides: payload['configOverrides'] as Record<string, string> }
           : {}),
         ...(bindingScope !== undefined ? { bindingScope } : {}),
+        ...(typeof payload['autoApprove'] === 'boolean'
+          ? { autoApprove: payload['autoApprove'] }
+          : {}),
       };
       const resolvedBindingScope =
         bindingScope !== undefined
@@ -1356,6 +1360,21 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           error: error instanceof Error ? error.message : 'ACP prompt execution failed.',
         };
       }
+    },
+    'desktop.acp.set-auto-approve': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0 ||
+        typeof payload['enabled'] !== 'boolean'
+      ) {
+        return { ok: false, error: 'Invalid ACP auto-approve request.' };
+      }
+      deps.acpBridge.setAutoApprove?.(payload['conversationId'], payload['enabled']);
+      return { ok: true, data: { ok: true } };
     },
     'desktop.acp.steer': async (payload): Promise<IpcResult> => {
       if (deps.acpBridge === undefined) {

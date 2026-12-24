@@ -10,7 +10,7 @@
  *   state across updates, displays actionable errors, and auto-scrolls only while near bottom.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import joyCodeStateGifUrl from '../brand-assets/joycode-state.gif';
 import joyCodeStateStaticUrl from '../brand-assets/joycode-state-static.png';
 import { JoyCodeMarkdown } from '../joy-code-inline-marks.js';
@@ -94,6 +94,7 @@ export type PublicConversationTurn =
       readonly activeTool?: PublicToolPartItem;
       readonly timeline?: readonly PublicTurnTimelineSegment[];
       readonly workingElapsedSeconds?: number;
+      readonly workingStartedAtMs?: number;
       readonly isLive?: boolean;
       readonly errorMessage?: string;
       readonly canUndo?: boolean;
@@ -422,6 +423,37 @@ function formatElapsed(seconds: number | undefined): string | undefined {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+/**
+ * Self-contained 1-second elapsed timer leaf (`S2-ui`).
+ * Keeps ticking isolated inside this tiny span so the 12K-line `AgentPanel`
+ * never re-renders once per second during active turns.
+ */
+export const WorkingElapsedLabel = memo(function WorkingElapsedLabel({
+  startedAtMs,
+  elapsedSeconds,
+}: {
+  readonly startedAtMs?: number | undefined;
+  readonly elapsedSeconds?: number | undefined;
+}) {
+  const [liveSeconds, setLiveSeconds] = useState<number>(() =>
+    startedAtMs !== undefined ? Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)) : 0,
+  );
+
+  useEffect(() => {
+    if (startedAtMs === undefined) return undefined;
+    const update = () => {
+      setLiveSeconds(Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAtMs]);
+
+  const label = formatElapsed(startedAtMs !== undefined ? liveSeconds : elapsedSeconds);
+  if (label === undefined) return null;
+  return <span className="joy-public-elapsed">{label}</span>;
+});
+
 function hasSanctionedReasoning(part: PublicReasoningSummaryPart | undefined): boolean {
   return part !== undefined && part.summary.trim().length > 0;
 }
@@ -442,7 +474,7 @@ export interface InlinePublicAssistantTurnProps {
  * work, collapsible thought/completed-tool accordions, redaction, and expansion
  * preservation stay 100% consistent across surfaces.
  */
-export function InlinePublicAssistantTurn({
+export const InlinePublicAssistantTurn = memo(function InlinePublicAssistantTurn({
   turn,
   isLast = true,
   expandedKeys,
@@ -455,7 +487,6 @@ export function InlinePublicAssistantTurn({
   const toolsKey = `${turn.id}:tools`;
   const completedTools = turn.completedTools ?? [];
   const taskSteps = buildLiveTaskSteps(turn.steps, completedTools, turn.activeTool, turn.isLive);
-  const elapsedLabel = formatElapsed(turn.workingElapsedSeconds);
   const showInlineWorking = turn.isLive === true && turn.activeTool === undefined;
 
   return (
@@ -721,7 +752,10 @@ export function InlinePublicAssistantTurn({
                     {activeRow.badge}
                   </span>
                 )}
-                {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+                <WorkingElapsedLabel
+                  startedAtMs={turn.workingStartedAtMs}
+                  elapsedSeconds={turn.workingElapsedSeconds}
+                />
               </div>
               {safeActiveArgs && (
                 <details className="joy-public-active-details">
@@ -746,7 +780,10 @@ export function InlinePublicAssistantTurn({
           >
             <JoyThinkingSpinner />
             <span>Working</span>
-            {elapsedLabel && <span className="joy-public-elapsed">{elapsedLabel}</span>}
+            <WorkingElapsedLabel
+              startedAtMs={turn.workingStartedAtMs}
+              elapsedSeconds={turn.workingElapsedSeconds}
+            />
           </div>
           {liveAction}
         </div>
@@ -771,7 +808,7 @@ export function InlinePublicAssistantTurn({
       )}
     </div>
   );
-}
+});
 
 /** Format an ISO turn timestamp into a compact relative label (`Just now`, `29m ago`, `2h ago`). */
 export function formatRelativeTurnTime(

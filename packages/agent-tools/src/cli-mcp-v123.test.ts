@@ -447,3 +447,231 @@ describe('BUG-P11-CLI-02, 03 & 05: numeric xPx/yPx text placement, DATABASE_LOCK
     expect(JOY_MCP_HOST_VERSION).toBe('1.2.3');
   });
 });
+
+describe('S10: Stdio MCP joy_edit atomic operations[] batching (schema & dispatch)', () => {
+  async function initServer(adapter: JoyMcpHostAdapter) {
+    const server = createJoyMcpServer(adapter);
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'batch-test', version: '1.0.0' },
+      },
+    });
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+      params: {},
+    });
+    return server;
+  }
+
+  async function callJoyEdit(
+    server: ReturnType<typeof createJoyMcpServer>,
+    id: number,
+    args: Record<string, unknown>,
+  ): Promise<
+    | {
+        readonly result?: {
+          readonly content?: readonly { readonly type: string; readonly text: string }[];
+          readonly isError?: boolean;
+        };
+        readonly error?: { readonly code?: number; readonly message?: string };
+      }
+    | undefined
+  > {
+    return (await server.handleRequest({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'joy_edit', arguments: args },
+    })) as
+      | {
+          readonly result?: {
+            readonly content?: readonly { readonly type: string; readonly text: string }[];
+            readonly isError?: boolean;
+          };
+          readonly error?: { readonly code?: number; readonly message?: string };
+        }
+      | undefined;
+  }
+
+  function parseToolJson(res: Awaited<ReturnType<typeof callJoyEdit>>): Record<string, unknown> {
+    const text = res?.result?.content?.[0]?.text ?? '{}';
+    return JSON.parse(text) as Record<string, unknown>;
+  }
+
+  it('advertises operations[] (1..32) alongside single operation in tools/list', async () => {
+    const server = await initServer(createStubAdapter());
+    const listed = await server.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    const tools = (
+      listed?.result as { tools: Array<{ name: string; inputSchema: Record<string, unknown> }> }
+    ).tools;
+    const joyEdit = tools.find((t) => t.name === 'joy_edit');
+    expect(joyEdit).toBeDefined();
+    const props = joyEdit?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(props.operations).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 32,
+    });
+    expect(joyEdit?.inputSchema.required).toEqual([
+      'projectId',
+      'expectedRevision',
+      'idempotencyKey',
+    ]);
+    expect(joyEdit?.inputSchema.oneOf).toEqual([
+      { required: ['operation'] },
+      { required: ['operations'] },
+    ]);
+  });
+
+  it('keeps single operation backwards-compatible and routes operations[] to applyEditBatch', async () => {
+    const applyEditBatch = vi.fn(async ({ projectId, expectedRevision, operations }) => ({
+      projectId,
+      previousRevision: expectedRevision,
+      revision: 'rev-batch-2',
+      receiptId: 'rcpt-batch-2',
+      operationKind: 'batch',
+      replayed: false,
+      appliedCount: operations.length,
+      results: operations.map((op: { kind: string }, index: number) => ({
+        index,
+        operationKind: op.kind,
+      })),
+    }));
+    const adapter = createStubAdapter({ applyEditBatch });
+    const server = await initServer(adapter);
+
+    const singleRes = await callJoyEdit(server, 2, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'single-1',
+      operation: { kind: 'caption.setBurnIn', enabled: true },
+    });
+    expect(singleRes?.error).toBeUndefined();
+    expect(adapter.applyEdit).toHaveBeenCalledTimes(1);
+    expect(applyEditBatch).not.toHaveBeenCalled();
+
+    const batchRes = await callJoyEdit(server, 3, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-2',
+      idempotencyKey: 'batch-1',
+      operations: [
+        { kind: 'caption.setBurnIn', enabled: true },
+        {
+          kind: 'text.insertTemplate',
+          templateId: 'headline',
+          content: 'Beat 1',
+          startUs: 0,
+          durationUs: 2_000_000,
+          placementPreset: 'center',
+        },
+      ],
+    });
+    expect(batchRes?.error).toBeUndefined();
+    expect(applyEditBatch).toHaveBeenCalledTimes(1);
+    const payload = parseToolJson(batchRes);
+    expect(payload).toMatchObject({
+      ok: true,
+      revision: 'rev-batch-2',
+      operationKind: 'batch',
+      appliedCount: 2,
+      results: [
+        { index: 0, operationKind: 'caption.setBurnIn' },
+        { index: 1, operationKind: 'text.insertTemplate' },
+      ],
+    });
+  });
+
+  it('rejects 0 ops, >32 ops, both operation+operations, neither, and mid-batch invalid ops before calling host', async () => {
+    const applyEditBatch = vi.fn();
+    const adapter = createStubAdapter({ applyEditBatch });
+    const server = await initServer(adapter);
+
+    const emptyRes = await callJoyEdit(server, 2, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'empty-1',
+      operations: [],
+    });
+    expect(emptyRes?.error?.code).toBe(-32602);
+
+    const tooManyRes = await callJoyEdit(server, 3, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'too-many-1',
+      operations: Array.from({ length: 33 }, (_, i) => ({
+        kind: 'caption.setBurnIn',
+        enabled: i % 2 === 0,
+      })),
+    });
+    expect(tooManyRes?.error?.code).toBe(-32602);
+
+    const bothRes = await callJoyEdit(server, 4, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'both-1',
+      operation: { kind: 'caption.setBurnIn', enabled: true },
+      operations: [{ kind: 'caption.setBurnIn', enabled: false }],
+    });
+    expect(bothRes?.error?.code).toBe(-32602);
+
+    const neitherRes = await callJoyEdit(server, 5, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'neither-1',
+    });
+    expect(neitherRes?.error?.code).toBe(-32602);
+
+    const midInvalidRes = await callJoyEdit(server, 6, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'mid-bad-1',
+      operations: [
+        { kind: 'caption.setBurnIn', enabled: true },
+        { kind: 'caption.setBurnIn', enabled: false },
+        { kind: 'unknown.bogusOp' },
+      ],
+    });
+    expect(midInvalidRes?.error?.code).toBe(-32602);
+    expect(midInvalidRes?.error?.message).toContain('operations[2]');
+
+    expect(adapter.applyEdit).not.toHaveBeenCalled();
+    expect(applyEditBatch).not.toHaveBeenCalled();
+  });
+
+  it('falls back to applyEdit for 1-op batch and rejects >1 op when adapter lacks applyEditBatch', async () => {
+    const adapter = createStubAdapter();
+    const server = await initServer(adapter);
+
+    const oneOpRes = await callJoyEdit(server, 2, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-1',
+      idempotencyKey: 'fallback-one-1',
+      operations: [{ kind: 'caption.setBurnIn', enabled: true }],
+    });
+    expect(oneOpRes?.error).toBeUndefined();
+    expect(adapter.applyEdit).toHaveBeenCalledTimes(1);
+    expect(parseToolJson(oneOpRes)).toMatchObject({
+      ok: true,
+      appliedCount: 1,
+      results: [{ index: 0, operationKind: 'caption.setBurnIn' }],
+    });
+
+    const multiRes = await callJoyEdit(server, 3, {
+      projectId: 'proj-1',
+      expectedRevision: 'rev-2',
+      idempotencyKey: 'fallback-multi-1',
+      operations: [
+        { kind: 'caption.setBurnIn', enabled: true },
+        { kind: 'caption.setBurnIn', enabled: false },
+      ],
+    });
+    expect(multiRes?.result?.isError).toBe(true);
+    expect(parseToolJson(multiRes).code).toBe(JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE);
+  });
+});

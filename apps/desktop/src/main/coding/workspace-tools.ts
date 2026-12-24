@@ -7,7 +7,7 @@
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, promises as fsp, readFileSync } from 'node:fs';
+import { existsSync, promises as fsp } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { stopTree } from '../acp/vendor/openfilm/agents.js';
@@ -1614,17 +1614,17 @@ export class WorkspaceToolExecutor {
   }
 
   /** Computes an exact preview diff for a proposed patch/write BEFORE modifying disk. */
-  previewMutation(
+  async previewMutation(
     workspaceRoot: string,
     action: CodingActionRequest,
-  ): {
+  ): Promise<{
     readonly ok: boolean;
     readonly summary: string;
     readonly affectedFiles: readonly string[];
     readonly diffPreview?: string | undefined;
     readonly commandDisplay?: string | undefined;
     readonly cwdRelative?: string | undefined;
-  } {
+  }> {
     if (action.kind === 'run_command') {
       const spec = parseSafeCommandSpec(action.command ?? '', action.args);
       const cwd = resolvePathInsideWorkspace(workspaceRoot, action.cwd ?? '.', { allowRoot: true });
@@ -1644,7 +1644,7 @@ export class WorkspaceToolExecutor {
         return { ok: false, summary: resolved.message, affectedFiles: [] };
       }
       const before = existsSync(resolved.absolutePath)
-        ? readFileSync(resolved.absolutePath, 'utf8')
+        ? await fsp.readFile(resolved.absolutePath, 'utf8')
         : undefined;
       return {
         ok: true,
@@ -1674,7 +1674,7 @@ export class WorkspaceToolExecutor {
         if (!resolved.ok) {
           return { ok: false, summary: resolved.message, affectedFiles: [] };
         }
-        const before = readFileSync(resolved.absolutePath, 'utf8');
+        const before = await fsp.readFile(resolved.absolutePath, 'utf8');
         const idx = before.indexOf(edit.oldText);
         if (idx === -1) {
           return {

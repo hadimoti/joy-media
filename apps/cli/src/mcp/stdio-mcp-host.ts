@@ -12,6 +12,7 @@ import {
   JoyMcpError,
   scrubMcpSecrets,
   validateConfinedPathSyntax,
+  type JoyMcpEditBatchItemReceipt,
   type JoyMcpEditReceipt,
   type JoyMcpGeometrySidecarCapability,
   type JoyMcpHostAdapter,
@@ -178,6 +179,64 @@ function checkProjectHead(
     );
   }
   return head;
+}
+
+function collectBundleEntityIds(bundle: ProjectDocumentBundle): {
+  readonly trackIds: Set<string>;
+  readonly clipIds: Set<string>;
+  readonly objectIds: Set<string>;
+} {
+  const trackIds = new Set<string>();
+  const clipIds = new Set<string>();
+  const tlComp = bundle.timeline.compositions[bundle.timeline.rootCompositionId];
+  const rootComp = bundle.visual.compositions[bundle.visual.rootCompositionId];
+  for (const track of tlComp?.tracks ?? rootComp?.tracks ?? []) {
+    trackIds.add(track.id);
+    for (const clip of track.clips) {
+      clipIds.add(clip.id);
+    }
+  }
+  const objectIds = new Set<string>(Object.keys(bundle.visual.visualObjects));
+  return { trackIds, clipIds, objectIds };
+}
+
+function summarizeBatchItemReceipt(
+  index: number,
+  operation: JoyMcpOperation,
+  beforeBundle: ProjectDocumentBundle,
+  afterBundle: ProjectDocumentBundle,
+): JoyMcpEditBatchItemReceipt {
+  const before = collectBundleEntityIds(beforeBundle);
+  const after = collectBundleEntityIds(afterBundle);
+  const addedTrackIds = [...after.trackIds].filter((id) => !before.trackIds.has(id));
+  const addedClipIds = [...after.clipIds].filter((id) => !before.clipIds.has(id));
+  const addedObjectIds = [...after.objectIds].filter((id) => !before.objectIds.has(id));
+  const opRecord = operation as unknown as Record<string, unknown>;
+  const trackId =
+    addedTrackIds.length === 1
+      ? addedTrackIds[0]
+      : typeof opRecord.trackId === 'string'
+        ? opRecord.trackId
+        : undefined;
+  const clipId =
+    addedClipIds.length === 1
+      ? addedClipIds[0]
+      : typeof opRecord.clipId === 'string'
+        ? opRecord.clipId
+        : undefined;
+  const objectId =
+    addedObjectIds.length === 1
+      ? addedObjectIds[0]
+      : typeof opRecord.objectId === 'string'
+        ? opRecord.objectId
+        : undefined;
+  return {
+    index,
+    operationKind: operation.kind,
+    ...(trackId === undefined ? {} : { trackId }),
+    ...(clipId === undefined ? {} : { clipId }),
+    ...(objectId === undefined ? {} : { objectId }),
+  };
 }
 
 function commitMcpEditTransaction(params: {
@@ -1555,6 +1614,142 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             -32002,
           );
         }
+        translateHostError(error);
+      }
+    },
+
+    async applyEditBatch(input): Promise<JoyMcpEditReceipt> {
+      try {
+        if (input.operations.length === 1) {
+          const singleOp = input.operations[0]!;
+          if (singleOp.kind.startsWith('scene.') || singleOp.kind === 'stock.importAndPlace') {
+            const receipt = await this.applyEdit({
+              projectId: input.projectId,
+              expectedRevision: input.expectedRevision,
+              idempotencyKey: input.idempotencyKey,
+              operation: singleOp,
+            });
+            const singleItem: JoyMcpEditBatchItemReceipt = {
+              index: 0,
+              operationKind: receipt.operationKind,
+              ...(receipt.assetId === undefined ? {} : { assetId: receipt.assetId }),
+              ...(receipt.sceneId === undefined ? {} : { sceneId: receipt.sceneId }),
+              ...(receipt.clipId === undefined ? {} : { clipId: receipt.clipId }),
+              ...(receipt.objectId === undefined ? {} : { objectId: receipt.objectId }),
+              ...(receipt.trackId === undefined ? {} : { trackId: receipt.trackId }),
+            };
+            return {
+              ...receipt,
+              appliedCount: 1,
+              results: [singleItem],
+            };
+          }
+        } else {
+          for (let index = 0; index < input.operations.length; index++) {
+            const op = input.operations[index]!;
+            if (op.kind.startsWith('scene.') || op.kind === 'stock.importAndPlace') {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                `operations[${index}]: Operation kind "${op.kind}" cannot be combined in a multi-operation batch; submit it as a standalone joy_edit call.`,
+                'tool',
+                -32002,
+                { operationIndex: index, operationKind: op.kind },
+              );
+            }
+          }
+        }
+        return await withProjectStore(
+          { projectId: input.projectId },
+          'write',
+          ({ projectId, headDb, store }) => {
+            const savedHead = store.readHead(projectId);
+            const requestDigest = sha256Hex(
+              stableJson({
+                expectedRevision: input.expectedRevision,
+                operations: input.operations,
+              }),
+            );
+            const existingRow = readMcpOperationReplay<JoyMcpEditReceipt>(
+              headDb,
+              projectId,
+              'joy_edit',
+              input.idempotencyKey,
+              requestDigest,
+              'joy_edit',
+            );
+            if (existingRow !== undefined) return existingRow;
+
+            const head = checkProjectHead(savedHead, projectId, input.expectedRevision);
+            let workingHead: ProjectHead = head;
+            const results: JoyMcpEditBatchItemReceipt[] = [];
+            for (let index = 0; index < input.operations.length; index++) {
+              const op = input.operations[index]!;
+              const prevBundle = workingHead.bundle;
+              let nextBundle: ProjectDocumentBundle;
+              try {
+                nextBundle = compileMcpEditorOperation(
+                  workingHead,
+                  op,
+                  `${input.idempotencyKey}-op${index}`,
+                );
+              } catch (error) {
+                if (error instanceof JoyMcpError) {
+                  throw new JoyMcpError(
+                    error.code,
+                    `operations[${index}]: ${error.message}`,
+                    error.kind,
+                    error.rpcCode,
+                    { ...(error.details ?? {}), operationIndex: index, operationKind: op.kind },
+                  );
+                }
+                if (error instanceof CommandFailure) {
+                  throw new JoyMcpError(
+                    JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                    `operations[${index}]: ${error.message}`,
+                    'tool',
+                    -32002,
+                    {
+                      operationIndex: index,
+                      operationKind: op.kind,
+                      reasonCode: error.code,
+                    },
+                  );
+                }
+                const message = error instanceof Error ? error.message : String(error);
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                  `operations[${index}]: ${message}`,
+                  'tool',
+                  -32002,
+                  { operationIndex: index, operationKind: op.kind },
+                );
+              }
+              results.push(summarizeBatchItemReceipt(index, op, prevBundle, nextBundle));
+              workingHead = { ...workingHead, bundle: nextBundle };
+            }
+            const singleItem = results.length === 1 ? results[0] : undefined;
+            return commitMcpEditTransaction({
+              headDb,
+              store,
+              projectId,
+              head,
+              expectedRevision: input.expectedRevision,
+              idempotencyKey: input.idempotencyKey,
+              requestDigest,
+              operationKind: input.operations.length === 1 ? input.operations[0]!.kind : 'batch',
+              operationDigest: sha256Hex(stableJson(input.operations)),
+              bundle: workingHead.bundle,
+              extraReceiptFields: {
+                appliedCount: input.operations.length,
+                results,
+                ...(singleItem?.clipId === undefined ? {} : { clipId: singleItem.clipId }),
+                ...(singleItem?.objectId === undefined ? {} : { objectId: singleItem.objectId }),
+                ...(singleItem?.trackId === undefined ? {} : { trackId: singleItem.trackId }),
+              },
+            });
+          },
+        );
+      } catch (error) {
         translateHostError(error);
       }
     },

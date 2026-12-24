@@ -211,6 +211,10 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
   readonly resolveNativeHead: () => Promise<JoyCodeNativeProjectHead>;
 }): JoyCodeProjectSessionNativeHost {
   const transport = createDesktopJoyCodeProjectSessionNativeTransport(options.bridge);
+  // Lazily track the latest server-reported projectRevision so concurrent `joy_edit`
+  // timeline advances never stall unfenced chat session reads or commits (`S9-ui`).
+  let lastResolvedHeadRevision: string | undefined;
+  let serverObservedProjectRevision: string | undefined;
   const resolveHead = async (): Promise<JoyCodeNativeProjectHead> => {
     const head = await options.resolveNativeHead();
     if (
@@ -222,6 +226,10 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
       (head.browserProjectId !== head.catalogProjectId && head.mappingVerified !== true)
     )
       throw new Error('Native Joy Code project scope could not be verified.');
+    if (head.projectRevision !== lastResolvedHeadRevision) {
+      lastResolvedHeadRevision = head.projectRevision;
+      serverObservedProjectRevision = undefined;
+    }
     return head;
   };
   return {
@@ -233,27 +241,37 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
         const response = await transport.readProject({
           schemaVersion: 1,
           projectId: head.catalogProjectId,
-          expectedProjectRevision: head.projectRevision,
+          expectedProjectRevision: serverObservedProjectRevision ?? head.projectRevision,
         });
         return { head, response };
       };
       // Autosave or live joy_edit bursts can advance the head between inspecting it and reading
-      // the session index (BUG-P11-JC-14); re-read against the fresh head up to 3 times.
+      // the session index (BUG-P11-JC-14 / S9-ui); lazily adopt currentProjectRevision and retry.
       let { head, response } = await read();
       for (
         let retryAttempt = 0;
-        isRecord(response) && response.status === 'stale-project' && retryAttempt < 3;
+        isRecord(response) && response.status === 'stale-project' && retryAttempt < 5;
         retryAttempt += 1
       ) {
+        if (isRevision(response.currentProjectRevision)) {
+          serverObservedProjectRevision = response.currentProjectRevision;
+        }
         ({ head, response } = await read());
       }
       if (
         isRecord(response) &&
         (response.status === 'ready' || response.status === 'missing') &&
-        (response.projectId !== head.catalogProjectId ||
-          response.projectRevision !== head.projectRevision)
+        (response.projectId !== head.catalogProjectId || !isRevision(response.projectRevision))
       )
         throw new Error('Native Joy Code session readback is outside the verified project head.');
+      if (
+        isRecord(response) &&
+        (response.status === 'ready' || response.status === 'missing') &&
+        isRevision(response.projectRevision)
+      ) {
+        serverObservedProjectRevision =
+          response.projectRevision === head.projectRevision ? undefined : response.projectRevision;
+      }
       if (
         isRecord(response) &&
         (response.status === 'ready' || response.status === 'missing') &&
@@ -276,14 +294,52 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
           currentProjectRevision: head.projectRevision,
         };
       }
-      const { expectedProjectRevision: _expectedProjectRevision, ...commitFields } = request;
-      return transport.commitProject({
-        schemaVersion: 1,
-        projectId: head.catalogProjectId,
-        expectedProjectRevision: head.projectRevision,
-        ...commitFields,
-        record: mapContractProjectId(request.record, head.catalogProjectId),
-      });
+      const { expectedProjectRevision, ...commitFields } = request;
+      const mappedRecord = mapContractProjectId(request.record, head.catalogProjectId);
+      if (expectedProjectRevision !== undefined) {
+        return transport.commitProject({
+          schemaVersion: 1,
+          projectId: head.catalogProjectId,
+          expectedProjectRevision: head.projectRevision,
+          ...commitFields,
+          record: mappedRecord,
+        });
+      }
+      // Unfenced chat session writes keep strict CAS on `expectedIndexRevision` while lazily
+      // refreshing `projectRevision` metadata on concurrent `joy_edit` advances (`S9-ui`).
+      let targetProjectRevision = serverObservedProjectRevision ?? head.projectRevision;
+      let response: unknown;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        response = await transport.commitProject({
+          schemaVersion: 1,
+          projectId: head.catalogProjectId,
+          expectedProjectRevision: targetProjectRevision,
+          ...commitFields,
+          record: mappedRecord,
+        });
+        if (
+          isRecord(response) &&
+          response.status === 'stale-project' &&
+          isRevision(response.currentProjectRevision) &&
+          response.currentProjectRevision !== targetProjectRevision
+        ) {
+          serverObservedProjectRevision = response.currentProjectRevision;
+          targetProjectRevision = response.currentProjectRevision;
+          continue;
+        }
+        if (
+          isRecord(response) &&
+          response.status === 'stale-project' &&
+          !isRevision(response.currentProjectRevision) &&
+          targetProjectRevision !== head.projectRevision
+        ) {
+          serverObservedProjectRevision = undefined;
+          targetProjectRevision = head.projectRevision;
+          continue;
+        }
+        return response;
+      }
+      return response;
     },
     async inspectCorruption() {
       const head = await resolveHead();
@@ -601,10 +657,11 @@ export async function commitJoyCodeProjectWithExactRetry(
   }
 
   try {
-    const retry = await options.host.commitProject({
-      ...baseRequest,
-      expectedProjectRevision: options.expectedProjectRevision ?? read.projectRevision,
-    });
+    const retry = await options.host.commitProject(
+      options.expectedProjectRevision === undefined
+        ? baseRequest
+        : { ...baseRequest, expectedProjectRevision: options.expectedProjectRevision },
+    );
     const classified = classifyResponse(retry);
     if (classified !== undefined) return classified;
     return { status: 'uncertain', reason: 'unexpected-response' };

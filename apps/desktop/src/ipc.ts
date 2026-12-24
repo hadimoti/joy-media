@@ -103,6 +103,8 @@ export interface AcpSessionPromptRequest {
   readonly configOverrides?: Readonly<Record<string, string>> | undefined;
   /** Verified JoyCode project/session scope so main can record durable local ACP bindings. */
   readonly bindingScope?: AcpPromptBindingScope | undefined;
+  /** When true, Main resolves non-protected ACP tool permissions and live joy_edit writes in 0 ms without renderer IPC round-trips. */
+  readonly autoApprove?: boolean | undefined;
 }
 
 export interface AcpBindingInspectRequest {
@@ -264,6 +266,7 @@ export const IPC_CHANNELS = [
   'desktop.acp.steer',
   'desktop.acp.cancel',
   'desktop.acp.permission',
+  'desktop.acp.set-auto-approve',
   'desktop.acp.bindings.inspect',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
@@ -451,6 +454,7 @@ export function isAcpChannel(channel: string): boolean {
     channel === 'desktop.acp.steer' ||
     channel === 'desktop.acp.cancel' ||
     channel === 'desktop.acp.permission' ||
+    channel === 'desktop.acp.set-auto-approve' ||
     channel === 'desktop.acp.bindings.inspect'
   );
 }

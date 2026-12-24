@@ -292,7 +292,7 @@ export async function loadAcpInstalledAgents(force = false): Promise<{
   }
   if (force || sessionInFlightAcpScan === null) {
     sessionInFlightAcpScan = (async () => {
-      const result = (await invoke('desktop.acp.list-agents')) as
+      const result = (await invoke('desktop.acp.list-agents', { forceRefresh: force })) as
         | readonly AcpInstalledAgentInfo[]
         | { readonly ok?: boolean; readonly data?: unknown; readonly error?: string }
         | undefined;
@@ -364,7 +364,7 @@ export function AcpHarnessesAccordion({
     try {
       if (force || sessionInFlightAcpScan === null) {
         sessionInFlightAcpScan = (async () => {
-          const result = (await invoke('desktop.acp.list-agents')) as
+          const result = (await invoke('desktop.acp.list-agents', { forceRefresh: force })) as
             | readonly AcpInstalledAgentInfo[]
             | { readonly ok?: boolean; readonly data?: unknown; readonly error?: string }
             | undefined;

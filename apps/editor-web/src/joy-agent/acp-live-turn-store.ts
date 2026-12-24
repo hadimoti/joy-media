@@ -172,7 +172,8 @@ class AcpLiveTurnStore {
     if (
       (meta.reasoning === undefined || meta.reasoning.length === 0) &&
       (meta.completedTools === undefined || meta.completedTools.length === 0) &&
-      (meta.steps === undefined || meta.steps.length < 2)
+      (meta.steps === undefined || meta.steps.length < 2) &&
+      (meta.timeline === undefined || meta.timeline.length === 0)
     ) {
       return;
     }

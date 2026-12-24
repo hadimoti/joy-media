@@ -3428,4 +3428,52 @@ describe('Desktop project open adoption', () => {
       storage.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY),
     ]).toEqual(before);
   });
+
+  it('applies clean external revisions in-place during the 2 s watchProjectRevision poll without poisoning stopped or forcing reopen (P1-3a)', async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = await mountRevisionObservation();
+      expect(fixture.getStatus().confirmedRevision).toBe('rev-1');
+
+      const appliedInPlace: Array<{ revision: string; title: string }> = [];
+      fixture.getStatus().registerInPlaceHeadSync?.({
+        readCurrentBundle: () => readCompleteEditorSessionBundle(fixture.session),
+        canCommit: () => true,
+        applyInPlace: ({ revision, bundle }) => {
+          fixture.session.adoptNativeHeadBundle(bundle);
+          appliedInPlace.push({ revision, title: bundle.visual.title });
+        },
+      });
+
+      // Live joy_edit advances the saved native head on disk right before the 2 s poll fires!
+      const rev2Bundle: ProjectDocumentBundle = {
+        ...nativeBundle,
+        visual: { ...nativeBundle.visual, title: 'Rev 2 Live Joy Edit' },
+      };
+      fixture.setHead({
+        kind: 'found',
+        projectId: entry.id,
+        revision: 'rev-2',
+        bundle: rev2Bundle,
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_100);
+      });
+
+      // 2 s poll seamlessly applied rev-2 in-place, showed NO conflict notice,
+      // kept the same mounted session, and did NOT poison stopped = true!
+      expect(appliedInPlace).toEqual([{ revision: 'rev-2', title: 'Rev 2 Live Joy Edit' }]);
+      expect(fixture.session.visualProject.title).toBe('Rev 2 Live Joy Edit');
+      expect(fixture.getStatus().confirmedRevision).toBe('rev-2');
+      expect(fixture.getStatus().notice).toBeUndefined();
+
+      // Subsequent save still works cleanly (proving stopped was NOT poisoned to true!).
+      await act(async () => {
+        expect(await fixture.getStatus().flushSave()).toBe('rev-2');
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

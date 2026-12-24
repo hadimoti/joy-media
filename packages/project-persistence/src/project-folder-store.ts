@@ -107,6 +107,41 @@ function immutablePath(path: string): string {
   return pathToFileURL(path).href + '?immutable=1';
 }
 
+const qualifiedWin32DriveCache = new Map<string, boolean>();
+
+function probeWin32DriveInfo(device: string): string {
+  const command = `$ErrorActionPreference='Stop';$d=[System.IO.DriveInfo]'${device}';"$($d.DriveFormat):$([int]$d.DriveType)"`;
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    timeout: 10000,
+    windowsHide: true,
+  }).trim();
+}
+
+export function qualifyWin32Drive(
+  device: string,
+  probe: (targetDevice: string) => string = probeWin32DriveInfo,
+  cache: Map<string, boolean> = qualifiedWin32DriveCache,
+): boolean {
+  const normalizedDevice = device.toUpperCase();
+  const cached = cache.get(normalizedDevice);
+  if (cached !== undefined) return cached;
+  try {
+    const output = probe(normalizedDevice).trim();
+    const sepIndex = output.indexOf(':');
+    const driveFormat = sepIndex === -1 ? '' : output.slice(0, sepIndex).trim();
+    const driveType = sepIndex === -1 ? '' : output.slice(sepIndex + 1).trim();
+    if (driveFormat.length === 0) {
+      return false;
+    }
+    const ok = driveFormat === 'NTFS' && driveType === '3';
+    cache.set(normalizedDevice, ok);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Restrict the implementation to the host/filesystem combination with a tested anchor. */
 function qualified(root: string): boolean {
   if (process.platform === 'linux') {
@@ -142,19 +177,7 @@ function qualified(root: string): boolean {
   if (process.platform !== 'win32') return false;
   const drive = parse(root).root;
   if (!/^[A-Za-z]:\\$/u.test(drive)) return false;
-  try {
-    const device = drive.slice(0, 2).toUpperCase();
-    const command = `Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${device}'" | Select-Object FileSystem,DriveType | ConvertTo-Json -Compress`;
-    const result = JSON.parse(
-      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-        encoding: 'utf8',
-        timeout: 10000,
-      }),
-    ) as { FileSystem?: string; DriveType?: number };
-    return result.FileSystem === 'NTFS' && result.DriveType === 3;
-  } catch {
-    return false;
-  }
+  return qualifyWin32Drive(drive.slice(0, 2).toUpperCase());
 }
 
 function readIdentity(path: string, directory: boolean): Identity {

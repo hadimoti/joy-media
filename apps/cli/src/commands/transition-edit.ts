@@ -68,19 +68,8 @@ export type TransitionEditOperation =
       readonly timeUs: number;
     };
 
-const KINDS = [
-  'transition.addAtJunction',
-  'transition.remove',
-  'transition.setPreset',
-  'transition.setParam',
-  'transition.setKeyframe',
-  'transition.removeKeyframe',
-] as const;
-export function isTransitionOperationKind(
-  value: unknown,
-): value is TransitionEditOperation['kind'] {
-  return typeof value === 'string' && (KINDS as readonly string[]).includes(value);
-}
+import { isTransitionOperationKind, TRANSITION_OPERATION_KINDS as KINDS } from './edit-kinds.js';
+export { isTransitionOperationKind };
 export function isTransitionOperation(value: {
   readonly kind: string;
 }): value is TransitionEditOperation {

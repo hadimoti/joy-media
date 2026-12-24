@@ -873,14 +873,9 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       ].join('\n'),
       'utf8',
     );
-    const cliEntry =
-      process.platform === 'win32' ? join(binDir, 'qwen.cmd') : join(binDir, 'qwen');
+    const cliEntry = process.platform === 'win32' ? join(binDir, 'qwen.cmd') : join(binDir, 'qwen');
     if (process.platform === 'win32') {
-      writeFileSync(
-        cliEntry,
-        `@echo off\r\n"%~dp0\\mock-qwen-resume.js" %*\r\n`,
-        'utf8',
-      );
+      writeFileSync(cliEntry, `@echo off\r\n"%~dp0\\mock-qwen-resume.js" %*\r\n`, 'utf8');
     } else {
       writeFileSync(
         cliEntry,
@@ -896,7 +891,12 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
 
     // Turn 1 starts, emits session_id, then user clicks Stop (forceStop: true)
     const t1 = bridge.prompt(
-      { requestId: 'r1', conversationId: 'conv-keep-ctx', agentId: 'qwen', promptText: 'Build v122' },
+      {
+        requestId: 'r1',
+        conversationId: 'conv-keep-ctx',
+        agentId: 'qwen',
+        promptText: 'Build v122',
+      },
       {
         publishStreamEvent: (ev) => {
           if (ev.type === 'part' && ev.kind === 'text') {
@@ -911,7 +911,12 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     // Turn 2 in same thread must resume sessionUuid instead of cold-resetting
     const t2Text: string[] = [];
     const r2 = await bridge.prompt(
-      { requestId: 'r2', conversationId: 'conv-keep-ctx', agentId: 'qwen', promptText: 'Reuse build/v122' },
+      {
+        requestId: 'r2',
+        conversationId: 'conv-keep-ctx',
+        agentId: 'qwen',
+        promptText: 'Reuse build/v122',
+      },
       {
         publishStreamEvent: (ev) => {
           if (ev.type === 'part' && ev.kind === 'text') t2Text.push(ev.text);
@@ -1156,5 +1161,522 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     ]) {
       expect(buildAcpPerTurnSkillBlock(plainPrompt)).toBeUndefined();
     }
+
+    // S6: When a live project header is already injected, omit redundant "Use joy_project_inspect before editing."
+    const withHeader = buildAcpPerTurnSkillBlock('Add a title card', { hasLiveHeader: true });
+    expect(withHeader).toContain('Batch multi-step timeline edits into ONE joy_edit');
+    expect(withHeader).not.toContain('Use joy_project_inspect before editing.');
+  });
+
+  it('S2, S3, S5, S6 & S8: coalesces rapid streamed tokens, reuses warm persistent Qwen ACP (with CliStream fallback), caches listAgents SWR, injects compact live header, and auto-approves in 0 ms', async () => {
+    const dir = makeTempDir();
+    const spawnLogFile = join(dir, 'spawns.log');
+    const promptLogFile = join(dir, 'prompts.jsonl');
+    const warmScript = join(dir, 'mock-warm-acp.mjs');
+    writeFileSync(
+      warmScript,
+      `
+import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+appendFileSync(${JSON.stringify(spawnLogFile)}, 'spawn\\n');
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let reqId = 100;
+const pending = new Map();
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && msg.method === undefined) {
+    const fn = pending.get(msg.id);
+    if (fn) {
+      pending.delete(msg.id);
+      fn(msg.result);
+    }
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'mock-qwen-acp', version: '1.0.0' },
+        agentCapabilities: { loadSession: true, promptCapabilities: { image: false } },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { sessionId: 'warm-qwen-sess-1', configOptions: [] },
+    });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    appendFileSync(${JSON.stringify(promptLogFile)}, JSON.stringify(msg.params.prompt) + '\\n');
+    const promptText = (msg.params.prompt || []).map((b) => b.text || '').join('\\n');
+    if (promptText.includes('burst-tokens')) {
+      for (let i = 0; i < 100; i++) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'warm-qwen-sess-1',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 't' + i + ' ' } },
+          },
+        });
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+    if (promptText.includes('need-auto-approve')) {
+      const pid = ++reqId;
+      pending.set(pid, (res) => {
+        const opt = res?.outcome?.optionId ?? 'none';
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: 'warm-qwen-sess-1',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'approved:' + opt } },
+          },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      });
+      send({
+        jsonrpc: '2.0',
+        id: pid,
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'warm-qwen-sess-1',
+          toolCall: { toolCallId: 'tc-auto', title: 'Edit timeline', kind: 'edit' },
+          options: [
+            { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'allow_always', name: 'Allow always', kind: 'allow_always' },
+          ],
+        },
+      });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'warm-qwen-sess-1',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+      'utf8',
+    );
+
+    let currentHeaderRev = 'rev-1';
+    const fakeLiveMcp = {
+      port: 0,
+      url: 'http://127.0.0.1:1/mcp',
+      token: 'tok',
+      writeApprovalPolicy: 'staged-proposal' as const,
+      getWriteApprovalPolicy: () => 'staged-proposal' as const,
+      setWriteApprovalPolicy: () => {},
+      setProposalApprovalHandler: () => {},
+      approveProposal: () => false,
+      listStagedProposals: () => [],
+      getMcpServerDescriptor: () => ({
+        type: 'http' as const,
+        name: 'joy-media-live',
+        url: 'http://127.0.0.1:1/mcp',
+        headers: [],
+      }),
+      getCompactProjectHeader: async () => ({
+        key: `proj-1:${currentHeaderRev}`,
+        header: `[JOY Live Project Header]\nprojectId=proj-1 revision=${currentHeaderRev} canvas=1080x1920@30fps duration=10s tracks=[track-v1(visual,1)]`,
+      }),
+      close: async () => {},
+    };
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      liveMcpBridge: () => fakeLiveMcp,
+      resolveSpawnOverride: (id) =>
+        id === 'qwen' ? { command: process.execPath, args: [warmScript] } : undefined,
+      listAgentsOptions: { pathDirs: [], home: dir, checkAuth: false },
+    });
+    bridges.push(bridge);
+
+    // S5: Concurrent listAgents coalesce + subsequent call hits 120 s cache cleanly
+    const [a1, a2] = await Promise.all([bridge.listAgents(), bridge.listAgents()]);
+    expect(a1).toBe(a2);
+    const tCacheStart = performance.now();
+    const a3 = await bridge.listAgents();
+    expect(a3).toBe(a1);
+    expect(performance.now() - tCacheStart).toBeLessThan(20);
+
+    // S2 + S3 + S6: Turn 1 on warm persistent Qwen ACP receives compact header & coalesces 100 token chunks
+    const turn1Events: JoyCodeStreamEvent[] = [];
+    const res1 = await bridge.prompt(
+      {
+        requestId: 'req-s2-1',
+        conversationId: 'conv-warm-qwen',
+        agentId: 'qwen',
+        promptText: 'burst-tokens',
+      },
+      { publishStreamEvent: (ev) => turn1Events.push(ev) },
+    );
+    expect(res1.accepted).toBe(true);
+    const textParts1 = turn1Events.filter(
+      (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+        e.type === 'part' && e.kind === 'text',
+    );
+    // 100 tiny token deltas MUST coalesce into far fewer IPC stream events (zero dropped text!)
+    expect(textParts1.length).toBeLessThanOrEqual(5);
+    const fullText1 = textParts1.map((p) => p.text).join('');
+    expect(fullText1).toContain('t0 ');
+    expect(fullText1).toContain('t99 ');
+
+    // S3 + S8: Turn 2 reuses the SAME warm Qwen process (spawnCount === 1) & autoApprove resolves in 0 ms without UI prompt
+    const turn2Events: JoyCodeStreamEvent[] = [];
+    const turn2UiEvents: AcpBridgeUiEvent[] = [];
+    const res2 = await bridge.prompt(
+      {
+        requestId: 'req-s8-2',
+        conversationId: 'conv-warm-qwen',
+        agentId: 'qwen',
+        promptText: 'need-auto-approve',
+        autoApprove: true,
+      },
+      {
+        publishStreamEvent: (ev) => turn2Events.push(ev),
+        publishUiEvent: (ev) => turn2UiEvents.push(ev),
+      },
+    );
+    expect(res2.accepted).toBe(true);
+    expect(turn2UiEvents.filter((e) => e.kind === 'permission-request')).toHaveLength(0);
+    const text2 = turn2Events
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((p) => p.text)
+      .join('');
+    expect(text2).toBe('approved:allow_always');
+
+    // Turn 3 after revision bump injects refreshed live project header
+    currentHeaderRev = 'rev-2';
+    await bridge.prompt(
+      {
+        requestId: 'req-s6-3',
+        conversationId: 'conv-warm-qwen',
+        agentId: 'qwen',
+        promptText: 'next step',
+      },
+      { publishStreamEvent: () => {} },
+    );
+
+    const { readFileSync } = await import('node:fs');
+    const spawnCount = readFileSync(spawnLogFile, 'utf8').trim().split('\n').filter(Boolean).length;
+    expect(spawnCount).toBe(1);
+    const loggedPrompts = readFileSync(promptLogFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.stringify(JSON.parse(l)));
+    expect(loggedPrompts[0]).toContain('revision=rev-1');
+    expect(loggedPrompts[1]).not.toContain('[JOY Live Project Header]');
+    expect(loggedPrompts[2]).toContain('revision=rev-2');
+
+    // S3 fallback test: when warm persistent Qwen ACP fails to start, transparently falls back to CliStreamSession
+    const failAcpScript = join(dir, 'fail-acp.mjs');
+    writeFileSync(failAcpScript, 'process.exit(1);\n', 'utf8');
+    const mockCliJs = join(dir, 'fallback-qwen-cli.js');
+    writeFileSync(
+      mockCliJs,
+      [
+        'const write = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+        'write({ type: "system", subtype: "init", session_id: "22222222-3333-4444-8555-666666666666" });',
+        'write({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "fallback-ok" } } });',
+        'write({ type: "result", subtype: "success", is_error: false, result: "fallback-ok" });',
+      ].join('\n'),
+      'utf8',
+    );
+    const cliEntry = process.platform === 'win32' ? join(dir, 'qwen-fb.cmd') : join(dir, 'qwen-fb');
+    if (process.platform === 'win32') {
+      writeFileSync(cliEntry, `@echo off\r\n"${process.execPath}" "${mockCliJs}" %*\r\n`, 'utf8');
+    } else {
+      writeFileSync(
+        cliEntry,
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(mockCliJs).href)});\n`,
+        {
+          mode: 0o755,
+        },
+      );
+    }
+    const fallbackBridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: (id) =>
+        id === 'qwen' ? { command: process.execPath, args: [failAcpScript] } : undefined,
+      resolveCliPath: (id) => (id === 'qwen' ? cliEntry : null),
+    });
+    bridges.push(fallbackBridge);
+    const fbEvents: JoyCodeStreamEvent[] = [];
+    const fbRes = await fallbackBridge.prompt(
+      {
+        requestId: 'req-fb-1',
+        conversationId: 'conv-fb-qwen',
+        agentId: 'qwen',
+        promptText: 'hello fallback',
+      },
+      { publishStreamEvent: (ev) => fbEvents.push(ev) },
+    );
+    expect(fbRes.accepted).toBe(true);
+    const fbText = fbEvents
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((p) => p.text)
+      .join('');
+    expect(fbText).toContain('fallback-ok');
+  });
+
+  it('P1-1, P1-2, P2-1 & P2-2: refuses autoApprove on reject-only permissions, syncs mid-turn setAutoApprove to liveMcpBridge, enforces Qwen ACP deny settings + systemGuidance, reconciles Qwen acp-stdio/cli-stream-json bindings, and bypasses in-flight cache on forceRefresh', async () => {
+    const { AGENTS, AgentSession } = await import('./vendor/openfilm/agents.js');
+    const { DatabaseSync } = await import('node:sqlite');
+    const { SqliteAcpBindingStore } = await import('../../store/acp-bindings.js');
+
+    // P1-2(a): qwen AgentSession spec must NOT pass --approval-mode yolo
+    expect(AGENTS.qwen.args).toEqual(['--acp']);
+
+    // P1-2(a) & (c): qwen AgentSession forwards pathDirs/home, passes --settings (with keyFileRules deny) + --append-system-prompt, and cleans up temp settings file on close
+    const dir = makeTempDir();
+    const fakeBinDir = join(dir, 'qwen-bin');
+    mkdirSync(fakeBinDir, { recursive: true });
+    const capturedArgsFile = join(dir, 'qwen-acp-args.json');
+    const mockQwenJs = join(fakeBinDir, 'qwen-acp-capture.js');
+    writeFileSync(
+      mockQwenJs,
+      `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const settingsIdx = args.indexOf('--settings');
+const settingsPath = settingsIdx >= 0 ? args[settingsIdx + 1] : null;
+const settingsBody = settingsPath && fs.existsSync(settingsPath) ? JSON.parse(fs.readFileSync(settingsPath, 'utf8')) : null;
+fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify({ args, settingsPath, settingsBody }));
+process.exit(1);
+`,
+      'utf8',
+    );
+    const fakeQwenBin =
+      process.platform === 'win32' ? join(fakeBinDir, 'qwen.cmd') : join(fakeBinDir, 'qwen');
+    if (process.platform === 'win32') {
+      writeFileSync(
+        fakeQwenBin,
+        `@echo off\r\n"${process.execPath}" "${mockQwenJs}" %*\r\n`,
+        'utf8',
+      );
+    } else {
+      writeFileSync(fakeQwenBin, `#!/usr/bin/env node\nrequire(${JSON.stringify(mockQwenJs)});\n`, {
+        mode: 0o755,
+      });
+    }
+    const qwenSession = new AgentSession({
+      agent: 'qwen',
+      cwd: dir,
+      pathDirs: [fakeBinDir],
+      home: dir,
+      appHomes: [join(dir, 'appdata')],
+      projectDirs: [join(dir, 'projects')],
+      systemGuidance: 'Never edit .joyproj directly.',
+    });
+    await expect(qwenSession.start()).rejects.toThrow();
+    qwenSession.close({ now: true });
+
+    const { readFileSync, existsSync } = await import('node:fs');
+    const captured = JSON.parse(readFileSync(capturedArgsFile, 'utf8')) as {
+      args: string[];
+      settingsPath: string | null;
+      settingsBody: { permissions?: { deny?: string[] } } | null;
+    };
+    expect(captured.args).toContain('--acp');
+    expect(captured.args).not.toContain('--approval-mode');
+    expect(captured.args).not.toContain('yolo');
+    expect(captured.args).toContain('--settings');
+    expect(captured.args).toContain('--append-system-prompt');
+    expect(captured.args).toContain('Never edit .joyproj directly.');
+    expect(captured.settingsBody?.permissions?.deny?.some((r) => r.includes('.joyproj'))).toBe(
+      true,
+    );
+    // Temp settings file must be cleaned up on close()
+    expect(captured.settingsPath).toBeTruthy();
+    expect(existsSync(captured.settingsPath!)).toBe(false);
+
+    // P1-2(b): Qwen binding saved under acp-stdio reconciles cleanly for Telegram cli-stream-json exact resume
+    const db = new DatabaseSync(':memory:');
+    try {
+      const store = new SqliteAcpBindingStore(db);
+      const saved = store.upsertVerifiedBinding({
+        profileId: 'default',
+        catalogProjectId: 'cat-1',
+        timelineProjectId: 'tl-1',
+        sessionId: 'sess-1',
+        conversationId: 'conv-qwen-reconcile',
+        agentId: 'qwen',
+        adapterKind: 'acp-stdio',
+        upstreamSessionId: '33333333-4444-4555-8666-777777777777',
+        modelId: 'qwen4-max',
+        workspaceCwd: dir,
+        continuationMode: 'exact',
+      });
+      const verified = store.verifyBindingForRemote({
+        bindingRefId: saved.bindingRefId,
+        profileId: 'default',
+        catalogProjectId: 'cat-1',
+        timelineProjectId: 'tl-1',
+        sessionId: 'sess-1',
+        conversationId: 'conv-qwen-reconcile',
+        agentId: 'qwen',
+        adapterKind: 'cli-stream-json',
+        acceptAlternateAdapterKinds: ['acp-stdio', 'cli-stream-json'],
+        expectedModelId: 'qwen4-max',
+      });
+      expect(verified.ok).toBe(true);
+
+      const bridgeForInspect = createJoyAcpBridge({
+        cwd: () => dir,
+        acpBindings: store,
+        resolveCliPath: (id) => (id === 'qwen' ? fakeQwenBin : null),
+        checkAgentAuth: () => true,
+        listAgentsOptions: { pathDirs: [fakeBinDir], home: dir, checkAuth: false },
+      });
+      bridges.push(bridgeForInspect);
+      const inspected = await bridgeForInspect.inspectConversationBinding({
+        profileId: 'default',
+        catalogProjectId: 'cat-1',
+        timelineProjectId: 'tl-1',
+        sessionId: 'sess-1',
+        conversationId: 'conv-qwen-reconcile',
+        agentId: 'qwen',
+        modelId: 'qwen4-max',
+      });
+      expect(inspected.exactAvailable).toBe(true);
+      expect(inspected.availableMode).toBe('exact');
+
+      // P2-2: forceRefresh starts a fresh discovery scan instead of returning an earlier cached/in-flight array
+      const initialList = await bridgeForInspect.listAgents();
+      const forcedList = await bridgeForInspect.listAgents({ forceRefresh: true });
+      expect(forcedList).not.toBe(initialList);
+    } finally {
+      db.close();
+    }
+
+    // P1-1: autoApprove NEVER auto-selects rawOptions[0] when only reject_once is offered, AND setAutoApprove syncs liveMcpBridge policy
+    const rejectOnlyScript = join(dir, 'mock-reject-only-perm.mjs');
+    writeFileSync(
+      rejectOnlyScript,
+      `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let reqId = 1;
+const pending = new Map();
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && msg.method === undefined) {
+    const fn = pending.get(msg.id);
+    if (fn) { pending.delete(msg.id); fn(msg.result); }
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'mock', version: '1.0' }, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-reject-only', configOptions: [] } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const pid = ++reqId;
+    pending.set(pid, (res) => {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-reject-only', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'got:' + (res?.outcome?.optionId ?? 'null') } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    });
+    send({
+      jsonrpc: '2.0',
+      id: pid,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'sess-reject-only',
+        toolCall: { toolCallId: 'tc-reject-only', title: 'Dangerous op', kind: 'execute' },
+        options: [{ optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }],
+      },
+    });
+  }
+});
+`,
+      'utf8',
+    );
+    let syncedPolicy: 'staged-proposal' | 'auto-apply-reversible' = 'staged-proposal';
+    const bridgePerm = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [rejectOnlyScript] }),
+      liveMcpBridge: () => ({
+        port: 0,
+        url: 'http://127.0.0.1:1/mcp',
+        token: 'tok',
+        writeApprovalPolicy: syncedPolicy,
+        getWriteApprovalPolicy: () => syncedPolicy,
+        setWriteApprovalPolicy: (next) => {
+          syncedPolicy = next;
+        },
+        setProposalApprovalHandler: () => {},
+        approveProposal: () => false,
+        listStagedProposals: () => [],
+        getMcpServerDescriptor: () => ({
+          type: 'http',
+          name: 'joy-media-live',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+        }),
+        close: async () => {},
+      }),
+    });
+    bridges.push(bridgePerm);
+
+    bridgePerm.setAutoApprove?.('conv-reject-only', true);
+    expect(syncedPolicy).toBe('auto-apply-reversible');
+    bridgePerm.setAutoApprove?.('conv-reject-only', false);
+    expect(syncedPolicy).toBe('staged-proposal');
+
+    const uiPerms: AcpBridgeUiEvent[] = [];
+    const permTurn = bridgePerm.prompt(
+      {
+        requestId: 'req-ro-1',
+        conversationId: 'conv-reject-only',
+        agentId: 'grok',
+        promptText: 'run',
+        autoApprove: true,
+      },
+      {
+        publishStreamEvent: () => {},
+        publishUiEvent: (ev) => {
+          uiPerms.push(ev);
+          if (ev.kind === 'permission-request') {
+            void bridgePerm.resolvePermission({
+              permissionId: ev.permissionId,
+              outcome: 'reject_once',
+            });
+          }
+        },
+      },
+    );
+    await permTurn;
+    // Must have fallen through to interactive permission-request instead of blindly auto-selecting rawOptions[0]
+    expect(uiPerms.filter((e) => e.kind === 'permission-request')).toHaveLength(1);
   });
 });

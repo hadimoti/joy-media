@@ -626,6 +626,7 @@ import {
   type DesktopAgentSlot,
 } from './desktop-client.js';
 import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
+import { subscribeLiveProjectHeadUpdates } from './joy-agent/live-head-refresh.js';
 import { EditPlanStatus, runApplyCliEditPlan } from './apply-cli-edit-plan.js';
 import { PairedTitleProjectAction } from './PairedTitleProjectAction.js';
 import { waitForProjectContentFonts } from './font-readiness.js';
@@ -4455,9 +4456,9 @@ function EditorWorkspace({
   const exportStatusRef = useRef(exportStatus);
   exportStatusRef.current = exportStatus;
   const refreshLiveMediaResolverRef = useRef<(() => void) | undefined>(undefined);
+  const resyncTimelineMediaRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     const reopen = nativeSave?.reopen;
-    const matchesSavedDraft = nativeSave?.matchesSavedDraft;
     const onAcpStreamEvent = (
       window as unknown as {
         readonly joyDesktop?: {
@@ -4468,54 +4469,49 @@ function EditorWorkspace({
       }
     ).joyDesktop?.onAcpStreamEvent;
     if (reopen === undefined || typeof onAcpStreamEvent !== 'function') return;
-    return onAcpStreamEvent((ev) => {
-      if (ev['kind'] !== 'live-project-head-updated' || ev['projectId'] !== projectId) return;
-      const incomingRevision = typeof ev['revision'] === 'string' ? ev['revision'] : undefined;
-      const mediaImported = ev['mediaImported'] === true;
-      if (mediaImported) {
-        refreshLiveMediaResolverRef.current?.();
-      }
-      // Already projected in this editor session (e.g. via atomic Telegram / JoyCode native commit).
-      if (
-        incomingRevision !== undefined &&
-        incomingRevision === nativeConfirmedRevisionRef.current
-      ) {
-        return;
-      }
-      // Never blindly reopen over unsaved edits or an active export.
-      const isExportActive =
-        exportStatusRef.current !== undefined &&
-        /preparing|exporting|rendering|encoding|choose where/i.test(exportStatusRef.current);
-      if (hasUnsavedChangesRef.current || isExportActive) {
-        showToast(
-          'Project head updated while local work is active. Save or reload when ready without overwriting unsaved edits.',
-          'info',
+    return subscribeLiveProjectHeadUpdates({
+      projectId,
+      onAcpStreamEvent,
+      getConfirmedRevision: () => nativeConfirmedRevisionRef.current,
+      hasUnsavedChanges: () => hasUnsavedChangesRef.current,
+      getExportStatus: () => exportStatusRef.current,
+      matchesSavedDraft: nativeSave?.matchesSavedDraft,
+      readCurrentBundle: () => readCompleteEditorSessionBundle(latestNativeSessionRef.current),
+      refreshHeadInPlace: nativeSave?.refreshHeadInPlace,
+      registerInPlaceHeadSync: nativeSave?.registerInPlaceHeadSync,
+      applyInPlace: ({ revision, bundle }) => {
+        const currentSession = latestNativeSessionRef.current;
+        currentSession.adoptNativeHeadBundle(bundle);
+        nativeConfirmedRevisionRef.current = revision;
+        const nextAudio = loadAudioStateFromProject(
+          storage,
+          projectId,
+          currentSession.visualProject,
+          {
+            allowLegacy: allowLegacyAudio,
+          },
         );
-        return;
-      }
-      const confirmedRev = nativeConfirmedRevisionRef.current;
-      if (matchesSavedDraft !== undefined && confirmedRev !== undefined) {
-        void matchesSavedDraft(confirmedRev, () =>
-          readCompleteEditorSessionBundle(latestNativeSessionRef.current),
-        )
-          .then((clean) => {
-            if (clean) {
-              refreshLiveMediaResolverRef.current?.();
-              reopen();
-            } else {
-              showToast(
-                'Project head updated while unsaved edits are present. Reload manually to sync.',
-                'info',
-              );
-            }
-          })
-          .catch(() => undefined);
-        return;
-      }
-      refreshLiveMediaResolverRef.current?.();
-      reopen();
+        audioStateRef.current = nextAudio;
+        setAudioStateRaw(nextAudio);
+        invalidateAgentPreviewAfterEdit(currentSession);
+        refreshLiveMediaResolverRef.current?.();
+        resyncTimelineMediaRef.current?.();
+        setRevision((current) => current + 1);
+      },
+      refreshLiveMediaResolver: () => refreshLiveMediaResolverRef.current?.(),
+      reopen,
+      showToast,
     });
-  }, [nativeSave?.matchesSavedDraft, nativeSave?.reopen, projectId, showToast]);
+  }, [
+    allowLegacyAudio,
+    nativeSave?.matchesSavedDraft,
+    nativeSave?.refreshHeadInPlace,
+    nativeSave?.registerInPlaceHeadSync,
+    nativeSave?.reopen,
+    projectId,
+    showToast,
+    storage,
+  ]);
   const browserProjectId = session.timelineProject.id;
   const restoreNativeOriginal = useCallback<NativeRelink>(
     async (entry, file, stillWanted) => {
@@ -6779,6 +6775,7 @@ function EditorWorkspace({
         setState((active) => ({ ...active, playing: false }));
       });
   }, [syncMediaToPlayhead]);
+  resyncTimelineMediaRef.current = resyncTimelineMedia;
   // The playhead goes back to where it was when this project was last open (once per opened project), and is
   // remembered a moment after it comes to rest; never while playing.
   const playheadRestoredRef = useRef<string | undefined>(undefined);

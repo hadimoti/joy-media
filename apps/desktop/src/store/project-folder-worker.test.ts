@@ -239,3 +239,48 @@ it('rejects a purported manifest on head purge before consulting the catalog', a
   expect(mocks.open).not.toHaveBeenCalled();
   expect(mocks.operation).not.toHaveBeenCalled();
 });
+
+it('S4: media.import-local-file rejects relative paths, bad assetIds, and empty files fail-closed before touching the catalog', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const tmpDir = mkdtempSync(join(tmpdir(), 'joy-worker-s4-'));
+  try {
+    const emptyFile = join(tmpDir, 'empty.wav');
+    writeFileSync(emptyFile, Buffer.alloc(0));
+    vi.clearAllMocks();
+    const runtime = createProjectFolderWorkerRuntime({
+      catalogPath: 'catalog',
+      projectsRoot: 'projects',
+    });
+    const basePayload = {
+      filePath: emptyFile,
+      assetId: `folder-import-${'a'.repeat(32)}`,
+      expectedRevision: 'rev-1',
+      mediaKind: 'audio',
+      displayName: 'empty.wav',
+      mimeType: 'audio/wav',
+    };
+    await expect(
+      runtime.dispatch({
+        ...request('imp-rel', 'p', 'media.import-local-file'),
+        payload: { ...basePayload, filePath: 'relative/file.wav' },
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-input' });
+    await expect(
+      runtime.dispatch({
+        ...request('imp-id', 'p', 'media.import-local-file'),
+        payload: { ...basePayload, assetId: 'bad-id' },
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-input' });
+    await expect(
+      runtime.dispatch({
+        ...request('imp-empty', 'p', 'media.import-local-file'),
+        payload: basePayload,
+      }),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid-input' });
+    expect(mocks.disposition).not.toHaveBeenCalled();
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

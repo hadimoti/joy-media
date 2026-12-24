@@ -33,14 +33,25 @@ function isSqliteBusyError(error: unknown): boolean {
   return /database is locked|SQLITE_BUSY/i.test(error.message);
 }
 
+const BUSY_BACKOFF_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepBoundedMs(ms: number): void {
+  try {
+    Atomics.wait(BUSY_BACKOFF_BUFFER, 0, 0, ms);
+  } catch {
+    /* fallback no-op if Atomics.wait is disallowed on host thread */
+  }
+}
+
 function runWithSqliteBusyRetry<T>(fn: () => T): T {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       return fn();
     } catch (error) {
       lastError = error;
-      if (!isSqliteBusyError(error) || attempt === 2) throw error;
+      if (!isSqliteBusyError(error) || attempt === 3) throw error;
+      sleepBoundedMs(25 * (attempt + 1));
     }
   }
   throw lastError;

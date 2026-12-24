@@ -280,8 +280,8 @@ export class EditorSession {
   readonly #compoundJournalScope: CompoundJournalScope;
   readonly #timelinePersistence: LocalProjectPersistence<SpikeProject, CommandTransaction>;
   readonly #visualObjectPersistence: LocalProjectPersistence<JoyProjectV1, VisualObjectTransaction>;
-  readonly #timeline: EditorCommandController;
-  readonly #visualObjects: VisualObjectProjectHistory;
+  #timeline: EditorCommandController;
+  #visualObjects: VisualObjectProjectHistory;
   readonly #undo: HistoryStackEntry[] = [];
   readonly #redo: HistoryStackEntry[] = [];
   readonly agentIdempotency: BrowserAgentIdempotencyStore;
@@ -1233,6 +1233,99 @@ export class EditorSession {
       },
     ];
     this.#commitPersistencePlans(plans);
+  }
+
+  /**
+   * Adopt a newly committed native project head bundle in-place on this live session
+   * without tearing down the mounted editor workspace (`S1-ui`).
+   */
+  adoptNativeHeadBundle(bundle: {
+    readonly timeline: SpikeProject;
+    readonly visual: JoyProjectV1;
+    readonly graph?: WorkflowGraphV2;
+    readonly artifacts?: ArtifactStore;
+    readonly lookInstances: LookInstancesDocument;
+  }): void {
+    this.#assertPersistenceReady();
+    if (
+      bundle.timeline.id !== this.#timeline.project.id ||
+      bundle.visual.id !== this.#visualObjects.present.id ||
+      bundle.lookInstances.id !== this.#lookInstancesDocument.id
+    ) {
+      throw new PersistenceError(
+        'PERSISTENCE_NATIVE_HEAD_SCOPE_MISMATCH',
+        'Native project head bundle does not match the open session project IDs.',
+      );
+    }
+    assertAuthoredSpeedSourcePair(bundle.timeline, bundle.visual);
+    const nextTimeline = this.#timelinePersistence.saveSnapshot(bundle.timeline, false);
+    const nextVisual = this.#visualObjectPersistence.saveSnapshot(bundle.visual, false);
+    if (!this.#lookInstancesLogInitialized) {
+      this.#lookInstancesPersistence.initialize(this.#lookInstancesDocument);
+      this.#lookInstancesLogInitialized = true;
+    }
+    const nextLooks = this.#lookInstancesPersistence.saveSnapshot(bundle.lookInstances, false);
+    if (this.#graphPersistence !== undefined) {
+      if (bundle.graph !== undefined) {
+        const nextGraphDoc: PersistedGraphDocument = {
+          id: this.#graphDocument.id,
+          graph: bundle.graph,
+        };
+        this.#graphDocument = this.#graphPersistence.saveSnapshot(nextGraphDoc, false);
+        this.#graphRevision += 1;
+        this.graphDocumentState = 'loaded';
+      } else {
+        const emptyGraphDoc: PersistedGraphDocument = {
+          id: this.#graphDocument.id,
+          graph: EMPTY_WORKFLOW_GRAPH,
+        };
+        this.#graphDocument = this.graphEnabled
+          ? this.#graphPersistence.saveSnapshot(emptyGraphDoc, false)
+          : emptyGraphDoc;
+        this.#graphRevision += 1;
+        this.graphDocumentState = this.graphEnabled ? 'loaded' : 'unavailable';
+      }
+    }
+    if (this.#artifactPersistence !== undefined) {
+      if (bundle.artifacts !== undefined) {
+        const nextArtifactDoc: PersistedArtifactDocument = {
+          id: this.#artifactDocument.id,
+          schemaVersion: 1,
+          store: bundle.artifacts,
+        };
+        this.#artifactDocument = this.#artifactPersistence.saveSnapshot(nextArtifactDoc, false);
+        this.#artifactRevision += 1;
+        this.artifactDocumentState = 'loaded';
+      } else {
+        const emptyArtifactDoc: PersistedArtifactDocument = {
+          id: this.#artifactDocument.id,
+          schemaVersion: 1,
+          store: EMPTY_ARTIFACT_STORE,
+        };
+        this.#artifactDocument = this.graphEnabled
+          ? this.#artifactPersistence.saveSnapshot(emptyArtifactDoc, false)
+          : emptyArtifactDoc;
+        this.#artifactRevision += 1;
+        this.artifactDocumentState = this.graphEnabled ? 'loaded' : 'unavailable';
+      }
+    }
+    this.#timeline = new EditorCommandController(nextTimeline);
+    this.#visualObjects = new VisualObjectProjectHistory(nextVisual);
+    this.#lookInstancesDocument = nextLooks;
+    this.#timelineRevision += 1;
+    this.#visualObjectRevision += 1;
+    this.#lookInstancesRevision += 1;
+    this.#undo.length = 0;
+    this.#redo.length = 0;
+    this.#snapshotUndo.length = 0;
+    this.#snapshotRedo.length = 0;
+    this.#graphUndo.length = 0;
+    this.#graphRedo.length = 0;
+    this.#artifactUndo.length = 0;
+    this.#artifactRedo.length = 0;
+    this.#lookInstancesSnapshotUndo.length = 0;
+    this.#lookInstancesSnapshotRedo.length = 0;
+    this.timelineMediaCacheScope.synchronizeAssets(nextVisual.assets);
   }
 
   /** Persist project metadata without adding a creative undo entry. */

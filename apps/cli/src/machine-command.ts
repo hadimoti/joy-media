@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CliFlags } from './cli.js';
-import { MAX_PLAN_BYTES, readBoundedEditPlanFile } from './commands/edit-cmd.js';
 import type { ParsedCommandLine } from './utils/flags.js';
 import { withStructuredCliOutput } from './utils/logger.js';
 import {
@@ -28,7 +27,7 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const REVISION = /^[A-Za-z0-9._:-]{1,256}$/u;
 const GENERATED_CREATE_KEY =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const MAX_INPUT_BYTES = MAX_PLAN_BYTES + 2048;
+const MAX_INPUT_BYTES = 8192 + 2048;
 const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
@@ -1354,7 +1353,9 @@ export async function runMachineCommand(
 async function readPlanInput(input: string, signal: AbortSignal): Promise<unknown> {
   try {
     const bytes =
-      input === '-' ? await readStdin(signal) : readBoundedEditPlanFile(input, MAX_INPUT_BYTES);
+      input === '-'
+        ? await readStdin(signal)
+        : (await import('./commands/edit-cmd.js')).readBoundedEditPlanFile(input, MAX_INPUT_BYTES);
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     const envelope = record(value);
     // The nested edit is checked by the same digest and project validation as a legacy plan.

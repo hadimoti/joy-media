@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   appendStreamedProseChunk,
+  createStreamedProseCodeState,
   JoyCodeInlineText,
   JoyCodeMarkdown,
   parseJoyCodeInlineMarks,
@@ -184,5 +185,27 @@ describe('JoyCodeInlineText', () => {
     expect(appendStreamedProseChunk('render.', 'mjs')).toBe('render.mjs');
     expect(appendStreamedProseChunk('```ts\nconst x = a.', 'Bar')).toBe('```ts\nconst x = a.Bar');
     expect(appendStreamedProseChunk('e.g.', 'Clean Title')).toBe('e.g.Clean Title');
+  });
+
+  it('tracks split fenced/inline code state incrementally in O(chunk) without corrupting code or missing sentence spaces (S2-ui)', () => {
+    const codeState = createStreamedProseCodeState();
+    const chunks = [
+      'Checked `foo.',
+      'Bar` and ',
+      '`',
+      '``ts\nconst z = a.',
+      'Baz;\n``',
+      '`\nDone.',
+      'The film is ready.',
+    ];
+    let text = '';
+    for (const chunk of chunks) {
+      text = appendStreamedProseChunk(text, chunk, { codeState });
+    }
+    expect(text).toBe(
+      'Checked `foo.Bar` and ```ts\nconst z = a.Baz;\n```\nDone. The film is ready.',
+    );
+    expect(codeState.inFence).toBe(false);
+    expect(codeState.inInlineCode).toBe(false);
   });
 });

@@ -239,6 +239,9 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
         text: 'سلام دنیا!',
       });
     });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
 
     expect(liveTurn?.querySelector('[data-part-kind="completed-tools"]')?.textContent).toContain(
       'Completed 1 action',
