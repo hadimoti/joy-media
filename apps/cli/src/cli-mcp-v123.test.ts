@@ -820,4 +820,231 @@ describe('S10: Stdio MCP host applyEditBatch atomic transactions, replay, rollba
     expect(inspected.visualObjects).toHaveLength(0);
     expect(inspected.clips).toHaveLength(0);
   }, 20_000);
+
+  it('BUG-P12-CLI-01..06: supports 1-batch timeline.addTrack + text.insertTemplate (no preset, centered yPx, outputRef) + motion.setKeyframe (dependsOn, ownerRef, clip timeDomain, eased interpolation)', async () => {
+    const { root, projectId, initialRevision, adapter, sqlitePath } =
+      await createTestProjectAndAdapter();
+    const { createJoyMcpServer } = await import('@joy-media/agent-tools');
+    const server = createJoyMcpServer(adapter);
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'p12-batch-test', version: '1.0.0' },
+      },
+    });
+    await server.handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+
+    const resp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: initialRevision,
+          idempotencyKey: 'p12-one-shot-1',
+          operations: [
+            {
+              id: 'add-a2',
+              kind: 'track.create',
+              family: 'audio',
+              name: 'A2 Foley',
+              trackId: 'track-a2',
+            },
+            {
+              id: 'ins-b4',
+              kind: 'text.insertTemplate',
+              templateId: 'highlight-word',
+              content: 'Execute the\nsentence.',
+              startUs: 2_400_000,
+              durationUs: 2_600_000,
+              xPx: 540,
+              yPx: 1350,
+              fontSizePx: 70,
+              accentWord: 'sentence.',
+              accentColor: '#16C784',
+              outputRef: { kind: 'visual-object', ref: 'b4' },
+            },
+            {
+              id: 'kf-b4-in',
+              dependsOn: ['ins-b4'],
+              kind: 'motion.setKeyframe',
+              binding: {
+                ownerKind: 'visual-object',
+                ownerRef: { kind: 'visual-object', ref: 'b4' },
+                propertyId: 'opacity',
+                timeDomain: 'clip',
+              },
+              key: { kind: 'scalar', timeUs: 200_000, value: 1, interpolation: 'eased' },
+            },
+          ],
+        },
+      },
+    });
+    expect(resp?.error).toBeUndefined();
+    const result = resp?.result as { isError?: boolean; content?: readonly { text: string }[] };
+    expect(result.isError).not.toBe(true);
+    const payload = JSON.parse(result.content?.[0]?.text ?? '{}') as Record<string, unknown>;
+    expect(payload.ok).toBe(true);
+    expect(payload.appliedCount).toBe(3);
+
+    const inspected = await adapter.inspectProject({ projectId });
+    expect(inspected.tracks.some((t) => t.id === 'track-a2' && t.family === 'audio')).toBe(true);
+    const b4Obj = inspected.visualObjects.find((o) => o.kind === 'text');
+    expect(b4Obj).toBeDefined();
+
+    // Verify centered yPx + composition-converted clip timeUs (2_400_000 + 200_000 = 2_600_000) AND preserved 'eased'
+    const opened = await adapter.openProject({ projectId });
+    expect(opened.revision).toBe(payload.revision);
+    const { DatabaseSync } = await import('node:sqlite');
+    const { readdirSync } = await import('node:fs');
+    const { SqliteProjectHeadStore } = await import('@joy-media/project-persistence/desktop');
+    const projectsDir = join(root, 'projects');
+    const folderEntry = readdirSync(projectsDir).find((entry) => entry.endsWith('.joyproj'));
+    expect(folderEntry).toBeDefined();
+    const headDb = new DatabaseSync(join(projectsDir, folderEntry!, 'project.sqlite'));
+    try {
+      const store = new SqliteProjectHeadStore({ database: headDb });
+      const saved = store.readHead(projectId);
+      const savedB4 = saved?.bundle.visual.visualObjects[b4Obj!.id];
+      expect(savedB4?.transform.y).toBeGreaterThanOrEqual(1240);
+      expect(savedB4?.transform.y).toBeLessThanOrEqual(1280);
+      const anims = Object.values(saved?.bundle.visual.propertyAnimations ?? {});
+      const opacityAnim = anims.find(
+        (a) => a.binding.ownerId === b4Obj!.id && a.binding.propertyId === 'opacity',
+      );
+      expect(opacityAnim).toBeDefined();
+      expect(opacityAnim!.binding.timeDomain).toBe('composition');
+      expect(opacityAnim!.value.kind).toBe('scalar');
+      if (opacityAnim!.value.kind === 'scalar') {
+        expect(opacityAnim!.value.curve.keyframes).toEqual([
+          { timeUs: 2_600_000, value: 1, interpolation: 'eased' },
+        ]);
+      }
+    } finally {
+      headDb.close();
+    }
+
+    // Verify joy-media track create CLI subcommand works cleanly (BUG-P12-CLI-03)
+    const { runCli } = await import('./cli.js');
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const code = await runCli([
+        'track',
+        'create',
+        'audio',
+        'A3 Voice',
+        '--track',
+        'track-a3-cli',
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--json',
+      ]);
+      expect(code).toBe(0);
+    } finally {
+      stdoutSpy.mockRestore();
+    }
+    const inspectedAfterCli = await adapter.inspectProject({ projectId });
+    expect(
+      inspectedAfterCli.tracks.some((t) => t.id === 'track-a3-cli' && t.family === 'audio'),
+    ).toBe(true);
+
+    // Carbon review P1/P2 regressions: --project-folder without --project, non-provisioning missing sqlite, invalid trackId rejection, single-op trackId receipt
+    const { existsSync } = await import('node:fs');
+    const folderPath = join(projectsDir, folderEntry!);
+    const folderOut: string[] = [];
+    const folderSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      folderOut.push(String(chunk));
+      return true;
+    });
+    try {
+      const folderCode = await runCli([
+        'track',
+        'create',
+        'audio',
+        'A4 Folder',
+        '--track',
+        'track-a4-folder',
+        '--project-folder',
+        folderPath,
+        '--json',
+      ]);
+      expect(folderCode).toBe(0);
+    } finally {
+      folderSpy.mockRestore();
+    }
+    expect(JSON.parse(folderOut.join(''))).toMatchObject({
+      kind: 'track-created',
+      projectId,
+      trackId: 'track-a4-folder',
+    });
+
+    const missingSqlitePath = join(root, 'never-provisioned.sqlite');
+    const errSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const missCode = await runCli([
+        'track',
+        'create',
+        'audio',
+        'Missing',
+        '--track',
+        'track-miss',
+        '--project',
+        projectId,
+        '--sqlite-path',
+        missingSqlitePath,
+        '--json',
+      ]);
+      expect(missCode).not.toBe(0);
+    } finally {
+      errSpy.mockRestore();
+    }
+    expect(existsSync(missingSqlitePath)).toBe(false);
+
+    // Single-op joy_edit returns trackId in receipt & rejects unsafe trackId
+    const latest = await adapter.openProject({ projectId });
+    const singleTrackResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: latest.revision,
+          idempotencyKey: 'single-track-1',
+          operation: { kind: 'track.create', family: 'audio', name: 'A5 Auto' },
+        },
+      },
+    });
+    const singleTrackPayload = JSON.parse(
+      (singleTrackResp?.result as { content?: readonly { text: string }[] })?.content?.[0]?.text ??
+        '{}',
+    ) as Record<string, unknown>;
+    expect(singleTrackPayload.ok).toBe(true);
+    expect(typeof singleTrackPayload.trackId).toBe('string');
+
+    const badTrackResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId,
+          expectedRevision: String(singleTrackPayload.revision),
+          idempotencyKey: 'bad-track-1',
+          operation: { kind: 'timeline.addTrack', family: 'audio', trackId: '../bad id' },
+        },
+      },
+    });
+    expect((badTrackResp?.result as { isError?: boolean })?.isError).toBe(true);
+  }, 20_000);
 });

@@ -20,10 +20,12 @@ import {
 import {
   buildTextDocumentWithHighlights,
   canonicalBindingKey,
+  estimateCenteredTextTopY,
   isContentFontFamily,
   PROPERTY_OWNER_KINDS,
   PROPERTY_TIME_DOMAINS,
   resolveContentFontFamily,
+  textTemplateById,
   type BezierHandlesV1,
   type KeyframeV1,
   type PropertyBindingV2,
@@ -1871,9 +1873,26 @@ function resolveLiveTextPlacementY(
   rawOp: Readonly<Record<string, unknown>>,
   compWidth: number,
   compHeight: number,
+  metrics?: {
+    readonly content: string;
+    readonly fontSizePx: number;
+    readonly lineHeight: number;
+    readonly maxWidthPx?: number;
+  },
 ): number {
+  const anchorY = rawOp['anchorY'] === 'top' ? 'top' : 'center';
   if (typeof rawOp['yPx'] === 'number' && Number.isFinite(rawOp['yPx'])) {
-    return clampLiveTextCoord(rawOp['yPx']);
+    const targetY =
+      anchorY === 'center' && metrics !== undefined
+        ? estimateCenteredTextTopY(
+            rawOp['yPx'],
+            metrics.content,
+            metrics.fontSizePx,
+            metrics.lineHeight,
+            metrics.maxWidthPx,
+          )
+        : rawOp['yPx'];
+    return clampLiveTextCoord(targetY);
   }
   const pos = rawOp['position'] as { x?: unknown; y?: unknown } | undefined;
   if (typeof pos?.y === 'number' && Number.isFinite(pos.y)) {
@@ -2152,6 +2171,18 @@ export function mutateLiveBundleForOperation(
     return map;
   };
 
+  const ensureTimelineElementKinds = (): Record<string, string> => {
+    const pd = ((visual['pluginData'] as Record<string, unknown> | undefined) ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const map = ((pd['joy.timelineElementKinds'] as Record<string, string> | undefined) ??
+      {}) as Record<string, string>;
+    pd['joy.timelineElementKinds'] = map;
+    visual['pluginData'] = pd;
+    return map;
+  };
+
   if (rawKind === 'composition.setDuration' || rawKind === 'setCompositionDuration') {
     const durationUs = Number(rawOp['durationUs']);
     if (!Number.isSafeInteger(durationUs) || durationUs <= 0) {
@@ -2167,7 +2198,7 @@ export function mutateLiveBundleForOperation(
     };
   }
 
-  if (rawKind === 'timeline.addTrack' || rawKind === 'addTrack') {
+  if (rawKind === 'timeline.addTrack' || rawKind === 'addTrack' || rawKind === 'track.create') {
     const family = rawOp['family'] === 'audio' || rawOp['kind'] === 'audio' ? 'audio' : 'visual';
     const tlTracks = Array.isArray(tlComp?.['tracks'])
       ? (tlComp!['tracks'] as Array<Record<string, unknown>>)
@@ -2738,10 +2769,17 @@ export function mutateLiveBundleForOperation(
 
   if (rawKind === 'text.insertTemplate') {
     const content = String(rawOp['content'] ?? rawOp['text'] ?? 'Title');
+    const accentWord = typeof rawOp['accentWord'] === 'string' ? rawOp['accentWord'] : undefined;
+    const accentColor = typeof rawOp['accentColor'] === 'string' ? rawOp['accentColor'] : undefined;
+    const hasHighlightSpans =
+      Array.isArray(rawOp['highlightSpans']) && rawOp['highlightSpans'].length > 0;
+    const rawTemplateId = typeof rawOp['templateId'] === 'string' ? rawOp['templateId'].trim() : '';
+    const defaultTemplateId =
+      accentWord !== undefined || hasHighlightSpans ? 'highlight-word' : 'clean-title';
     const templateId =
-      typeof rawOp['templateId'] === 'string' && rawOp['templateId'].trim().length > 0
-        ? rawOp['templateId'].trim()
-        : 'hero-title';
+      rawTemplateId.length > 0 && textTemplateById(rawTemplateId) !== undefined
+        ? rawTemplateId
+        : defaultTemplateId;
     const startUs =
       typeof rawOp['startUs'] === 'number' ? Math.max(0, Math.trunc(rawOp['startUs'])) : 0;
     const durationUs =
@@ -2767,8 +2805,6 @@ export function mutateLiveBundleForOperation(
       typeof (visComp ?? tlComp)?.['height'] === 'number'
         ? Number((visComp ?? tlComp)!['height'])
         : 1920;
-    const posX = resolveLiveTextPlacementX(rawOp, compWidth);
-    const posY = resolveLiveTextPlacementY(rawOp, compWidth, compHeight);
     const color =
       typeof rawOp['color'] === 'string' && rawOp['color'].trim().length > 0
         ? rawOp['color'].trim()
@@ -2801,6 +2837,13 @@ export function mutateLiveBundleForOperation(
       rawOp['lineHeight'] > 0
         ? rawOp['lineHeight']
         : 1.18;
+    const posX = resolveLiveTextPlacementX(rawOp, compWidth);
+    const posY = resolveLiveTextPlacementY(rawOp, compWidth, compHeight, {
+      content,
+      fontSizePx,
+      lineHeight,
+      ...(maxWidth !== undefined ? { maxWidthPx: maxWidth } : {}),
+    });
     const tracking =
       typeof rawOp['tracking'] === 'number' && Number.isFinite(rawOp['tracking'])
         ? rawOp['tracking']
@@ -2810,8 +2853,6 @@ export function mutateLiveBundleForOperation(
     const italic = rawOp['italic'] === true || rawOp['fontStyle'] === 'italic';
     const align = resolveLiveTextAlign(rawOp['align']);
     const direction = resolveLiveTextDirection(rawOp['direction']);
-    const accentWord = typeof rawOp['accentWord'] === 'string' ? rawOp['accentWord'] : undefined;
-    const accentColor = typeof rawOp['accentColor'] === 'string' ? rawOp['accentColor'] : undefined;
     const textDocument = buildLiveTextDocument(
       content,
       accentWord,
@@ -2858,6 +2899,8 @@ export function mutateLiveBundleForOperation(
     visual['visualObjects'] = visualObjects;
     const clipObjects = ensureClipObjects();
     clipObjects[clipId] = objectId;
+    const elementKinds = ensureTimelineElementKinds();
+    elementKinds[clipId] = 'text';
 
     const textClipAssetId = `joy.text:${templateId}`;
     ((targetTrack['clips'] as unknown[]) ?? (targetTrack['clips'] = [])).push({
@@ -3011,9 +3054,33 @@ export function mutateLiveBundleForOperation(
         : typeof pos?.x === 'number' && Number.isFinite(pos.x)
           ? clampLiveTextCoord(pos.x)
           : undefined;
+    const styleText = typeof obj['text'] === 'string' ? obj['text'] : '';
+    const styleFontSize =
+      typeof style['fontSizePx'] === 'number' && Number.isFinite(style['fontSizePx'])
+        ? style['fontSizePx']
+        : 64;
+    const styleLineHeight =
+      typeof style['lineHeight'] === 'number' && Number.isFinite(style['lineHeight'])
+        ? style['lineHeight']
+        : 1.18;
+    const styleMaxWidth =
+      typeof style['maxWidth'] === 'number' && Number.isFinite(style['maxWidth'])
+        ? style['maxWidth']
+        : undefined;
+    const anchorY = rawOp['anchorY'] === 'top' ? 'top' : 'center';
     const nextY =
       typeof rawOp['yPx'] === 'number' && Number.isFinite(rawOp['yPx'])
-        ? clampLiveTextCoord(rawOp['yPx'])
+        ? clampLiveTextCoord(
+            anchorY === 'center'
+              ? estimateCenteredTextTopY(
+                  rawOp['yPx'],
+                  styleText,
+                  styleFontSize,
+                  styleLineHeight,
+                  styleMaxWidth,
+                )
+              : rawOp['yPx'],
+          )
         : typeof pos?.y === 'number' && Number.isFinite(pos.y)
           ? clampLiveTextCoord(pos.y)
           : undefined;
@@ -3054,11 +3121,12 @@ export function mutateLiveBundleForOperation(
       : 'visual-object';
 
     const rawTimeDomain = rawBinding?.['timeDomain'] ?? rawOp['timeDomain'];
-    const timeDomain: PropertyBindingV2['timeDomain'] = (
-      PROPERTY_TIME_DOMAINS as readonly string[]
-    ).includes(String(rawTimeDomain))
-      ? (rawTimeDomain as PropertyBindingV2['timeDomain'])
-      : 'composition';
+    const isClipLocalDomain = rawTimeDomain === 'clip' || rawTimeDomain === 'clip-local';
+    let timeDomain: PropertyBindingV2['timeDomain'] = isClipLocalDomain
+      ? 'composition'
+      : (PROPERTY_TIME_DOMAINS as readonly string[]).includes(String(rawTimeDomain))
+        ? (rawTimeDomain as PropertyBindingV2['timeDomain'])
+        : 'composition';
 
     const resolveClipToOwner = (rawClipId: unknown): string | undefined => {
       if (typeof rawClipId !== 'string' || rawClipId.trim().length === 0) return undefined;
@@ -3081,6 +3149,43 @@ export function mutateLiveBundleForOperation(
       throw new Error(`${rawKind} requires binding.ownerId, objectId, or clipId.`);
     }
 
+    const resolveBoundClipStartUs = (targetOwnerId: string): number | undefined => {
+      const utItems =
+        (visual['universalTimeline'] as { items?: Array<Record<string, unknown>> } | undefined)
+          ?.items ?? [];
+      const utMatch = utItems.find(
+        (item) =>
+          isPlainRecord(item['source']) &&
+          item['source']['kind'] === 'object' &&
+          item['source']['id'] === targetOwnerId &&
+          typeof item['startUs'] === 'number',
+      );
+      if (utMatch && typeof utMatch['startUs'] === 'number') {
+        return Math.max(0, Math.trunc(utMatch['startUs']));
+      }
+      const boundClipIds = new Set<string>();
+      for (const [cid, oid] of Object.entries(clipObjects)) {
+        if (oid === targetOwnerId) boundClipIds.add(cid);
+      }
+      if (targetOwnerId.startsWith('media-controller-')) {
+        boundClipIds.add(targetOwnerId.slice('media-controller-'.length));
+      }
+      const tracks = (tlComp?.['tracks'] as Array<Record<string, unknown>> | undefined) ?? [];
+      for (const tr of tracks) {
+        const clips = (tr['clips'] as Array<Record<string, unknown>> | undefined) ?? [];
+        for (const c of clips) {
+          if (
+            typeof c['id'] === 'string' &&
+            (boundClipIds.has(c['id']) || c['id'] === targetOwnerId) &&
+            typeof c['startUs'] === 'number'
+          ) {
+            return Math.max(0, Math.trunc(c['startUs']));
+          }
+        }
+      }
+      return undefined;
+    };
+
     const propertyId =
       nonEmptyStr(rawBinding?.['propertyId']) ??
       nonEmptyStr(rawBinding?.['property']) ??
@@ -3089,10 +3194,21 @@ export function mutateLiveBundleForOperation(
       'opacity';
 
     const rawTimeUs = rawKey?.['timeUs'] ?? rawOp['timeUs'] ?? 0;
-    const timeUs =
+    const baseTimeUs =
       typeof rawTimeUs === 'number' && Number.isFinite(rawTimeUs)
         ? Math.max(0, Math.trunc(rawTimeUs))
         : 0;
+    let timeUs = baseTimeUs;
+    if (isClipLocalDomain) {
+      const clipStartUs = resolveBoundClipStartUs(ownerId);
+      if (clipStartUs === undefined) {
+        throw new Error(
+          `${rawKind} with timeDomain "${String(rawTimeDomain)}" could not find a bound timeline clip for "${ownerId}".`,
+        );
+      }
+      timeUs = clipStartUs + baseTimeUs;
+      timeDomain = 'composition';
+    }
 
     const binding: PropertyBindingV2 = { ownerKind, ownerId, propertyId, timeDomain };
     const bindingKey = canonicalBindingKey(binding);
@@ -3991,19 +4107,64 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         };
       };
 
+      const seenOpIds = new Set<string>();
+      const visualObjectRefs = new Map<string, string>();
       for (let i = 0; i < opList.length; i += 1) {
         const rawOp = opList[i]!;
-        const rawKind = readOperationKind(rawOp);
+        const opId = typeof rawOp['id'] === 'string' ? rawOp['id'].trim() : '';
+        if (opId.length > 0 && seenOpIds.has(opId)) {
+          throw new Error(`operations[${i}]: Duplicate operation id "${opId}" in operations[].`);
+        }
+        if (Array.isArray(rawOp['dependsOn'])) {
+          for (const dep of rawOp['dependsOn']) {
+            if (typeof dep !== 'string' || !seenOpIds.has(dep)) {
+              throw new Error(
+                `operations[${i}]: dependsOn references unknown or forward operation id "${String(dep)}".`,
+              );
+            }
+          }
+        }
+        let resolvedOp: Record<string, unknown> = rawOp;
+        const rawBinding = isPlainRecord(rawOp['binding']) ? rawOp['binding'] : undefined;
+        const ownerRef = isPlainRecord(rawBinding?.['ownerRef'])
+          ? rawBinding['ownerRef']
+          : undefined;
+        if (
+          ownerRef &&
+          ownerRef['kind'] === 'visual-object' &&
+          typeof ownerRef['ref'] === 'string'
+        ) {
+          const mappedOwnerId = visualObjectRefs.get(ownerRef['ref']);
+          if (!mappedOwnerId) {
+            throw new Error(
+              `operations[${i}]: Unresolved binding.ownerRef "${ownerRef['ref']}" in operations[].`,
+            );
+          }
+          const nextBinding: Record<string, unknown> = { ...rawBinding, ownerId: mappedOwnerId };
+          delete nextBinding['ownerRef'];
+          resolvedOp = { ...rawOp, binding: nextBinding };
+        }
+        const rawKind = readOperationKind(resolvedOp);
         let importedAsset: LiveImportedAssetMetadata | undefined;
         if (rawKind === 'media.import' || rawKind === 'importMedia') {
-          importedAsset = await prepareImportedAsset(rawOp);
+          importedAsset = await prepareImportedAsset(resolvedOp);
           anyMediaImported = true;
         }
-        const mutated = mutateLiveBundleForOperation(workingBundle, rawOp, {
+        const mutated = mutateLiveBundleForOperation(workingBundle, resolvedOp, {
           importedAsset,
           inPlace: true,
           idPrefix: opList.length === 1 ? baseIdPrefix : `${baseIdPrefix}-${i}`,
         });
+        const outputRef = isPlainRecord(rawOp['outputRef']) ? rawOp['outputRef'] : undefined;
+        if (
+          outputRef &&
+          outputRef['kind'] === 'visual-object' &&
+          typeof outputRef['ref'] === 'string' &&
+          typeof mutated.receiptExtras['objectId'] === 'string'
+        ) {
+          visualObjectRefs.set(outputRef['ref'], mutated.receiptExtras['objectId']);
+        }
+        if (opId.length > 0) seenOpIds.add(opId);
         results.push({
           index: i,
           operationKind: mutated.operationKind,

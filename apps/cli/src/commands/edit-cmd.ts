@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,10 +141,12 @@ import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
 import type {
   AnimationCurveV1,
   AssetRecordV1,
+  BezierHandlesV1,
   ClipV1,
   ColorGradeV2,
   EffectInstanceV1,
   JsonValue,
+  KeyframeV1,
   Track,
   TrackV1,
   PropertyBindingV2,
@@ -281,6 +284,8 @@ interface MotionSetKeyframeOperation {
   readonly propertyId: string;
   readonly timeUs: number;
   readonly value: number;
+  readonly interpolation?: KeyframeV1['interpolation'];
+  readonly bezier?: BezierHandlesV1;
   readonly transformAuthority?: VisualTransformAnimationAuthority;
 }
 
@@ -340,6 +345,7 @@ interface TextStyleOperation {
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
 }
 
 function isValidTextShadowRecord(value: unknown): value is TextShadowV1 {
@@ -1693,6 +1699,7 @@ export function compileMcpEditorOperation(
             : { highlightSpans: operation.highlightSpans }),
           ...(operation.xPx === undefined ? {} : { xPx: operation.xPx }),
           ...(operation.yPx === undefined ? {} : { yPx: operation.yPx }),
+          ...(operation.anchorY === undefined ? {} : { anchorY: operation.anchorY }),
         },
         requestKey,
       );
@@ -1721,6 +1728,7 @@ export function compileMcpEditorOperation(
             : { highlightSpans: operation.highlightSpans }),
           ...(operation.xPx === undefined ? {} : { xPx: operation.xPx }),
           ...(operation.yPx === undefined ? {} : { yPx: operation.yPx }),
+          ...(operation.anchorY === undefined ? {} : { anchorY: operation.anchorY }),
         },
         requestKey,
       );
@@ -1867,6 +1875,51 @@ export function compileMcpEditorOperation(
         },
         requestKey,
       );
+    case 'timeline.addTrack': {
+      const compositionId = operation.compositionId ?? head.bundle.timeline.rootCompositionId;
+      if (!isSafeIdentifier(compositionId)) {
+        throw new CommandFailure(
+          'EDIT_OPERATION_REJECTED',
+          `Invalid compositionId "${compositionId}".`,
+          2,
+        );
+      }
+      const trackId =
+        operation.trackId !== undefined && operation.trackId.trim().length > 0
+          ? operation.trackId.trim()
+          : `track-${operation.family}-${requestKey.replace(/[^A-Za-z0-9._:-]/gu, '-').slice(-24)}`;
+      if (!isSafeIdentifier(trackId)) {
+        throw new CommandFailure(
+          'EDIT_OPERATION_REJECTED',
+          `Invalid trackId "${trackId}". Track IDs must start with an alphanumeric character and use only letters, digits, ":", ".", "_", or "-".`,
+          2,
+        );
+      }
+      const name =
+        operation.name !== undefined && operation.name.trim().length > 0
+          ? operation.name.trim()
+          : operation.family === 'audio'
+            ? 'Audio'
+            : 'Visual';
+      if (!isTrackName(name)) {
+        throw new CommandFailure(
+          'EDIT_OPERATION_REJECTED',
+          'Track name must be 1 to 255 characters without control characters.',
+          2,
+        );
+      }
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.addTrack',
+          compositionId,
+          trackId,
+          family: operation.family,
+          name,
+        },
+        requestKey,
+      );
+    }
     case 'timeline.insertExistingAsset':
       return compileEdit(
         head,
@@ -1931,6 +1984,51 @@ export function compileMcpEditorOperation(
           2,
         );
       }
+      const rawTimeDomain = operation.binding.timeDomain;
+      const rawTimeUs =
+        operation.kind === 'motion.setKeyframe' ? operation.key.timeUs : operation.timeUs;
+      let resolvedTimeUs = rawTimeUs;
+      if (rawTimeDomain === 'clip' || rawTimeDomain === 'clip-local') {
+        const utMatch = (head.bundle.visual.universalTimeline?.items ?? []).find(
+          (item) => item.source.kind === 'object' && item.source.id === objectId,
+        );
+        let clipStartUs: number | undefined = utMatch?.startUs;
+        if (clipStartUs === undefined) {
+          const clipObjectsRaw = head.bundle.visual.pluginData?.['joy.clipObjects'];
+          const boundClipIds = new Set<string>();
+          if (
+            clipObjectsRaw &&
+            typeof clipObjectsRaw === 'object' &&
+            !Array.isArray(clipObjectsRaw)
+          ) {
+            for (const [cid, oid] of Object.entries(clipObjectsRaw as Record<string, unknown>)) {
+              if (oid === objectId) boundClipIds.add(cid);
+            }
+          }
+          if (objectId.startsWith('media-controller-')) {
+            boundClipIds.add(objectId.slice('media-controller-'.length));
+          }
+          const rootComp =
+            head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
+          for (const tr of rootComp?.tracks ?? []) {
+            for (const c of tr.clips) {
+              if (boundClipIds.has(c.id) || c.id === objectId) {
+                clipStartUs = c.startUs;
+                break;
+              }
+            }
+            if (clipStartUs !== undefined) break;
+          }
+        }
+        if (clipStartUs === undefined) {
+          throw new CommandFailure(
+            'EDIT_MOTION_TARGET_MISSING',
+            `Motion keyframe with timeDomain "${rawTimeDomain}" could not find a bound timeline clip for "${objectId}".`,
+            2,
+          );
+        }
+        resolvedTimeUs = clipStartUs + rawTimeUs;
+      }
       const propId = operation.binding.propertyId;
       if (propId === 'opacity') {
         return operation.kind === 'motion.setKeyframe'
@@ -1940,8 +2038,10 @@ export function compileMcpEditorOperation(
                 kind: 'motion.setKeyframe',
                 objectId,
                 propertyId: 'opacity',
-                timeUs: operation.key.timeUs,
+                timeUs: resolvedTimeUs,
                 value: operation.key.value,
+                interpolation: operation.key.interpolation,
+                ...(operation.key.bezier === undefined ? {} : { bezier: operation.key.bezier }),
               },
               requestKey,
             )
@@ -1951,7 +2051,7 @@ export function compileMcpEditorOperation(
                 kind: 'motion.removeKeyframe',
                 objectId,
                 propertyId: 'opacity',
-                timeUs: operation.timeUs,
+                timeUs: resolvedTimeUs,
               },
               requestKey,
             );
@@ -1959,8 +2059,14 @@ export function compileMcpEditorOperation(
       if (isVisualTransformAnimationProperty(propId)) {
         const keySpec =
           operation.kind === 'motion.setKeyframe'
-            ? { kind: 'set' as const, timeUs: operation.key.timeUs, value: operation.key.value }
-            : { kind: 'remove' as const, timeUs: operation.timeUs };
+            ? {
+                kind: 'set' as const,
+                timeUs: resolvedTimeUs,
+                value: operation.key.value,
+                interpolation: operation.key.interpolation,
+                ...(operation.key.bezier === undefined ? {} : { bezier: operation.key.bezier }),
+              }
+            : { kind: 'remove' as const, timeUs: resolvedTimeUs };
         const compiled = withTransformAnimationErrors(() =>
           compileVisualTransformAnimationEdit(head.bundle.visual, objectId, propId, keySpec),
         );
@@ -1970,15 +2076,17 @@ export function compileMcpEditorOperation(
                 kind: 'motion.setKeyframe',
                 objectId,
                 propertyId: propId,
-                timeUs: operation.key.timeUs,
+                timeUs: resolvedTimeUs,
                 value: operation.key.value,
+                interpolation: operation.key.interpolation,
+                ...(operation.key.bezier === undefined ? {} : { bezier: operation.key.bezier }),
                 transformAuthority: compiled.authority,
               }
             : {
                 kind: 'motion.removeKeyframe',
                 objectId,
                 propertyId: propId,
-                timeUs: operation.timeUs,
+                timeUs: resolvedTimeUs,
                 transformAuthority: compiled.authority,
               };
         return compileEdit(head, editOp, requestKey, TRANSFORM_KEYFRAME_POLICY);
@@ -3671,7 +3779,15 @@ function compileTransformKeyframe(
       operation.objectId,
       property,
       operation.kind === 'motion.setKeyframe'
-        ? { kind: 'set', timeUs: operation.timeUs, value: operation.value }
+        ? {
+            kind: 'set',
+            timeUs: operation.timeUs,
+            value: operation.value,
+            ...(operation.interpolation === undefined
+              ? {}
+              : { interpolation: operation.interpolation }),
+            ...(operation.bezier === undefined ? {} : { bezier: operation.bezier }),
+          }
         : { kind: 'remove', timeUs: operation.timeUs },
     );
     if (
@@ -3740,11 +3856,18 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
   const existingKey = currentCurve?.keyframes.find(
     (keyframe) => keyframe.timeUs === operation.timeUs,
   );
+  const resolvedInterpolation =
+    operation.interpolation ?? existingKey?.interpolation ?? ('linear' as const);
+  const resolvedBezier =
+    operation.bezier ??
+    (operation.interpolation === undefined || operation.interpolation === existingKey?.interpolation
+      ? existingKey?.bezier
+      : undefined);
   const keyframe = {
     timeUs: operation.timeUs,
     value: operation.value,
-    interpolation: existingKey?.interpolation ?? ('linear' as const),
-    ...(existingKey?.bezier === undefined ? {} : { bezier: existingKey.bezier }),
+    interpolation: resolvedInterpolation,
+    ...(resolvedBezier === undefined ? {} : { bezier: resolvedBezier }),
   };
   const hasExistingAnimation = current !== undefined || legacy !== undefined;
   const command = !hasExistingAnimation
@@ -10069,6 +10192,120 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
     } finally {
       await folder.close();
     }
+  } catch (error) {
+    return editFailure(error, flags);
+  }
+}
+
+export async function handleTrackCreateCommand(args: string[], flags: CliFlags): Promise<number> {
+  try {
+    const family = args[0];
+    const name = args[1]?.trim();
+    if (args.length !== 2 || (family !== 'visual' && family !== 'audio') || !name) {
+      throw usageFailure(
+        'Use track create <visual|audio> <name> --project <catalog-id> [--track <new-track-id>].',
+      );
+    }
+    if (!isTrackName(name)) {
+      throw usageFailure('Track name must be 1 to 255 characters without control characters.');
+    }
+    if (!flags.project && !flags.projectFolder) {
+      throw usageFailure(
+        'Select a saved project with --project <catalog-id> or --project-folder <dir.joyproj>.',
+      );
+    }
+    const trackId = flags.track?.trim() || `track-${family}-${Date.now().toString(36)}`;
+    if (!isSafeIdentifier(trackId)) {
+      throw usageFailure(`Invalid --track identifier "${trackId}".`);
+    }
+    if (flags.composition !== undefined && !isSafeIdentifier(flags.composition)) {
+      throw usageFailure(`Invalid --composition identifier "${flags.composition}".`);
+    }
+    const commitOnDb = (db: DatabaseSync, resolvedProjectId: string) => {
+      const head = readHead('', resolvedProjectId, db);
+      const store = new SqliteProjectHeadStore({ database: db });
+      const compositionId = flags.composition ?? head.bundle.timeline.rootCompositionId;
+      const requestKey = `cli-track-create:${trackId}:${Date.now().toString(36)}`;
+      const nextBundle = compileMcpEditorOperation(
+        head,
+        {
+          id: 'cli-track-create',
+          dependsOn: [],
+          kind: 'timeline.addTrack',
+          compositionId,
+          family,
+          name,
+          trackId,
+        },
+        requestKey,
+      );
+      const operationDigest = createHash('sha256')
+        .update(JSON.stringify({ kind: 'timeline.addTrack', compositionId, family, name, trackId }))
+        .digest('hex');
+      const committed = store.commitWithUndo({
+        projectId: resolvedProjectId,
+        requestKey,
+        expectedRevision: flags.expectedRevision ?? head.revision,
+        bundle: nextBundle,
+        policyDigest: PREPARED_EDIT_POLICY,
+        operationDigest,
+      });
+      return { compositionId, revision: committed.resultingRevision };
+    };
+    const folder = await openSelectedFolder(
+      folderProfile(flags.sqlitePath).catalogPath,
+      flags.project,
+      flags.projectFolder,
+      'write',
+    );
+    let resolvedProjectId: string;
+    let outcome: { compositionId: string; revision: string };
+    if (folder) {
+      resolvedProjectId = folder.projectId;
+      try {
+        const res = await withProjectFolderOperation(folder, folder.projectId, true, async (db) =>
+          commitOnDb(db, folder.projectId),
+        );
+        if (!res.ok) {
+          throw new CommandFailure(
+            'PROJECT_FOLDER_' + res.code.toUpperCase().replaceAll('-', '_'),
+            res.message,
+          );
+        }
+        outcome = res.value;
+      } finally {
+        await folder.close();
+      }
+    } else {
+      if (!flags.project || !isSafeIdentifier(flags.project)) {
+        throw usageFailure('Select a saved project with --project <catalog-id>.');
+      }
+      resolvedProjectId = flags.project;
+      const sqlitePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+      // Read-check first without provisioning a new SQLite file on disk.
+      readHead(sqlitePath, resolvedProjectId);
+      const db = new DatabaseSync(sqlitePath, { timeout: 5000 });
+      try {
+        outcome = commitOnDb(db, resolvedProjectId);
+      } finally {
+        db.close();
+      }
+    }
+    if (flags.json) {
+      emitJson({
+        version: 1,
+        kind: 'track-created',
+        projectId: resolvedProjectId,
+        compositionId: outcome.compositionId,
+        trackId,
+        family,
+        name,
+        revision: outcome.revision,
+      });
+    } else {
+      logStep('Created track', `${trackId} (${family}: ${name}) -> rev ${outcome.revision}`);
+    }
+    return 0;
   } catch (error) {
     return editFailure(error, flags);
   }

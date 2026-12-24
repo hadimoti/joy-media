@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { JoyProjectV1, VisualObjectV1 } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject, VisualObjectV1 } from '@joy-media/project-schema';
 import { makeVideoClip } from '@joy-media/test-fixtures';
+import { intrinsicTextPresentations } from './asset-uses.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { CLIP_OBJECTS_PLUGIN_KEY, readClipObjectMap } from './sticker-bindings.js';
 import {
@@ -111,5 +112,93 @@ describe('Timeline presentation kind', () => {
       'video',
     );
     expect(presentation(catalog, { ...still, id: 'intro' })).toBe('image');
+  });
+
+  it('BUG-P12-JC-01/02: recovers text element kind and intrinsic text presentation for legacy joy.text:hero-title clips without flagging missing media', () => {
+    const textClip = makeVideoClip('text-clip-1', 0, 2_400_000, {
+      assetId: 'joy.text:hero-title',
+    });
+    const textObj: VisualObjectV1 = {
+      id: 'text-obj-1',
+      kind: 'text',
+      text: 'You already decided.',
+      transform: {
+        x: 540,
+        y: 256,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+    };
+    const compId = INITIAL_EDITOR_PROJECT.rootCompositionId;
+    const visual: JoyProjectV1 = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {},
+      compositions: {
+        [compId]: {
+          ...INITIAL_EDITOR_PROJECT.compositions[compId]!,
+          tracks: [
+            {
+              id: 'track-v3',
+              kind: 'video',
+              family: 'visual',
+              name: 'V3',
+              order: 1,
+              enabled: true,
+              clips: [textClip],
+            },
+          ],
+        },
+      },
+      visualObjects: { [textObj.id]: textObj },
+      pluginData: {
+        [CLIP_OBJECTS_PLUGIN_KEY]: { [textClip.id]: textObj.id },
+      },
+      universalTimeline: {
+        items: [
+          {
+            id: textClip.id,
+            compositionId: compId,
+            trackId: 'track-v3',
+            elementKind: 'text',
+            startUs: 0,
+            durationUs: 2_400_000,
+            source: { kind: 'object', id: textObj.id },
+            withinTrackOrder: 0,
+          },
+        ],
+      },
+    };
+    const timeline: SpikeProject = {
+      id: visual.id,
+      rootCompositionId: compId,
+      compositions: {
+        [compId]: {
+          id: compId,
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          durationUs: 24_000_000,
+          tracks: [
+            {
+              id: 'track-v3',
+              kind: 'video',
+              family: 'visual',
+              name: 'V3',
+              order: 1,
+              enabled: true,
+              clips: [textClip],
+            },
+          ],
+        },
+      },
+    };
+
+    expect(readTimelineElementKindMap(visual)[textClip.id]).toBe('text');
+    expect(intrinsicTextPresentations(timeline, visual).get(textClip.id)).toBe(
+      'joy.text:hero-title',
+    );
   });
 });

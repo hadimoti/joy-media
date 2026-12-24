@@ -184,6 +184,12 @@ const MCP_ONLY_OPERATION_EVIDENCE: Readonly<
     source: 'apps/cli/src/commands/edit-cmd.ts',
     tests: ['apps/cli/src/mcp-stdio.test.ts'],
   },
+  'timeline.addTrack': {
+    id: 'joy-mcp.timeline-add-track',
+    status: 'verified',
+    source: 'apps/cli/src/commands/edit-cmd.ts',
+    tests: ['apps/cli/src/cli-mcp-v123.test.ts'],
+  },
 };
 
 function createOperationInputSchema(
@@ -339,6 +345,7 @@ function createTextStyleProperties(): Readonly<Record<string, JsonSchema>> {
     highlightSpans: createTextHighlightSpansSchema(),
     xPx: { type: 'number', minimum: -100000, maximum: 100000 },
     yPx: { type: 'number', minimum: -100000, maximum: 100000 },
+    anchorY: { enum: ['center', 'top'] },
   };
 }
 
@@ -406,7 +413,7 @@ const OPERATION_INPUT_SCHEMAS = {
       outputRef: createVisualObjectRefSchema(),
       ...createTextStyleProperties(),
     },
-    ['templateId', 'content', 'startUs', 'durationUs', 'placementPreset'],
+    ['templateId', 'content', 'startUs', 'durationUs'],
   ),
   'text.setContent': createOperationInputSchema(
     'text.setContent',
@@ -580,6 +587,16 @@ const MCP_ONLY_OPERATION_INPUT_SCHEMAS = {
     },
     ['objectId'],
   ),
+  'timeline.addTrack': createOperationInputSchema(
+    'timeline.addTrack',
+    {
+      family: { enum: ['visual', 'audio'] },
+      name: { type: 'string', minLength: 1, maxLength: 128 },
+      trackId: { type: 'string', minLength: 1, maxLength: 128 },
+      compositionId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+    ['family'],
+  ),
 } satisfies Readonly<Record<JoyMcpOnlyOperationKind, JoyEditorOperationModelInputSchema>>;
 
 const seeds = [
@@ -628,7 +645,7 @@ const seeds = [
     'text',
     'inspector',
     'Create a text object from an allowlisted template.',
-    ['templateId', 'content', 'startUs', 'durationUs', 'placementPreset'],
+    ['templateId', 'content', 'startUs', 'durationUs'],
     ['visual-object'],
   ],
   [
@@ -746,6 +763,14 @@ const mcpOnlySeeds = [
     'Update typography, font family/weight, color, drop shadow, wrap width, and per-word/span highlights on an existing text object.',
     ['objectId'],
     ['objectId'],
+  ],
+  [
+    'timeline.addTrack',
+    'timeline',
+    'timeline',
+    'Add a new visual or audio track lane to the root composition.',
+    ['family'],
+    ['trackId'],
   ],
 ] satisfies readonly DefinitionSeed<JoyMcpOnlyOperationKind>[];
 

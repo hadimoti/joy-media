@@ -32,7 +32,11 @@ export const JOY_CODE_OPERATION_KINDS = [
 
 export type JoyCodeOperationKind = (typeof JOY_CODE_OPERATION_KINDS)[number];
 
-export const JOY_MCP_ONLY_OPERATION_KINDS = ['stock.importAndPlace', 'text.setStyle'] as const;
+export const JOY_MCP_ONLY_OPERATION_KINDS = [
+  'stock.importAndPlace',
+  'text.setStyle',
+  'timeline.addTrack',
+] as const;
 export type JoyMcpOnlyOperationKind = (typeof JOY_MCP_ONLY_OPERATION_KINDS)[number];
 export const JOY_MCP_OPERATION_KINDS = [
   ...JOY_CODE_OPERATION_KINDS,
@@ -180,6 +184,7 @@ export interface JoyCodeInsertTemplateOperationV1 extends JoyCodeOperationBase {
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
 }
 
 export interface JoyCodeSetTextContentOperationV1 extends JoyCodeOperationBase {
@@ -416,6 +421,17 @@ export interface JoyMcpSetTextStyleOperationV1 {
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
+}
+
+export interface JoyMcpAddTrackOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'timeline.addTrack';
+  readonly family: 'visual' | 'audio';
+  readonly name?: string;
+  readonly trackId?: string;
+  readonly compositionId?: string;
 }
 
 export type JoyCodePlanOperationV1 =
@@ -442,7 +458,10 @@ export type JoyCodePlanOperationV1 =
 export type JoyCodeCompoundOperationV1 = JoyCodePlanOperationV1 | JoyCodeRemoteExtendedOperationV1;
 
 export type JoyMcpOperation =
-  JoyCodePlanOperationV1 | JoyStockImportAndPlaceOperationV1 | JoyMcpSetTextStyleOperationV1;
+  | JoyCodePlanOperationV1
+  | JoyStockImportAndPlaceOperationV1
+  | JoyMcpSetTextStyleOperationV1
+  | JoyMcpAddTrackOperationV1;
 
 export interface JoyCodeModelPlanV1 {
   readonly schemaVersion: typeof JOY_CODE_PLAN_SCHEMA_VERSION;

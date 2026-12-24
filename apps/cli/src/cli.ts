@@ -789,10 +789,13 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   track: {
-    summary: 'Inspect the active rows of a saved Desktop project',
+    summary: 'Inspect or create rows in a saved Desktop project',
     usage:
-      'joy-media track list --project <catalog-id> [--composition <id>] [--limit <1-200>] [--cursor <token>]',
-    subcommands: [['list', 'List row family, order, mute, visibility and lock state']],
+      'joy-media track <list|create> [args] --project <catalog-id> [--composition <id>] [--track <new-track-id>]',
+    subcommands: [
+      ['list', 'List row family, order, mute, visibility and lock state'],
+      ['create <visual|audio> <name>', 'Add a new enabled visual or audio track row'],
+    ],
   },
   worker: {
     summary: 'Local AI worker & GPU inference',
@@ -2181,7 +2184,7 @@ async function dispatchParsed(
       (command === 'monitor' && subArgs[0] === 'frame') ||
       command === 'edit' ||
       (command === 'timeline' && subArgs[0] === 'query') ||
-      (command === 'track' && subArgs[0] === 'list') ||
+      (command === 'track' && (subArgs[0] === 'list' || subArgs[0] === 'create')) ||
       (command === 'scene' &&
         (subArgs[0] === 'inspect-glb' ||
           subArgs[0] === 'check-resources' ||
@@ -2280,7 +2283,15 @@ async function dispatchParsed(
             await import('./commands/saved-timeline-query.js');
           return await handleFolderAwareTimelineQuery('track', subArgs.slice(1), flags);
         }
-        reportUsageError('track', 'Use track list --project <catalog-id>', flags.json);
+        if (subArgs[0] === 'create') {
+          const { handleTrackCreateCommand } = await import('./commands/edit-cmd.js');
+          return await handleTrackCreateCommand(subArgs.slice(1), flags);
+        }
+        reportUsageError(
+          'track',
+          'Use track list --project <catalog-id> or track create <visual|audio> <name> --project <catalog-id> [--track <id>]',
+          flags.json,
+        );
         return 2;
       }
       case 'worker': {

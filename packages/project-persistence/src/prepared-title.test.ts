@@ -124,7 +124,28 @@ describe('compileTitleInsertion RTL and first-strong-letter anchor parity', () =
     );
     const customObj = customBundle.visual.visualObjects['text-highlight-word-plan-custom-xy-0']!;
     expect(customObj.transform.x).toBe(540);
-    expect(customObj.transform.y).toBe(1325);
+    // Default anchorY:'center' offsets transform.y upward by half text height + leading
+    expect(customObj.transform.y).toBeLessThan(1300);
+    expect(customObj.transform.y).toBeGreaterThan(1240);
+
+    const topAnchoredBundle = compileTitleInsertion(
+      head1080,
+      {
+        kind: 'text.insertTemplate',
+        templateId: 'highlight-word',
+        content: 'Top exact',
+        startUs: 0,
+        durationUs: 2_000_000,
+        placementPreset: 'upper',
+        xPx: 540,
+        yPx: 1325,
+        anchorY: 'top',
+      },
+      'plan-custom-top',
+    );
+    const topObj = topAnchoredBundle.visual.visualObjects['text-highlight-word-plan-custom-top-0']!;
+    expect(topObj.transform.x).toBe(540);
+    expect(topObj.transform.y).toBe(1325);
 
     expect(() =>
       compileTitleInsertion(

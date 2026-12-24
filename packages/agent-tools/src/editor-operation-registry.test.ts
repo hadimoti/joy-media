@@ -138,9 +138,14 @@ describe('JOY editor operation registry', () => {
     expect(
       JOY_EDITOR_OPERATION_DEFINITIONS.some((d) => (d.kind as string) === 'stock.importAndPlace'),
     ).toBe(false);
-    expect(JOY_MCP_ONLY_OPERATION_KINDS).toEqual(['stock.importAndPlace', 'text.setStyle']);
+    expect(JOY_MCP_ONLY_OPERATION_KINDS).toEqual([
+      'stock.importAndPlace',
+      'text.setStyle',
+      'timeline.addTrack',
+    ]);
     expect(JOY_MCP_OPERATION_DEFINITIONS.some((d) => d.kind === 'stock.importAndPlace')).toBe(true);
     expect(JOY_MCP_OPERATION_DEFINITIONS.some((d) => d.kind === 'text.setStyle')).toBe(true);
+    expect(JOY_MCP_OPERATION_DEFINITIONS.some((d) => d.kind === 'timeline.addTrack')).toBe(true);
   });
 
   it('describes keyframe operations as source-backed reversible editor work', () => {

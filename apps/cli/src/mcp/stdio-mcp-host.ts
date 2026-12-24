@@ -1587,6 +1587,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               input.operation,
               input.idempotencyKey,
             );
+            const summary = summarizeBatchItemReceipt(0, input.operation, head.bundle, nextBundle);
             return commitMcpEditTransaction({
               headDb,
               store,
@@ -1598,6 +1599,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               operationKind: input.operation.kind,
               operationDigest: sha256Hex(stableJson(input.operation)),
               bundle: nextBundle,
+              extraReceiptFields: {
+                ...(summary.clipId === undefined ? {} : { clipId: summary.clipId }),
+                ...(summary.objectId === undefined ? {} : { objectId: summary.objectId }),
+                ...(summary.trackId === undefined ? {} : { trackId: summary.trackId }),
+              },
             });
           },
         );
@@ -1682,8 +1688,35 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             const head = checkProjectHead(savedHead, projectId, input.expectedRevision);
             let workingHead: ProjectHead = head;
             const results: JoyMcpEditBatchItemReceipt[] = [];
+            const visualObjectRefs = new Map<string, string>();
             for (let index = 0; index < input.operations.length; index++) {
-              const op = input.operations[index]!;
+              const rawOp = input.operations[index]!;
+              let op: JoyMcpOperation = rawOp;
+              if (
+                (rawOp.kind === 'motion.setKeyframe' || rawOp.kind === 'motion.removeKeyframe') &&
+                rawOp.binding.ownerRef !== undefined &&
+                rawOp.binding.ownerRef.kind === 'visual-object'
+              ) {
+                const resolvedOwnerId = visualObjectRefs.get(rawOp.binding.ownerRef.ref);
+                if (resolvedOwnerId === undefined) {
+                  throw new JoyMcpError(
+                    JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                    `operations[${index}]: Unresolved binding.ownerRef "${rawOp.binding.ownerRef.ref}" in operations[].`,
+                    'tool',
+                    -32002,
+                    {
+                      operationIndex: index,
+                      operationKind: rawOp.kind,
+                      reasonCode: 'EDIT_MOTION_TARGET_MISSING',
+                    },
+                  );
+                }
+                const { ownerRef: _omittedRef, ...bindingRest } = rawOp.binding;
+                op = {
+                  ...rawOp,
+                  binding: { ...bindingRest, ownerId: resolvedOwnerId },
+                } as JoyMcpOperation;
+              }
               const prevBundle = workingHead.bundle;
               let nextBundle: ProjectDocumentBundle;
               try {
@@ -1724,7 +1757,18 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                   { operationIndex: index, operationKind: op.kind },
                 );
               }
-              results.push(summarizeBatchItemReceipt(index, op, prevBundle, nextBundle));
+              const itemReceipt = summarizeBatchItemReceipt(index, op, prevBundle, nextBundle);
+              const outputRef = (
+                rawOp as { readonly outputRef?: { readonly kind?: string; readonly ref?: string } }
+              ).outputRef;
+              if (
+                outputRef?.kind === 'visual-object' &&
+                typeof outputRef.ref === 'string' &&
+                itemReceipt.objectId !== undefined
+              ) {
+                visualObjectRefs.set(outputRef.ref, itemReceipt.objectId);
+              }
+              results.push(itemReceipt);
               workingHead = { ...workingHead, bundle: nextBundle };
             }
             const singleItem = results.length === 1 ? results[0] : undefined;

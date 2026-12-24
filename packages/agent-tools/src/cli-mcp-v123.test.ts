@@ -435,7 +435,7 @@ describe('BUG-P11-CLI-02, 03 & 05: numeric xPx/yPx text placement, DATABASE_LOCK
         },
       },
     };
-    const res = compileTextStyleEdit(project, { objectId: 't-xy', yPx: 1320 });
+    const res = compileTextStyleEdit(project, { objectId: 't-xy', yPx: 1320, anchorY: 'top' });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.document.visualObjects['t-xy']?.transform.x).toBe(540);
@@ -673,5 +673,196 @@ describe('S10: Stdio MCP joy_edit atomic operations[] batching (schema & dispatc
     });
     expect(multiRes?.result?.isError).toBe(true);
     expect(parseToolJson(multiRes).code).toBe(JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE);
+  });
+});
+
+describe('BUG-P12-CLI-01, 02, 03 & 06: batch dependsOn DAG, optional placementPreset with xPx/yPx, timeline.addTrack/track.create, and centered yPx', () => {
+  it('allows valid DAG dependsOn in operations[] while rejecting forward/unknown refs and non-empty single-op dependsOn', async () => {
+    const applyEditBatch = vi.fn(async () => ({
+      projectId: 'proj-1',
+      previousRevision: 'rev-1',
+      revision: 'rev-2',
+      receiptId: 'rcpt-dag-1',
+      operationKind: 'batch',
+      replayed: false,
+      appliedCount: 2,
+      results: [
+        { index: 0, operationKind: 'text.insertTemplate', objectId: 'obj-1' },
+        { index: 1, operationKind: 'motion.setKeyframe' },
+      ],
+    }));
+    const adapter = createStubAdapter({ applyEditBatch });
+    const server = createJoyMcpServer(adapter);
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'p12-dag-test', version: '1.0.0' },
+      },
+    });
+    await server.handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} });
+
+    const validRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId: 'proj-1',
+          expectedRevision: 'rev-1',
+          idempotencyKey: 'dag-valid-1',
+          operations: [
+            {
+              id: 'ins-b1',
+              kind: 'text.insertTemplate',
+              templateId: 'clean-title',
+              content: 'You already decided.',
+              startUs: 0,
+              durationUs: 2_400_000,
+              xPx: 540,
+              yPx: 300,
+              outputRef: { kind: 'visual-object', ref: 'b1' },
+            },
+            {
+              id: 'kf-b1',
+              dependsOn: ['ins-b1'],
+              kind: 'motion.setKeyframe',
+              binding: {
+                ownerKind: 'visual-object',
+                ownerRef: { kind: 'visual-object', ref: 'b1' },
+                propertyId: 'opacity',
+                timeDomain: 'clip',
+              },
+              key: { kind: 'scalar', timeUs: 200_000, value: 1, interpolation: 'eased' },
+            },
+          ],
+        },
+      },
+    });
+    expect(validRes?.error).toBeUndefined();
+    expect(applyEditBatch).toHaveBeenCalledTimes(1);
+
+    const forwardRefRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'joy_edit',
+        arguments: {
+          projectId: 'proj-1',
+          expectedRevision: 'rev-1',
+          idempotencyKey: 'dag-bad-forward',
+          operations: [
+            { id: 'op-a', dependsOn: ['op-b'], kind: 'caption.setBurnIn', enabled: true },
+            { id: 'op-b', kind: 'caption.setBurnIn', enabled: false },
+          ],
+        },
+      },
+    });
+    expect((forwardRefRes?.error as { code?: number } | undefined)?.code).toBe(-32602);
+  });
+
+  it('validates timeline.addTrack and track.create alias and omits required placementPreset when xPx/yPx is provided', () => {
+    const added = validateJoyMcpOperation({
+      kind: 'timeline.addTrack',
+      family: 'audio',
+      name: 'A2 Foley',
+      trackId: 'track-a2',
+    });
+    expect(added).toMatchObject({
+      kind: 'timeline.addTrack',
+      family: 'audio',
+      name: 'A2 Foley',
+      trackId: 'track-a2',
+    });
+
+    const aliasAdded = validateJoyMcpOperation({
+      kind: 'track.create',
+      family: 'visual',
+      name: 'V3',
+    });
+    expect(aliasAdded).toMatchObject({
+      kind: 'timeline.addTrack',
+      family: 'visual',
+      name: 'V3',
+    });
+
+    const xyOnlyText = validateJoyMcpOperation({
+      kind: 'text.insertTemplate',
+      templateId: 'clean-title',
+      content: 'No preset needed',
+      startUs: 0,
+      durationUs: 2_000_000,
+      xPx: 540,
+      yPx: 300,
+    });
+    expect(xyOnlyText).toMatchObject({
+      kind: 'text.insertTemplate',
+      xPx: 540,
+      yPx: 300,
+      placementPreset: 'center',
+    });
+  });
+
+  it('centers numeric yPx vertically by default in compileTextStyleEdit while preserving raw yPx with anchorY:"top"', () => {
+    const { visual } = createEmptyEditorProject({
+      projectId: 'text-anchor-1',
+      title: 'Text Anchor',
+      now: '2026-12-24T00:00:00.000Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationUs: 6_000_000,
+    });
+    const project = {
+      ...visual,
+      visualObjects: {
+        't-2line': {
+          id: 't-2line',
+          kind: 'text' as const,
+          text: 'The open wants\na new plan.',
+          textStyle: {
+            fontFamily: 'Inter Variable',
+            fontSizePx: 66,
+            fontWeight: 650,
+            italic: false,
+            lineHeight: 1.25,
+            tracking: 0,
+            direction: 'ltr' as const,
+            align: 'center' as const,
+            fill: { kind: 'solid' as const, color: '#FFFFFF' },
+            blendMode: 'normal' as const,
+            opacity: 1,
+          },
+          transform: {
+            x: 540,
+            y: 500,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+      },
+    };
+    const centered = compileTextStyleEdit(project, { objectId: 't-2line', yPx: 1350 });
+    expect(centered.ok).toBe(true);
+    if (!centered.ok) return;
+    expect(centered.document.visualObjects['t-2line']?.transform.y).toBeGreaterThanOrEqual(1250);
+    expect(centered.document.visualObjects['t-2line']?.transform.y).toBeLessThanOrEqual(1275);
+
+    const topAnchored = compileTextStyleEdit(project, {
+      objectId: 't-2line',
+      yPx: 1350,
+      anchorY: 'top',
+    });
+    expect(topAnchored.ok).toBe(true);
+    if (!topAnchored.ok) return;
+    expect(topAnchored.document.visualObjects['t-2line']?.transform.y).toBe(1350);
   });
 });

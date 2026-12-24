@@ -1469,7 +1469,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     )[objectId]!;
     expect(visualObj['transform']).toEqual({
       x: 540,
-      y: 320,
+      y: 272,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,
@@ -1517,7 +1517,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     const updatedObj = (
       currentHead.bundle!.visual!['visualObjects'] as Record<string, Record<string, unknown>>
     )[objectId]!;
-    expect((updatedObj['transform'] as Record<string, unknown>)['y']).toBe(1320);
+    expect((updatedObj['transform'] as Record<string, unknown>)['y']).toBe(1272);
     expect((updatedObj['transform'] as Record<string, unknown>)['position']).toBeUndefined();
   });
 
@@ -2989,5 +2989,232 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('BUG-P12-JC-01..04: emits valid catalog templateId + joy.timelineElementKinds, converts clip timeDomain + preserves eased interpolation, chains outputRef->ownerRef, and centers numeric yPx', async () => {
+    const projectId = 'proj-p12-fixes';
+    let currentHead = {
+      projectId,
+      revision: 'rev-0',
+      bundle: {
+        timeline: {
+          id: projectId,
+          rootCompositionId: 'comp-main',
+          compositions: {
+            'comp-main': {
+              id: 'comp-main',
+              width: 1080,
+              height: 1920,
+              frameRate: { num: 30, den: 1 },
+              durationUs: 24_000_000,
+              tracks: [
+                {
+                  id: 'track-0',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 0,
+                  enabled: true,
+                  clips: [],
+                },
+              ],
+            },
+          },
+        },
+        visual: {
+          schemaVersion: 1,
+          id: projectId,
+          title: 'P12 Fixes',
+          updatedAt: '2026-12-24T00:00:00.000Z',
+          rootCompositionId: 'comp-main',
+          compositions: {
+            'comp-main': {
+              id: 'comp-main',
+              name: 'Main',
+              width: 1080,
+              height: 1920,
+              pixelAspectRatio: { num: 1, den: 1 },
+              frameRate: { num: 30, den: 1 },
+              durationUs: 24_000_000,
+              tracks: [
+                {
+                  id: 'track-0',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 0,
+                  enabled: true,
+                  clips: [],
+                },
+              ],
+            },
+          },
+          assets: {},
+          visualObjects: {},
+          variables: {},
+          markers: [],
+          captionDocuments: {},
+          pluginData: {},
+          universalTimeline: { items: [] },
+        },
+      },
+    };
+
+    const coordinator = createDesktopSkillCoordinator();
+    coordinator.bindWindow({
+      windowId: 202,
+      title: 'JOY Media — P12 Fixes',
+      projectId,
+      workspaceState: 'Writable',
+      browserWindow: createMockWindow(),
+    });
+    const execRpc = createLiveProjectHeadRpcExecutor({
+      coordinator,
+      projectsRoot: 'E:\\tmp',
+      resolveProjectFolderRoot: () => 'E:\\tmp\\p12-fixes.joyproj',
+      heads: {
+        readHead: async () => currentHead as LiveProjectHeadLike,
+        commit: async (req) => {
+          const bundle = req.bundle as { visual: unknown; timeline: unknown };
+          expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+          expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+          currentHead = {
+            ...currentHead,
+            revision: 'rev-1',
+            bundle: req.bundle as typeof currentHead.bundle,
+          };
+          return { resultingRevision: 'rev-1' };
+        },
+      },
+    });
+
+    const controller = new AbortController();
+    const res = await execRpc.applyEdit(
+      {
+        idempotencyKey: 'p12-batch-fix',
+        operations: [
+          {
+            id: 'add-v3',
+            kind: 'timeline.addTrack',
+            trackId: 'track-v3',
+            name: 'V3',
+            family: 'visual',
+          },
+          {
+            id: 'card-b1',
+            kind: 'text.insertTemplate',
+            trackId: 'track-v3',
+            content: 'You already decided.',
+            startUs: 0,
+            durationUs: 2_400_000,
+            xPx: 540,
+            yPx: 300,
+            fontSizePx: 74,
+            outputRef: { kind: 'visual-object', ref: 'b1' },
+          },
+          {
+            id: 'card-b4',
+            kind: 'text.insertTemplate',
+            trackId: 'track-v3',
+            templateId: 'nonexistent-template-alias',
+            content: 'Execute the\nsentence.',
+            startUs: 12_450_000,
+            durationUs: 4_150_000,
+            xPx: 540,
+            yPx: 1350,
+            fontSizePx: 70,
+            accentWord: 'sentence.',
+            accentColor: '#16C784',
+            outputRef: { kind: 'visual-object', ref: 'b4' },
+          },
+          {
+            id: 'card-top-anchor',
+            kind: 'text.insertTemplate',
+            trackId: 'track-v3',
+            content: 'Top anchored',
+            startUs: 20_000_000,
+            durationUs: 2_000_000,
+            xPx: 540,
+            yPx: 300,
+            anchorY: 'top',
+          },
+          {
+            id: 'kf-b4-in',
+            dependsOn: ['card-b4'],
+            kind: 'motion.setKeyframe',
+            binding: {
+              ownerKind: 'visual-object',
+              ownerRef: { kind: 'visual-object', ref: 'b4' },
+              propertyId: 'opacity',
+              timeDomain: 'clip',
+            },
+            key: { kind: 'scalar', timeUs: 200_000, value: 1, interpolation: 'eased' },
+          },
+        ],
+      },
+      controller.signal,
+    );
+
+    expect(res['ok']).toBe(true);
+    const results = res['results'] as Array<Record<string, unknown>>;
+    const b1ClipId = String(results[1]!['clipId']);
+    const b1ObjId = String(results[1]!['objectId']);
+    const b4ClipId = String(results[2]!['clipId']);
+    const b4ObjId = String(results[2]!['objectId']);
+    const topObjId = String(results[3]!['objectId']);
+
+    const visual = currentHead.bundle.visual as Record<string, unknown>;
+    const pd = visual['pluginData'] as Record<string, Record<string, string>>;
+    const tlTracks = (
+      currentHead.bundle.timeline.compositions['comp-main'].tracks as Array<{
+        id: string;
+        clips: Array<{ id: string; assetId: string }>;
+      }>
+    ).find((t) => t.id === 'track-v3')!.clips;
+
+    // BUG-P12-JC-01/02: valid catalog templateId (never hero-title) + joy.timelineElementKinds['text']
+    expect(tlTracks.find((c) => c.id === b1ClipId)?.assetId).toBe('joy.text:clean-title');
+    expect(tlTracks.find((c) => c.id === b4ClipId)?.assetId).toBe('joy.text:highlight-word');
+    expect(pd['joy.timelineElementKinds']?.[b1ClipId]).toBe('text');
+    expect(pd['joy.timelineElementKinds']?.[b4ClipId]).toBe('text');
+
+    // BUG-P12-JC-04: numeric yPx centers vertically by default, while anchorY:'top' preserves raw yPx
+    const objs = visual['visualObjects'] as Record<string, { transform: { y: number } }>;
+    expect(objs[b1ObjId]!.transform.y).toBeLessThan(270);
+    expect(objs[b1ObjId]!.transform.y).toBeGreaterThan(235);
+    expect(objs[b4ObjId]!.transform.y).toBeLessThan(1285);
+    expect(objs[b4ObjId]!.transform.y).toBeGreaterThan(1245);
+    expect(objs[topObjId]!.transform.y).toBe(300);
+
+    // BUG-P12-JC-03 + outputRef->ownerRef: clip-local 200_000 on clip@12_450_000 -> composition 12_650_000 with eased interpolation
+    const anims = visual['propertyAnimations'] as Record<
+      string,
+      {
+        binding: { timeDomain: string };
+        value: {
+          curve: { keyframes: Array<{ timeUs: number; value: number; interpolation: string }> };
+        };
+      }
+    >;
+    const b4Anim = Object.values(anims).find((a) => JSON.stringify(a).includes(b4ObjId));
+    expect(b4Anim).toBeDefined();
+    expect(b4Anim!.binding.timeDomain).toBe('composition');
+    expect(b4Anim!.value.curve.keyframes).toEqual([
+      { timeUs: 12_650_000, value: 1, interpolation: 'eased' },
+    ]);
+
+    // Carbon review P2: duplicate operation id in Live MCP operations[] must reject cleanly
+    await expect(
+      execRpc.applyEdit(
+        {
+          idempotencyKey: 'dup-op-id-reject',
+          operations: [
+            { id: 'dup-1', kind: 'marker.add', timeUs: 1_000_000, label: 'First' },
+            { id: 'dup-1', kind: 'marker.add', timeUs: 2_000_000, label: 'Second' },
+          ],
+        },
+        controller.signal,
+      ),
+    ).rejects.toThrow(/Duplicate operation id/i);
   });
 });

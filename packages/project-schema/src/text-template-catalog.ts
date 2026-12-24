@@ -291,3 +291,34 @@ export const TEXT_TEMPLATES: readonly TextTemplateV1[] = [
 export function textTemplateById(id: string): TextTemplateV1 | undefined {
   return TEXT_TEMPLATES.find((template) => template.id === id);
 }
+
+/**
+ * Converts a caller-supplied vertical center coordinate (`yPx`) into the top-edge
+ * `transform.y` coordinate expected by Pixi/libass (`anchorY = 0`) text renderers.
+ */
+export function estimateCenteredTextTopY(
+  yCenterPx: number,
+  text: string,
+  fontSizePx: number,
+  lineHeight = 1.25,
+  maxWidthPx?: number,
+): number {
+  const safeFont = Number.isFinite(fontSizePx) && fontSizePx > 0 ? fontSizePx : 64;
+  const safeLineHeight = Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : 1.25;
+  const approxCharWidth = Math.max(1, safeFont * 0.55);
+  const charsPerLine =
+    maxWidthPx !== undefined && Number.isFinite(maxWidthPx) && maxWidthPx > 0
+      ? Math.max(1, Math.floor(maxWidthPx / approxCharWidth))
+      : Number.POSITIVE_INFINITY;
+  const explicitLines = (text.length > 0 ? text : ' ').split(/\r?\n/u);
+  let totalLines = 0;
+  for (const line of explicitLines) {
+    totalLines += Math.max(1, Math.ceil(Math.max(1, line.length) / charsPerLine));
+  }
+  const blockHeight = safeFont * safeLineHeight * Math.max(1, totalLines);
+  const topLeading = safeFont * 0.075;
+  return Math.max(
+    -100_000,
+    Math.min(100_000, Math.round(yCenterPx - blockHeight / 2 - topLeading)),
+  );
+}

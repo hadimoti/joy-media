@@ -2,6 +2,7 @@ import { applyTransaction, type SpikeCommand } from '@joy-media/commands';
 import {
   buildTextDocumentWithHighlights,
   canonicalizeContentFontFamily,
+  estimateCenteredTextTopY,
   isContentFontFamily,
   textTemplateById,
   textTemplateStyleForCanvas,
@@ -31,6 +32,7 @@ export interface TextInsertTemplateOperation {
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
 }
 
 export function compileTitleInsertion(
@@ -317,6 +319,18 @@ export function compileTitleInsertion(
           : operation.placementPreset === 'lower-third'
             ? Math.round(visualComposition.height * (isVerticalCanvas ? 1320 / 1920 : 0.72))
             : visualComposition.height / 2;
+  const resolvedY =
+    operation.yPx === undefined
+      ? presetY
+      : operation.anchorY === 'top'
+        ? operation.yPx
+        : estimateCenteredTextTopY(
+            operation.yPx,
+            operation.content,
+            scaledTextStyle.fontSizePx,
+            scaledTextStyle.lineHeight ?? 1.25,
+            scaledTextStyle.maxWidth,
+          );
   const object = {
     id: objectId,
     kind: 'text' as const,
@@ -325,7 +339,7 @@ export function compileTitleInsertion(
     textStyle: scaledTextStyle,
     transform: {
       x: operation.xPx ?? presetX,
-      y: operation.yPx ?? presetY,
+      y: resolvedY,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,

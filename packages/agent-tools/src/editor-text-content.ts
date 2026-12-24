@@ -2,6 +2,7 @@ import {
   buildTextDocumentWithHighlights,
   canonicalizeContentFontFamily,
   DEFAULT_TEXT_STYLE_V1,
+  estimateCenteredTextTopY,
   isContentFontFamily,
   textDocumentFromString,
   textDocumentToString,
@@ -73,6 +74,7 @@ export interface TextStyleEditOperation {
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
 }
 
 function isValidShadow(shadow: TextShadowV1): boolean {
@@ -283,6 +285,21 @@ export function compileTextStyleEdit(
     delete (nextStyle as { shadow?: TextShadowV1 }).shadow;
   }
 
+  const resolvedText =
+    nextTextDocument !== undefined ? textDocumentToString(nextTextDocument) : (object.text ?? '');
+  const resolvedY =
+    operation.yPx === undefined
+      ? undefined
+      : operation.anchorY === 'top'
+        ? operation.yPx
+        : estimateCenteredTextTopY(
+            operation.yPx,
+            resolvedText,
+            nextStyle.fontSizePx,
+            nextStyle.lineHeight ?? 1.25,
+            nextStyle.maxWidth,
+          );
+
   return {
     ok: true,
     document: {
@@ -293,13 +310,13 @@ export function compileTextStyleEdit(
           ...object,
           ...(nextTextDocument === undefined ? {} : { textDocument: nextTextDocument }),
           textStyle: nextStyle,
-          ...(operation.xPx === undefined && operation.yPx === undefined
+          ...(operation.xPx === undefined && resolvedY === undefined
             ? {}
             : {
                 transform: {
                   ...object.transform,
                   ...(operation.xPx === undefined ? {} : { x: operation.xPx }),
-                  ...(operation.yPx === undefined ? {} : { y: operation.yPx }),
+                  ...(resolvedY === undefined ? {} : { y: resolvedY }),
                 },
               }),
         },

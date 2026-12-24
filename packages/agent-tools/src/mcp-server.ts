@@ -950,6 +950,7 @@ function validateAgainstJsonSchema(
 export function validateJoyMcpOperation(
   rawOperation: unknown,
   defaultOperationId = 'mcp-op',
+  allowedDependencyIds?: ReadonlySet<string>,
 ): JoyMcpOperation {
   assertSafeJsonStructure(rawOperation);
   assertNoInjectionStrings(rawOperation, false);
@@ -961,8 +962,10 @@ export function validateJoyMcpOperation(
       -32602,
     );
   }
+  const normalizedKind =
+    rawOperation.kind === 'track.create' ? 'timeline.addTrack' : rawOperation.kind;
   const definition: JoyMcpOperationDefinition | undefined = JOY_MCP_OPERATION_DEFINITIONS.find(
-    (entry) => entry.kind === rawOperation.kind,
+    (entry) => entry.kind === normalizedKind,
   );
   if (definition === undefined || definition.evidence.status !== 'verified') {
     throw new JoyMcpError(
@@ -976,7 +979,22 @@ export function validateJoyMcpOperation(
     ...(Object.hasOwn(rawOperation, 'id') ? {} : { id: defaultOperationId }),
     ...(Object.hasOwn(rawOperation, 'dependsOn') ? {} : { dependsOn: [] }),
     ...rawOperation,
+    kind: normalizedKind,
   };
+  if (
+    candidate.kind === 'text.insertTemplate' &&
+    candidate.placementPreset === undefined &&
+    (candidate.xPx !== undefined || candidate.yPx !== undefined)
+  ) {
+    candidate.placementPreset = 'center';
+  } else if (candidate.kind === 'text.insertTemplate' && candidate.placementPreset === undefined) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+      'operation.placementPreset is required unless numeric xPx or yPx is provided.',
+      'protocol',
+      -32602,
+    );
+  }
   // Normalize unambiguous motion binding shorthand `{ objectId, property }` -> canonical binding.
   if (
     (candidate.kind === 'motion.setKeyframe' || candidate.kind === 'motion.removeKeyframe') &&
@@ -1032,13 +1050,34 @@ export function validateJoyMcpOperation(
       -32602,
     );
   }
-  if (!Array.isArray(candidate.dependsOn) || candidate.dependsOn.length > 0) {
+  if (!Array.isArray(candidate.dependsOn)) {
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
-      'Single-operation joy_edit requires an empty dependsOn array.',
+      'operation.dependsOn must be an array of operation IDs.',
       'protocol',
       -32602,
     );
+  }
+  if (allowedDependencyIds === undefined) {
+    if (candidate.dependsOn.length > 0) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'Single-operation joy_edit requires an empty dependsOn array.',
+        'protocol',
+        -32602,
+      );
+    }
+  } else {
+    for (const dep of candidate.dependsOn) {
+      if (typeof dep !== 'string' || !allowedDependencyIds.has(dep)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+          `dependsOn references unknown or forward operation id "${String(dep)}".`,
+          'protocol',
+          -32602,
+        );
+      }
+    }
   }
   if (
     candidate.kind === 'timeline.trimClip' &&
@@ -2150,9 +2189,24 @@ export function createJoyMcpServer(
       }
       const safeBatchPrefix =
         rawArgs.idempotencyKey.replace(/[^A-Za-z0-9._:-]/gu, '-').slice(0, 100) || 'mcp-batch';
+      const seenBatchOperationIds = new Set<string>();
       const validatedOperations: JoyMcpOperation[] = rawArgs.operations.map((rawOp, index) => {
         try {
-          return validateJoyMcpOperation(rawOp, `${safeBatchPrefix}-op${index}`);
+          const validated = validateJoyMcpOperation(
+            rawOp,
+            `${safeBatchPrefix}-op${index}`,
+            seenBatchOperationIds,
+          );
+          if (seenBatchOperationIds.has(validated.id)) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              `Duplicate operation id "${validated.id}" in operations[].`,
+              'protocol',
+              -32602,
+            );
+          }
+          seenBatchOperationIds.add(validated.id);
+          return validated;
         } catch (error) {
           if (error instanceof JoyMcpError) {
             throw new JoyMcpError(

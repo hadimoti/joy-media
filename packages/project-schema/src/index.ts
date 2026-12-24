@@ -620,6 +620,7 @@ export { createEmptyEditorProject } from './editor-project-factory.js';
 
 export {
   TEXT_TEMPLATES,
+  estimateCenteredTextTopY,
   textTemplateById,
   textTemplateStyleForCanvas,
 } from './text-template-catalog.js';
