@@ -11,11 +11,12 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  realpathSync,
   unlinkSync,
 } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, extname, join, resolve, sep } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { validateAndPrepareLiveRenderOutputPath } from '../live-headless-render.js';
@@ -546,10 +547,21 @@ const LIVE_MCP_TOOLS = Object.freeze([
         sceneId: { type: 'string' },
         title: { type: 'string' },
         html: { type: 'string' },
+        files: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+        },
+        trackId: { type: 'string' },
+        startUs: { type: 'integer' },
         width: { type: 'integer' },
         height: { type: 'integer' },
         fps: { type: 'number' },
         durationUs: { type: 'integer' },
+        transparentBackground: { type: 'boolean' },
+        placeOnTimeline: { type: 'boolean' },
+        expectedRevision: { type: 'string' },
+        idempotencyKey: { type: 'string' },
+        approvedProposalId: { type: 'string' },
       },
       required: ['html'],
     },
@@ -1003,10 +1015,15 @@ export async function startJoyLiveMcpBridge(
                 projectId,
                 requestId,
                 requireWritable: true,
-                run: (signal) =>
-                  name === 'joy_scene_write_html' && options.rpc.writeHtmlScene
-                    ? options.rpc.writeHtmlScene({ ...rawArgs, projectId }, signal)
-                    : options.rpc.applyEdit({ ...rawArgs, projectId }, signal),
+                run: (signal) => {
+                  if (name === 'joy_scene_write_html') {
+                    if (!options.rpc.writeHtmlScene) {
+                      throw new Error('joy_scene_write_html is unavailable in this Desktop session.');
+                    }
+                    return options.rpc.writeHtmlScene({ ...rawArgs, projectId }, signal);
+                  }
+                  return options.rpc.applyEdit({ ...rawArgs, projectId }, signal);
+                },
               });
               return toolResultPayload(data, false);
             } catch (error) {
@@ -1076,10 +1093,15 @@ export async function startJoyLiveMcpBridge(
           projectId,
           requestId,
           requireWritable: true,
-          run: (signal) =>
-            name === 'joy_scene_write_html' && options.rpc.writeHtmlScene
-              ? options.rpc.writeHtmlScene(executionArgs, signal)
-              : options.rpc.applyEdit(executionArgs, signal),
+          run: (signal) => {
+            if (name === 'joy_scene_write_html') {
+              if (!options.rpc.writeHtmlScene) {
+                throw new Error('joy_scene_write_html is unavailable in this Desktop session.');
+              }
+              return options.rpc.writeHtmlScene(executionArgs, signal);
+            }
+            return options.rpc.applyEdit(executionArgs, signal);
+          },
         });
         return toolResultPayload(data, false);
       } catch (error) {
@@ -1793,6 +1815,7 @@ export const LIVE_EDIT_SUPPORTED_OPERATIONS = Object.freeze([
   'scene.importAndPlace',
   'scene.placeScene',
   'scene.placePreset',
+  'visualObject.remove',
 ]);
 
 export interface LiveImportedAssetMetadata {
@@ -2362,10 +2385,10 @@ export function mutateLiveBundleForOperation(
     if (explicitOrder !== undefined) {
       order = explicitOrder;
     } else if (family === 'audio') {
-      // BUG-P13-JC-11: UI sorts tracks by descending `order`, so A1 must have a strictly
-      // higher `order` than newly appended A2..An. Detect existing audio tracks across ALL
-      // three projections (tlTracks, visTracks, and timelineTrackDeck rows) so a default A1
-      // track whose v0 tlTrack omitted `family` is never missed.
+      // BUG-P14-JC-08: Audio tracks use ascending NLE order (A1 = 0, A2 = 1, A3 = 2, ...).
+      // Detect existing audio tracks across all projections (tlTracks, visTracks, and
+      // timelineTrackDeck rows), normalize family/kind metadata, and append at
+      // maxAudioOrder + 1 without ever mutating or bumping Audio 1's order.
       const knownAudioIds = new Set<string>();
       for (const t of tlTracks) {
         if (isAudioTrackRecord(t) && typeof t['id'] === 'string') knownAudioIds.add(t['id']);
@@ -2384,58 +2407,37 @@ export function mutateLiveBundleForOperation(
       }
       const isKnownAudio = (t: Record<string, unknown>): boolean =>
         isAudioTrackRecord(t) || (typeof t['id'] === 'string' && knownAudioIds.has(t['id']));
-      const existingAudioTracks = tlTracks.filter(isKnownAudio);
-      for (const t of existingAudioTracks) {
-        t['family'] = 'audio';
-        normalizeV0AudioTrack(t);
+      let maxAudioOrder = -1;
+      for (const t of tlTracks) {
+        if (isKnownAudio(t)) {
+          t['family'] = 'audio';
+          normalizeV0AudioTrack(t);
+          const ord =
+            typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
+          maxAudioOrder = Math.max(maxAudioOrder, ord);
+        }
       }
       for (const t of visTracks) {
         if (isKnownAudio(t)) {
           t['family'] = 'audio';
           normalizeV1AudioTrack(t);
-        }
-      }
-      if (existingAudioTracks.length === 0) {
-        order = 0;
-      } else {
-        const minAudioOrder = existingAudioTracks.reduce((min, t) => {
           const ord =
             typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
-          return Math.min(min, ord);
-        }, Number.POSITIVE_INFINITY);
-        if (minAudioOrder <= 0) {
-          for (const t of tlTracks) {
-            if (isKnownAudio(t)) {
-              const ord =
-                typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
-              t['order'] = ord + 1;
-            }
-          }
-          for (const t of visTracks) {
-            if (isKnownAudio(t)) {
-              const ord =
-                typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
-              t['order'] = ord + 1;
-            }
-          }
-          for (const row of rows) {
-            if (
-              row['compositionId'] === compId &&
-              (row['family'] === 'audio' ||
-                (typeof row['trackId'] === 'string' && knownAudioIds.has(row['trackId'])))
-            ) {
-              const ord =
-                typeof row['order'] === 'number' && Number.isSafeInteger(row['order'])
-                  ? row['order']
-                  : 0;
-              row['order'] = ord + 1;
-            }
-          }
-          order = 0;
-        } else {
-          order = minAudioOrder - 1;
+          maxAudioOrder = Math.max(maxAudioOrder, ord);
         }
       }
+      for (const row of rows) {
+        if (
+          row['compositionId'] === compId &&
+          (row['family'] === 'audio' ||
+            (typeof row['trackId'] === 'string' && knownAudioIds.has(row['trackId'])))
+        ) {
+          const ord =
+            typeof row['order'] === 'number' && Number.isSafeInteger(row['order']) ? row['order'] : 0;
+          maxAudioOrder = Math.max(maxAudioOrder, ord);
+        }
+      }
+      order = maxAudioOrder + 1;
     } else {
       const maxVisualOrder = tlTracks.reduce((max, t) => {
         if (isAudioTrackRecord(t)) return max;
@@ -2794,18 +2796,178 @@ export function mutateLiveBundleForOperation(
       }
     }
     const items = ensureUniversalItems();
-    const filtered = items.filter(
-      (i) => i['id'] !== clipId && !String(i['id'] ?? '').startsWith(`${clipId}:object:`),
-    );
+    const candidateObjectIds = new Set<string>();
+    const filtered: Array<Record<string, unknown>> = [];
+    for (const item of items) {
+      const isTarget =
+        item['id'] === clipId || String(item['id'] ?? '').startsWith(`${clipId}:object:`);
+      if (isTarget) {
+        const src = isPlainRecord(item['source']) ? item['source'] : undefined;
+        if (
+          (src?.['kind'] === 'object' || src?.['kind'] === 'controller') &&
+          typeof src['id'] === 'string' &&
+          src['id'].length > 0
+        ) {
+          candidateObjectIds.add(src['id']);
+        }
+        removed = true;
+      } else {
+        filtered.push(item);
+      }
+    }
     if (filtered.length !== items.length) {
       (visual['universalTimeline'] as Record<string, unknown>)['items'] = filtered;
-      removed = true;
     }
     const clipObjects = ensureClipObjects();
+    if (typeof clipObjects[clipId] === 'string' && clipObjects[clipId].length > 0) {
+      candidateObjectIds.add(clipObjects[clipId]);
+    }
     delete clipObjects[clipId];
+    const elementKinds = ensureTimelineElementKinds();
+    delete elementKinds[clipId];
     if (!removed) throw new Error(`Clip "${clipId}" was not found.`);
+
+    // BUG-P14-JC-05: Clean up clip-owned visualObjects (e.g. html-scene, text, media-controller)
+    // whenever the last clip referencing that visual object is removed, preventing orphaned
+    // visualObjects from poisoning joy_render.
+    const visualObjects = isPlainRecord(visual['visualObjects'])
+      ? (visual['visualObjects'] as Record<string, unknown>)
+      : undefined;
+    const mediaControllerId = `media-controller-${clipId}`;
+    if (visualObjects && Object.hasOwn(visualObjects, mediaControllerId)) {
+      candidateObjectIds.add(mediaControllerId);
+    }
+    const removedObjectIds: string[] = [];
+    if (visualObjects && candidateObjectIds.size > 0) {
+      const stillReferenced = new Set<string>();
+      for (const oid of Object.values(clipObjects)) {
+        if (typeof oid === 'string' && oid.length > 0) stillReferenced.add(oid);
+      }
+      for (const item of filtered) {
+        const src = isPlainRecord(item['source']) ? item['source'] : undefined;
+        if (
+          (src?.['kind'] === 'object' || src?.['kind'] === 'controller') &&
+          typeof src['id'] === 'string' &&
+          src['id'].length > 0
+        ) {
+          stillReferenced.add(src['id']);
+        }
+      }
+      for (const objectId of candidateObjectIds) {
+        if (!stillReferenced.has(objectId) && Object.hasOwn(visualObjects, objectId)) {
+          delete visualObjects[objectId];
+          removedObjectIds.push(objectId);
+        }
+      }
+      if (removedObjectIds.length > 0 && visual['propertyAnimations'] !== undefined) {
+        const removedSet = new Set(removedObjectIds);
+        const animMap = normalizePropertyAnimationsMap(visual['propertyAnimations']);
+        let animChanged = false;
+        for (const [key, entry] of Object.entries(animMap)) {
+          const binding = isPlainRecord(entry['binding']) ? entry['binding'] : undefined;
+          const ownerId = typeof binding?.['ownerId'] === 'string' ? binding['ownerId'] : '';
+          if (ownerId && removedSet.has(ownerId)) {
+            delete animMap[key];
+            animChanged = true;
+          }
+        }
+        if (animChanged) {
+          visual['propertyAnimations'] = animMap;
+        }
+      }
+    }
+
     visual['updatedAt'] = new Date().toISOString();
-    return { bundle, operationKind: 'timeline.removeClip', receiptExtras: { clipId } };
+    return {
+      bundle,
+      operationKind: 'timeline.removeClip',
+      receiptExtras: {
+        clipId,
+        ...(removedObjectIds.length > 0 ? { removedObjectIds } : {}),
+      },
+    };
+  }
+
+  if (rawKind === 'visualObject.remove') {
+    const objectId =
+      typeof rawOp['objectId'] === 'string' && rawOp['objectId'].trim().length > 0
+        ? rawOp['objectId'].trim()
+        : typeof rawOp['id'] === 'string' && rawOp['id'].trim().length > 0
+          ? rawOp['id'].trim()
+          : '';
+    if (!objectId) {
+      throw new Error('visualObject.remove requires a non-empty objectId.');
+    }
+    const visualObjects = isPlainRecord(visual['visualObjects'])
+      ? (visual['visualObjects'] as Record<string, unknown>)
+      : undefined;
+    if (!visualObjects || !Object.hasOwn(visualObjects, objectId)) {
+      throw new Error(`Visual object "${objectId}" was not found.`);
+    }
+    delete visualObjects[objectId];
+    const clipObjects = ensureClipObjects();
+    const elementKinds = ensureTimelineElementKinds();
+    const detachedClipIds: string[] = [];
+    const objectBackedClipIdsToRemove = new Set<string>();
+    for (const [cid, oid] of Object.entries(clipObjects)) {
+      if (oid === objectId) {
+        delete clipObjects[cid];
+        detachedClipIds.push(cid);
+        const kind = elementKinds[cid];
+        if (kind === 'html-scene' || kind === 'text') {
+          objectBackedClipIdsToRemove.add(cid);
+          delete elementKinds[cid];
+        }
+      }
+    }
+    const items = ensureUniversalItems();
+    const keptItems = items.filter((item) => {
+      const src = isPlainRecord(item['source']) ? item['source'] : undefined;
+      const matchesObject =
+        (src?.['kind'] === 'object' || src?.['kind'] === 'controller') && src['id'] === objectId;
+      const baseClipId = String(item['id'] ?? '').split(':object:')[0] ?? '';
+      return !matchesObject && !objectBackedClipIdsToRemove.has(baseClipId);
+    });
+    if (keptItems.length !== items.length) {
+      (visual['universalTimeline'] as Record<string, unknown>)['items'] = keptItems;
+    }
+    if (objectBackedClipIdsToRemove.size > 0) {
+      for (const comp of [tlComp, visComp]) {
+        const tracks = Array.isArray(comp?.['tracks'])
+          ? (comp['tracks'] as Array<Record<string, unknown>>)
+          : [];
+        for (const tr of tracks) {
+          const clips = Array.isArray(tr['clips'])
+            ? (tr['clips'] as Array<Record<string, unknown>>)
+            : [];
+          const next = clips.filter(
+            (c) => !objectBackedClipIdsToRemove.has(String(c['id'] ?? '')),
+          );
+          if (next.length !== clips.length) tr['clips'] = next;
+        }
+      }
+    }
+    if (visual['propertyAnimations'] !== undefined) {
+      const animMap = normalizePropertyAnimationsMap(visual['propertyAnimations']);
+      let animChanged = false;
+      for (const [key, entry] of Object.entries(animMap)) {
+        const binding = isPlainRecord(entry['binding']) ? entry['binding'] : undefined;
+        if (binding?.['ownerId'] === objectId) {
+          delete animMap[key];
+          animChanged = true;
+        }
+      }
+      if (animChanged) visual['propertyAnimations'] = animMap;
+    }
+    visual['updatedAt'] = new Date().toISOString();
+    return {
+      bundle,
+      operationKind: 'visualObject.remove',
+      receiptExtras: {
+        objectId,
+        ...(detachedClipIds.length > 0 ? { detachedClipIds } : {}),
+      },
+    };
   }
 
   if (rawKind === 'timeline.splitClip') {
@@ -3603,13 +3765,45 @@ export function mutateLiveBundleForOperation(
             ? rawOp['filePath'].trim()
             : typeof rawOp['scenePath'] === 'string' && rawOp['scenePath'].trim().length > 0
               ? rawOp['scenePath'].trim()
-              : undefined;
+              : typeof rawOp['folderPath'] === 'string' && rawOp['folderPath'].trim().length > 0
+                ? rawOp['folderPath'].trim()
+                : typeof rawOp['sourcePath'] === 'string' && rawOp['sourcePath'].trim().length > 0
+                  ? rawOp['sourcePath'].trim()
+                  : typeof rawOp['dir'] === 'string' && rawOp['dir'].trim().length > 0
+                    ? rawOp['dir'].trim()
+                    : typeof rawOp['path'] === 'string' && rawOp['path'].trim().length > 0
+                      ? rawOp['path'].trim()
+                      : undefined;
 
-    const assertRegularNonSymlink = (targetPath: string, label: string): void => {
+    const MAX_SCENE_FILE_BYTES = 4 * 1024 * 1024;
+    const MAX_SCENE_TOTAL_BYTES = 12 * 1024 * 1024;
+    const isInsideCanonicalRoot = (candidateRealPath: string, rootRealPath: string): boolean => {
+      const a = process.platform === 'win32' ? candidateRealPath.toLowerCase() : candidateRealPath;
+      const b = process.platform === 'win32' ? rootRealPath.toLowerCase() : rootRealPath;
+      const rel = relative(b, a);
+      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    };
+    const assertRegularNonSymlinkBounded = (
+      targetPath: string,
+      label: string,
+      canonicalRoot?: string,
+    ): number => {
       const st = lstatSync(targetPath);
       if (st.isSymbolicLink() || !st.isFile()) {
         throw new Error(`scene.importAndPlace rejects symlinks and non-regular ${label} files.`);
       }
+      if (st.size > MAX_SCENE_FILE_BYTES) {
+        throw new Error(
+          `scene.importAndPlace ${label} file exceeds ${MAX_SCENE_FILE_BYTES} byte limit.`,
+        );
+      }
+      if (canonicalRoot !== undefined) {
+        const realFile = realpathSync(targetPath);
+        if (!isInsideCanonicalRoot(realFile, canonicalRoot)) {
+          throw new Error(`scene.importAndPlace ${label} path escapes scene directory.`);
+        }
+      }
+      return st.size;
     };
 
     if (rawKind === 'scene.importAndPlace' && htmlContent === undefined && rawSceneSourcePath) {
@@ -3621,27 +3815,30 @@ export function mutateLiveBundleForOperation(
       if (srcStat.isSymbolicLink()) {
         throw new Error('scene.importAndPlace rejects symlinks.');
       }
-      const resolvedPrefix = resolvedSrc.endsWith(sep) ? resolvedSrc : `${resolvedSrc}${sep}`;
+      const canonicalSrc = realpathSync(resolvedSrc);
       let entryHtmlPath: string | undefined;
       if (srcStat.isDirectory()) {
         const indexHtml = join(resolvedSrc, 'index.html');
         if (existsSync(indexHtml)) {
-          assertRegularNonSymlink(indexHtml, 'entry');
+          assertRegularNonSymlinkBounded(indexHtml, 'entry', canonicalSrc);
           entryHtmlPath = indexHtml;
         }
         const manifestPath = join(resolvedSrc, 'scene.json');
         if (existsSync(manifestPath)) {
-          assertRegularNonSymlink(manifestPath, 'manifest');
+          assertRegularNonSymlinkBounded(manifestPath, 'manifest', canonicalSrc);
           try {
             const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
               string,
               unknown
             >;
-            if (typeof manifest['title'] === 'string' && !sceneTitle) {
-              sceneTitle = manifest['title'].trim();
+            const manifestTitle =
+              typeof manifest['title'] === 'string' ? manifest['title'].trim() : '';
+            if (manifestTitle.length > 0 && !sceneTitle) {
+              sceneTitle = manifestTitle;
             }
-            if (typeof manifest['id'] === 'string' && !rawOp['sceneId']) {
-              sceneId = manifest['id'].trim();
+            const manifestId = typeof manifest['id'] === 'string' ? manifest['id'].trim() : '';
+            if (manifestId.length > 0 && !rawOp['sceneId']) {
+              sceneId = manifestId;
             }
             if (typeof manifest['fps'] === 'number' && Number.isFinite(manifest['fps']) && manifest['fps'] > 0) {
               sceneFps = manifest['fps'];
@@ -3651,32 +3848,57 @@ export function mutateLiveBundleForOperation(
             }
             if (typeof manifest['entry'] === 'string' && manifest['entry'].trim().length > 0) {
               const relEntry = manifest['entry'].trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
-              const candidate = resolve(resolvedSrc, relEntry);
-              if (!candidate.startsWith(resolvedPrefix)) {
-                throw new Error('scene.importAndPlace entry path escapes scene directory.');
+              if (
+                relEntry.includes('\0') ||
+                relEntry.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+              ) {
+                throw new Error('scene.importAndPlace entry path must be a safe relative path.');
               }
+              const candidate = resolve(resolvedSrc, relEntry);
               if (existsSync(candidate)) {
-                assertRegularNonSymlink(candidate, 'entry');
+                assertRegularNonSymlinkBounded(candidate, 'entry', canonicalSrc);
                 entryHtmlPath = candidate;
                 entryRelPath = relEntry;
               }
             }
           } catch (err) {
-            if (err instanceof Error && /escapes|symlink/iu.test(err.message)) throw err;
+            if (err instanceof Error && /escapes|symlink|safe relative|byte limit/iu.test(err.message)) {
+              throw err;
+            }
             // Fall back to index.html if scene.json is malformed.
           }
         }
-        // Collect bounded relative .html/.css/.js sidecars inside resolvedSrc (strictly non-symlink).
-        const entries = readdirSync(resolvedSrc, { withFileTypes: true }).slice(0, 16);
-        for (const item of entries) {
-          if (item.isSymbolicLink() || !item.isFile()) continue;
-          if (!/\.(?:html?|css|m?js|json|svg)$/iu.test(item.name)) continue;
-          const full = resolve(resolvedSrc, item.name);
-          if (!full.startsWith(resolvedPrefix)) continue;
-          const st = lstatSync(full);
-          if (st.isSymbolicLink() || !st.isFile() || st.size > 512 * 1024) continue;
-          inlineFiles[item.name] = readFileSync(full, 'utf8');
-        }
+        // Collect bounded relative .html/.css/.js/.json/.svg sidecars recursively (depth <= 3, sorted, non-symlink).
+        let sidecarCount = 0;
+        let sidecarTotalBytes = 0;
+        const collectSidecars = (dirPath: string, relPrefix: string, depth: number): void => {
+          if (depth > 3 || sidecarCount >= 32) return;
+          const entries = readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
+            a.name.localeCompare(b.name),
+          );
+          for (const item of entries) {
+            if (sidecarCount >= 32) break;
+            if (item.isSymbolicLink()) continue;
+            const full = join(dirPath, item.name);
+            const relPath = relPrefix.length > 0 ? `${relPrefix}/${item.name}` : item.name;
+            if (item.isDirectory()) {
+              const realDir = realpathSync(full);
+              if (!isInsideCanonicalRoot(realDir, canonicalSrc)) continue;
+              collectSidecars(full, relPath, depth + 1);
+              continue;
+            }
+            if (!item.isFile() || !/\.(?:html?|css|m?js|json|svg)$/iu.test(item.name)) continue;
+            const st = lstatSync(full);
+            if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SCENE_FILE_BYTES) continue;
+            if (sidecarTotalBytes + st.size > MAX_SCENE_TOTAL_BYTES) continue;
+            const realFile = realpathSync(full);
+            if (!isInsideCanonicalRoot(realFile, canonicalSrc)) continue;
+            inlineFiles[relPath] = readFileSync(full, 'utf8');
+            sidecarTotalBytes += st.size;
+            sidecarCount += 1;
+          }
+        };
+        collectSidecars(resolvedSrc, '', 0);
       } else if (srcStat.isFile() && /\.(?:html?|htm)$/iu.test(resolvedSrc)) {
         entryHtmlPath = resolvedSrc;
       }
@@ -3685,12 +3907,48 @@ export function mutateLiveBundleForOperation(
           `scene.importAndPlace requires an HTML scene file or openfilm-0.1 directory with index.html ("${resolvedSrc}").`,
         );
       }
-      assertRegularNonSymlink(entryHtmlPath, 'entry');
+      assertRegularNonSymlinkBounded(
+        entryHtmlPath,
+        'entry',
+        srcStat.isDirectory() ? canonicalSrc : undefined,
+      );
       htmlContent = readFileSync(entryHtmlPath, 'utf8');
       inlineFiles[entryRelPath] = htmlContent;
       if (!sceneTitle) sceneTitle = basename(resolvedSrc);
     } else if (htmlContent !== undefined) {
       inlineFiles[entryRelPath] = htmlContent;
+    } else if (rawKind === 'scene.importAndPlace') {
+      throw new Error(
+        'scene.importAndPlace requires non-empty inline "html" or a valid "sceneDir" / "htmlPath" / "filePath" pointing to an openfilm-0.1 scene.',
+      );
+    }
+
+    if (isPlainRecord(rawOp['files'])) {
+      for (const [relPath, fileBody] of Object.entries(rawOp['files'])) {
+        if (typeof fileBody !== 'string') continue;
+        const normalizedRel = relPath.trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
+        if (
+          normalizedRel.length === 0 ||
+          normalizedRel.includes('\0') ||
+          normalizedRel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+        ) {
+          throw new Error(`Invalid relative sidecar path "${relPath}" in ${rawKind}.`);
+        }
+        inlineFiles[normalizedRel] = fileBody;
+      }
+    }
+
+    const existingAgentHtmlScenes = isPlainRecord(visual['agentHtmlScenes'])
+      ? (visual['agentHtmlScenes'] as Record<string, Record<string, unknown>>)
+      : undefined;
+    if (
+      rawKind === 'scene.placeScene' &&
+      Object.keys(inlineFiles).length === 0 &&
+      !existingAgentHtmlScenes?.[sceneId]
+    ) {
+      throw new Error(
+        `scene.placeScene could not find registered openfilm-0.1 scene "${sceneId}" in agentHtmlScenes.`,
+      );
     }
 
     const tlTracks = Array.isArray(tlComp?.['tracks'])
@@ -4226,7 +4484,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
     | undefined;
 }): Pick<
   LiveEditorRpcAdapter,
-  'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit' | 'renderProject'
+  'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit' | 'renderProject' | 'writeHtmlScene'
 > {
   const undoStacks = new Map<
     string,
@@ -4892,6 +5150,268 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         ...rendered,
       };
     },
+    writeHtmlScene: async (args) => {
+      const resolved = await resolveHeadForArgs(args);
+      if (!resolved.ok) {
+        const activeHint = resolved.activeProjectId
+          ? ` Active projectId is "${resolved.activeProjectId}" (omit projectId or pass the active UUID/title).`
+          : '';
+        return {
+          ok: false,
+          code: 'PROJECT_NOT_FOUND',
+          ...(resolved.activeProjectId ? { activeProjectId: resolved.activeProjectId } : {}),
+          message: `Project "${resolved.requestedProjectId}" has no saved head.${activeHint}`,
+        };
+      }
+      const { projectId, head } = resolved;
+      const expectedRevision =
+        typeof args['expectedRevision'] === 'string' && args['expectedRevision'].trim().length > 0
+          ? args['expectedRevision'].trim()
+          : head.revision;
+      if (expectedRevision !== head.revision) {
+        throw new DesktopSkillSessionError(
+          'REVISION_CONFLICT',
+          `Expected revision "${expectedRevision}", current revision is "${head.revision}".`,
+          { expectedRevision, actualRevision: head.revision },
+        );
+      }
+      const html = typeof args['html'] === 'string' ? args['html'] : '';
+      if (html.trim().length === 0) {
+        throw new Error('joy_scene_write_html requires non-empty "html" content.');
+      }
+
+      const idKey =
+        typeof args['idempotencyKey'] === 'string' && args['idempotencyKey'].trim().length > 0
+          ? args['idempotencyKey'].trim()
+          : `live-scene-${randomUUID().slice(0, 10)}`;
+      const baseIdPrefix =
+        idKey.replace(/[^A-Za-z0-9_-]/g, '').slice(-8) || randomUUID().slice(0, 8);
+      const sceneId =
+        typeof args['sceneId'] === 'string' && args['sceneId'].trim().length > 0
+          ? args['sceneId'].trim()
+          : `scene-${baseIdPrefix}`;
+      const title =
+        typeof args['title'] === 'string' && args['title'].trim().length > 0
+          ? args['title'].trim()
+          : sceneId;
+
+      const baseBundle = head.bundle as Record<string, unknown>;
+      const workingBundle = structuredClone(baseBundle) as Record<string, unknown>;
+      const visual = isPlainRecord(workingBundle['visual'])
+        ? (workingBundle['visual'] as Record<string, unknown>)
+        : {};
+      const existingVisualObjects = isPlainRecord(visual['visualObjects'])
+        ? (visual['visualObjects'] as Record<string, Record<string, unknown>>)
+        : {};
+      const existingObjectEntry = Object.values(existingVisualObjects).find(
+        (obj) => obj['kind'] === 'html-scene' && obj['agentSceneId'] === sceneId,
+      );
+
+      let receiptExtras: Record<string, unknown>;
+      const shouldPlaceNewClip =
+        args['placeOnTimeline'] !== false &&
+        (existingObjectEntry === undefined || typeof args['trackId'] === 'string');
+
+      if (shouldPlaceNewClip) {
+        const mutated = mutateLiveBundleForOperation(
+          workingBundle,
+          {
+            kind: 'scene.importAndPlace',
+            sceneId,
+            title,
+            html,
+            ...(isPlainRecord(args['files']) ? { files: args['files'] } : {}),
+            ...(typeof args['trackId'] === 'string' ? { trackId: args['trackId'] } : {}),
+            ...(typeof args['startUs'] === 'number' ? { startUs: args['startUs'] } : {}),
+            ...(typeof args['durationUs'] === 'number' ? { durationUs: args['durationUs'] } : {}),
+            ...(typeof args['transparentBackground'] === 'boolean'
+              ? { transparentBackground: args['transparentBackground'] }
+              : {}),
+          },
+          { inPlace: true, idPrefix: baseIdPrefix },
+        );
+        // Apply explicit width/height/fps overrides if caller supplied them.
+        const agentHtmlScenes = isPlainRecord(visual['agentHtmlScenes'])
+          ? (visual['agentHtmlScenes'] as Record<string, Record<string, unknown>>)
+          : undefined;
+        const written = agentHtmlScenes?.[sceneId];
+        if (written) {
+          if (typeof args['width'] === 'number' && Number.isSafeInteger(args['width']) && args['width'] > 0) {
+            written['width'] = args['width'];
+          }
+          if (typeof args['height'] === 'number' && Number.isSafeInteger(args['height']) && args['height'] > 0) {
+            written['height'] = args['height'];
+          }
+          if (typeof args['fps'] === 'number' && Number.isFinite(args['fps']) && args['fps'] > 0) {
+            written['fps'] = args['fps'];
+          }
+        }
+        receiptExtras = {
+          ...mutated.receiptExtras,
+          title,
+          contentRevision: Number(written?.['contentRevision'] ?? 1),
+        };
+      } else {
+        const inlineFiles: Record<string, string> = { 'index.html': html };
+        if (isPlainRecord(args['files'])) {
+          for (const [relPath, fileBody] of Object.entries(args['files'])) {
+            if (typeof fileBody !== 'string') continue;
+            const normalizedRel = relPath.trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
+            if (
+              normalizedRel.length === 0 ||
+              normalizedRel.includes('\0') ||
+              normalizedRel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+            ) {
+              throw new Error(`Invalid relative sidecar path "${relPath}" in joy_scene_write_html.`);
+            }
+            inlineFiles[normalizedRel] = fileBody;
+          }
+        }
+        const rootCompId =
+          (typeof visual['rootCompositionId'] === 'string'
+            ? visual['rootCompositionId']
+            : undefined) ?? 'root';
+        const visComp = isPlainRecord(visual['compositions'])
+          ? ((visual['compositions'] as Record<string, Record<string, unknown>>)[rootCompId] ??
+            undefined)
+          : undefined;
+        const agentHtmlScenes = ((visual['agentHtmlScenes'] as
+          | Record<string, Record<string, unknown>>
+          | undefined) ?? {}) as Record<string, Record<string, unknown>>;
+        const priorScene = agentHtmlScenes[sceneId];
+        const compFrameRate = isPlainRecord(visComp?.['frameRate'])
+          ? Number(visComp!['frameRate']['num']) / Math.max(1, Number(visComp!['frameRate']['den'] ?? 1))
+          : undefined;
+        const resolvedTitle =
+          typeof args['title'] === 'string' && args['title'].trim().length > 0
+            ? args['title'].trim()
+            : typeof priorScene?.['title'] === 'string' && priorScene['title'].trim().length > 0
+              ? priorScene['title']
+              : title;
+        const compWidth =
+          typeof args['width'] === 'number' && Number.isSafeInteger(args['width']) && args['width'] > 0
+            ? args['width']
+            : typeof priorScene?.['width'] === 'number' && priorScene['width'] > 0
+              ? priorScene['width']
+              : typeof visComp?.['width'] === 'number' && visComp['width'] > 0
+                ? visComp['width']
+                : 1920;
+        const compHeight =
+          typeof args['height'] === 'number' && Number.isSafeInteger(args['height']) && args['height'] > 0
+            ? args['height']
+            : typeof priorScene?.['height'] === 'number' && priorScene['height'] > 0
+              ? priorScene['height']
+              : typeof visComp?.['height'] === 'number' && visComp['height'] > 0
+                ? visComp['height']
+                : 1080;
+        const compDurationUs =
+          typeof args['durationUs'] === 'number' &&
+          Number.isSafeInteger(args['durationUs']) &&
+          args['durationUs'] > 0
+            ? args['durationUs']
+            : typeof priorScene?.['durationUs'] === 'number' && priorScene['durationUs'] > 0
+              ? priorScene['durationUs']
+              : typeof visComp?.['durationUs'] === 'number' && visComp['durationUs'] > 0
+                ? visComp['durationUs']
+                : 5_000_000;
+        const fps =
+          typeof args['fps'] === 'number' && Number.isFinite(args['fps']) && args['fps'] > 0
+            ? args['fps']
+            : typeof priorScene?.['fps'] === 'number' && priorScene['fps'] > 0
+              ? priorScene['fps']
+              : compFrameRate !== undefined && Number.isFinite(compFrameRate) && compFrameRate > 0
+                ? compFrameRate
+                : 30;
+        const resolvedTransparent =
+          typeof args['transparentBackground'] === 'boolean'
+            ? args['transparentBackground']
+            : typeof priorScene?.['transparentBackground'] === 'boolean'
+              ? priorScene['transparentBackground']
+              : true;
+        const priorRev = Number(priorScene?.['contentRevision'] ?? 0);
+        const contentRevision = Number.isSafeInteger(priorRev) && priorRev > 0 ? priorRev + 1 : 1;
+        const nowIso = new Date().toISOString();
+        agentHtmlScenes[sceneId] = {
+          id: sceneId,
+          title: resolvedTitle,
+          runtime: 'openfilm-0.1',
+          entryPath: 'index.html',
+          inlineFiles,
+          width: compWidth,
+          height: compHeight,
+          fps,
+          durationUs: compDurationUs,
+          transparentBackground: resolvedTransparent,
+          contentRevision,
+          updatedAtIso: nowIso,
+        };
+        visual['agentHtmlScenes'] = agentHtmlScenes;
+        visual['updatedAt'] = nowIso;
+        workingBundle['visual'] = visual;
+        receiptExtras = {
+          sceneId,
+          title: resolvedTitle,
+          contentRevision,
+          ...(typeof existingObjectEntry?.['id'] === 'string'
+            ? { objectId: existingObjectEntry['id'] }
+            : {}),
+        };
+      }
+
+      const htmlHash = createHash('sha256').update(html, 'utf8').digest('hex');
+      const filesHash = isPlainRecord(args['files'])
+        ? createHash('sha256').update(canonicalJson(args['files'])).digest('hex')
+        : undefined;
+      const opDigest = createHash('sha256')
+        .update(
+          canonicalJson({
+            tool: 'joy_scene_write_html',
+            sceneId,
+            title,
+            htmlHash,
+            ...(filesHash === undefined ? {} : { filesHash }),
+            trackId: args['trackId'],
+            startUs: args['startUs'],
+            durationUs: args['durationUs'],
+            width: args['width'],
+            height: args['height'],
+            fps: args['fps'],
+            transparentBackground: args['transparentBackground'],
+            placeOnTimeline: args['placeOnTimeline'],
+          }),
+        )
+        .digest('hex');
+      const committed = await deps.heads.commit({
+        projectId,
+        requestKey: `live-mcp-scene:${idKey}`,
+        expectedRevision: head.revision,
+        bundle: workingBundle,
+        policyDigest: 'joy-live-mcp-v1',
+        operationDigest: opDigest,
+      });
+
+      const stack = undoStacks.get(projectId) ?? [];
+      stack.push({
+        baseRevision: head.revision,
+        appliedRevision: committed.resultingRevision,
+        baseBundle,
+      });
+      if (stack.length > 32) stack.shift();
+      undoStacks.set(projectId, stack);
+
+      deps.onHeadCommitted?.({
+        projectId,
+        revision: committed.resultingRevision,
+      });
+      return {
+        ok: true,
+        projectId,
+        previousRevision: head.revision,
+        revision: committed.resultingRevision,
+        operationKind: 'joy_scene_write_html',
+        ...receiptExtras,
+      };
+    },
     undoEdit: async (args) => {
       const resolved = await resolveHeadForArgs(args);
       if (!resolved.ok) {
@@ -4925,7 +5445,6 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           message: 'No live MCP edit is eligible for undo at the current project revision.',
         };
       }
-      stack.pop();
       const restored = await deps.heads.commit({
         projectId,
         requestKey: `live-mcp-undo:${randomUUID().slice(0, 10)}`,
@@ -4934,6 +5453,17 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         policyDigest: 'joy-live-mcp-undo-v1',
         operationDigest: createHash('sha256').update(`undo:${head.revision}`).digest('hex'),
       });
+      stack.pop();
+      // BUG-P14-JC-06: Committing the undo creates a new head revision (`restored.resultingRevision`).
+      // Re-anchor the previous undo entry whose `appliedRevision` matched `top.baseRevision` onto
+      // `restored.resultingRevision` so sequential `joy_undo` calls cleanly unwind earlier live MCP edits.
+      const previousEntry = stack[stack.length - 1];
+      if (previousEntry && previousEntry.appliedRevision === top.baseRevision) {
+        stack[stack.length - 1] = {
+          ...previousEntry,
+          appliedRevision: restored.resultingRevision,
+        };
+      }
       deps.onHeadCommitted?.({ projectId, revision: restored.resultingRevision });
       return {
         ok: true,
@@ -4941,6 +5471,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         undoneRevision: head.revision,
         restoredBaseRevision: top.baseRevision,
         revision: restored.resultingRevision,
+        remainingUndoDepth: stack.length,
       };
     },
   };

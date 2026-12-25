@@ -1678,5 +1678,113 @@ rl.on('line', (line) => {
     await permTurn;
     // Must have fallen through to interactive permission-request instead of blindly auto-selecting rawOptions[0]
     expect(uiPerms.filter((e) => e.kind === 'permission-request')).toHaveLength(1);
+
+    // BUG-P14-JC-02: setAutoApprove(newConvId, true) pre-configures newly initialized sessions
+    // so autoApprove + auto-apply-reversible take effect on the very first turn of a new project.
+    const autoAllowScript = join(dir, 'mock-auto-allow.mjs');
+    writeFileSync(
+      autoAllowScript,
+      `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let reqId = 300;
+const pending = new Map();
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id !== undefined && msg.method === undefined) {
+    const fn = pending.get(msg.id);
+    if (fn) { pending.delete(msg.id); fn(msg.result); }
+    return;
+  }
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-auto-new' } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const pid = ++reqId;
+    pending.set(pid, () => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'sess-auto-new',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Auto-approved cleanly.' },
+          },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    });
+    send({
+      jsonrpc: '2.0',
+      id: pid,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'sess-auto-new',
+        toolCall: { toolCallId: 'tc-new-1', title: 'bash', kind: 'execute' },
+        options: [
+          { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'allow_always', name: 'Always', kind: 'allow_always' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    });
+  }
+});
+`,
+      'utf8',
+    );
+    let newProjPolicy: 'staged-proposal' | 'auto-apply-reversible' = 'staged-proposal';
+    const bridgeNewProj = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [autoAllowScript] }),
+      liveMcpBridge: () => ({
+        port: 0,
+        url: 'http://127.0.0.1:1/mcp',
+        token: 'tok',
+        writeApprovalPolicy: newProjPolicy,
+        getWriteApprovalPolicy: () => newProjPolicy,
+        setWriteApprovalPolicy: (next) => {
+          newProjPolicy = next;
+        },
+        setProposalApprovalHandler: () => {},
+        approveProposal: () => false,
+        listStagedProposals: () => [],
+        getMcpServerDescriptor: () => ({
+          type: 'http',
+          name: 'joy-media-live',
+          url: 'http://127.0.0.1:1/mcp',
+          headers: [],
+        }),
+        close: async () => {},
+      }),
+    });
+    bridges.push(bridgeNewProj);
+    bridgeNewProj.setAutoApprove?.('conv-brand-new-project', true);
+    expect(newProjPolicy).toBe('auto-apply-reversible');
+    const newProjUiPerms: AcpBridgeUiEvent[] = [];
+    const newProjRes = await bridgeNewProj.prompt(
+      {
+        requestId: 'req-new-proj-1',
+        conversationId: 'conv-brand-new-project',
+        agentId: 'grok',
+        promptText: 'run',
+      },
+      {
+        publishStreamEvent: () => {},
+        publishUiEvent: (ev) => {
+          newProjUiPerms.push(ev);
+        },
+      },
+    );
+    expect(newProjRes.stopReason).toBe('end_turn');
+    expect(newProjUiPerms.filter((e) => e.kind === 'permission-request')).toHaveLength(0);
   });
 });

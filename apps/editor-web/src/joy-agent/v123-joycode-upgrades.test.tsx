@@ -9,6 +9,7 @@ import { buildEditorContext } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from '../AgentPanel.js';
 import { DEFAULT_AGENT_POLICY } from '../agent-policy-settings.js';
+import { createAgentPresenceStore } from '../agent-presence.js';
 import { anchorPointForSurface, clampOverlayPointToSafeArea } from '../agent-presence-flight.js';
 import { EditorSession } from '../editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from '../editor-project.js';
@@ -382,7 +383,8 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     )!;
     expect(modelTrigger.getAttribute('aria-haspopup')).toBeNull();
     expect(modelTrigger.getAttribute('aria-expanded')).toBeNull();
-    expect(modelTrigger.textContent).toContain('Qwen Code');
+    expect(modelTrigger.getAttribute('aria-label')).toContain('Qwen Code');
+    expect(modelTrigger.textContent).toContain('Qwen4-Max');
     act(() => modelTrigger.click());
     expect(modelTrigger.getAttribute('aria-controls')).toBe('joy-model-quick-picker');
     const picker = activeContainer.querySelector('[data-testid="joy-model-quick-picker"]');
@@ -472,10 +474,15 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
       harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.permission').at(-1)?.payload,
     ).toEqual({ permissionId: 'perm-2', outcome: 'allow_always' });
 
-    // Clicking composer Auto Approve pill disables it with one click
+    // Clicking composer Auto Approve pill disables it with one click (stays visible in muted off-state)
     act(() => autoPill.click());
     expect(acpSelectionStore.getSnapshot()?.autoApprove).toBe(false);
-    expect(activeContainer.querySelector('[data-testid="joy-auto-approve-pill"]')).toBeNull();
+    const pillAfterDisable = activeContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-auto-approve-pill"]',
+    );
+    expect(pillAfterDisable).not.toBeNull();
+    expect(pillAfterDisable?.classList.contains('is-off')).toBe(true);
+    expect(pillAfterDisable?.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('survives AgentPanel unmount/remount (live-head reopen) without wiping the active ACP turn or dropping completion (BUG-12)', async () => {
@@ -1095,7 +1102,10 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
       harness.invokeCalls
         .filter((c) => c.channel === 'desktop.acp.set-auto-approve')
         .map((c) => c.payload),
-    ).toEqual([{ conversationId: payload.conversationId, enabled: true }]);
+    ).toEqual([
+      { conversationId: payload.conversationId, enabled: false },
+      { conversationId: payload.conversationId, enabled: true },
+    ]);
 
     // Clicking the composer Auto Approve pill mid-turn revokes immediately via desktop.acp.set-auto-approve.
     const composerPill = activeContainer.querySelector<HTMLButtonElement>(
@@ -1109,6 +1119,7 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
         .filter((c) => c.channel === 'desktop.acp.set-auto-approve')
         .map((c) => c.payload),
     ).toEqual([
+      { conversationId: payload.conversationId, enabled: false },
       { conversationId: payload.conversationId, enabled: true },
       { conversationId: payload.conversationId, enabled: false },
     ]);
@@ -1118,5 +1129,117 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     expect(
       harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.list-agents').at(-1)?.payload,
     ).toEqual({ forceRefresh: true });
+  });
+
+  it('BUG-P14-JC-02, BUG-P14-JC-03 & BUG-P14-JC-09: renders hollow off-ring vs active Auto Approve dot & persists across new projects, clamps permission preview to 140px scroll, and clears Working/Stop after turn completion despite history rollback', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const panelCss = readFileSync(resolve(here, '../AgentPanel.css'), 'utf8');
+    const composerCss = readFileSync(resolve(here, './ui/JoyComposer.css'), 'utf8');
+
+    // BUG-P14-JC-03: Command heading, meta, and payload preview are all capped at 140px with overflow-y: auto
+    // and actions stay pinned (flex: none).
+    expect(panelCss).toMatch(
+      /\.joy-code-approval-heading\s*\{[^}]*max-height:\s*140px;[^}]*overflow-y:\s*auto;[^}]*overflow-wrap:\s*anywhere;/s,
+    );
+    expect(panelCss).toMatch(
+      /\.joy-code-approval-meta\s*\{[^}]*max-height:\s*140px;[^}]*overflow-y:\s*auto;[^}]*overflow-wrap:\s*anywhere;/s,
+    );
+    expect(panelCss).toMatch(
+      /\.joy-code-approval-payload\s+pre\s*\{[^}]*max-height:\s*140px;[^}]*overflow-y:\s*auto;[^}]*overflow-wrap:\s*anywhere;/s,
+    );
+    expect(panelCss).toMatch(/\.joy-code-approval-actions\s*\{[^}]*flex:\s*none;/s);
+
+    // BUG-P14-JC-02: Unchecked Auto Approve pill uses an unmistakable hollow ring (`background: transparent; border: ...`)
+    expect(composerCss).toMatch(
+      /\.joy-composer-auto-approve-pill\.is-off\s+\.joy-composer-auto-approve-dot\s*\{[^}]*background:\s*transparent;[^}]*border:\s*1\.5px\s+solid/s,
+    );
+
+    // BUG-P14-JC-02: When Auto Approve is already enabled in acpSelectionStore and a brand-new project mounts,
+    // AgentPanel MUST immediately forward desktop.acp.set-auto-approve({ conversationId, enabled: true }).
+    const harness = installAcpBridgeMock();
+    acpSelectionStore.select({
+      agentId: 'antigravity',
+      agentName: 'Google Antigravity',
+      modelOptionId: 'gemini-helium-high',
+      modelName: 'Gemini Helium High',
+      writeApprovalPolicy: 'auto-apply-reversible',
+      autoApprove: true,
+    });
+
+    const projectA = { ...buildReferenceSpikeProject(), id: 'proj-p14-jc09' };
+    const presenceStore = createAgentPresenceStore();
+    const sessionA = new EditorSession(
+      memoryStorage(),
+      projectA,
+      INITIAL_EDITOR_PROJECT,
+    );
+    let historySeq = 10;
+    Object.defineProperty(sessionA, 'historyCursorSequence', {
+      get: () => historySeq,
+      configurable: true,
+    });
+    activeContainer = document.createElement('div');
+    document.body.appendChild(activeContainer);
+    activeRoot = createRoot(activeContainer);
+    act(() => {
+      activeRoot!.render(
+        <AgentPanel
+          project={projectA}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(projectA)}
+          onUndo={() => undefined}
+          session={sessionA}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={memoryStorage() as never}
+          agentPresenceStore={presenceStore}
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    const initialSyncCalls = harness.invokeCalls.filter(
+      (c) => c.channel === 'desktop.acp.set-auto-approve',
+    );
+    expect(initialSyncCalls.length).toBeGreaterThanOrEqual(1);
+    expect(initialSyncCalls.at(-1)?.payload).toMatchObject({ enabled: true });
+
+    const pill = activeContainer.querySelector<HTMLButtonElement>(
+      '[data-testid="joy-auto-approve-pill"]',
+    )!;
+    expect(pill.classList.contains('is-active')).toBe(true);
+    expect(pill.getAttribute('aria-pressed')).toBe('true');
+
+    // BUG-P14-JC-09: Start an ACP turn, simulate historyCursorSequence rolling back (e.g. joy_undo
+    // or live head reload dropping historyCursorSequence from 10 to 0), then complete the turn.
+    // Footer MUST clear Working status + Stop button immediately (never stay stuck!).
+    typeAndSend(activeContainer, 'Build scene and export');
+    const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt')!;
+    const payload = promptCall.payload as { requestId: string; conversationId: string };
+    expect(presenceStore.getState().status).toBe('active');
+    expect(activeContainer.querySelector('[data-agent-action="stop"]')).not.toBeNull();
+
+    // Roll back historyCursorSequence mid-turn before completion
+    historySeq = 0;
+
+    act(() => {
+      harness.emitStream({
+        requestId: payload.requestId,
+        type: 'part',
+        kind: 'text',
+        text: 'Final project report complete.',
+      });
+    });
+
+    await act(async () => {
+      harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
+      await Promise.resolve();
+    });
+
+    expect(presenceStore.getState().status).toBe('completed');
+    expect(presenceStore.getState().canStop).toBe(false);
+    expect(activeContainer.querySelector('[data-agent-action="stop"]')).toBeNull();
+    expect(activeContainer.textContent).toContain('Final project report complete.');
+    expect(activeContainer.textContent).not.toContain('Working in Google Antigravity');
   });
 });

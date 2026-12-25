@@ -103,6 +103,7 @@ const CANONICAL_DESTRUCTIVE_KINDS: ReadonlySet<string> = new Set([
   'scene.removeobject',
   'scene.deleteobject',
   'scene.deletescene',
+  'visualobject.remove',
   'asset.remove',
   'asset.delete',
   'project.purge',

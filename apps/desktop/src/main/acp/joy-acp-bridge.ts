@@ -1388,6 +1388,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
             },
           });
 
+      const resolvedAutoApprove = autoApproveByConversation.get(conversationId) === true;
       entryRef = {
         conversationId,
         agentId,
@@ -1399,8 +1400,10 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         activeSink: null,
         activeIdentity: null,
         activeRequestId: null,
-        autoApprove: autoApproveByConversation.get(conversationId) === true,
-        writeApprovalPolicy: writePolicyByConversation.get(conversationId) ?? 'staged-proposal',
+        autoApprove: resolvedAutoApprove,
+        writeApprovalPolicy:
+          writePolicyByConversation.get(conversationId) ??
+          (resolvedAutoApprove ? 'auto-apply-reversible' : 'staged-proposal'),
         lastAppliedConfigOptions: new Map<string, string>(),
         lastInjectedHeaderKey: null,
         seq: 0,
@@ -2832,9 +2835,14 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
 
     setAutoApprove(conversationId: string, enabled: boolean): void {
       autoApproveByConversation.set(conversationId, enabled);
+      writePolicyByConversation.set(
+        conversationId,
+        enabled ? 'auto-apply-reversible' : 'staged-proposal',
+      );
       const entry = conversations.get(conversationId);
       if (entry) {
         entry.autoApprove = enabled;
+        entry.writeApprovalPolicy = enabled ? 'auto-apply-reversible' : 'staged-proposal';
       }
       options
         .liveMcpBridge?.()

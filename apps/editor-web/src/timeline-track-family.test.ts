@@ -108,8 +108,11 @@ describe('professional timeline track families', () => {
     ).toBeUndefined();
   });
 
-  it('reorders audio tracks atomically while keeping visual tracks at higher composition-wide order', () => {
-    const tracks = [track('V1', 2, 'visual'), track('A1', 1, 'audio'), track('A2', 0, 'audio')];
+  it('reorders audio tracks atomically while keeping visual tracks at higher composition-wide order (BUG-P14-JC-08 ascending audio order)', () => {
+    const tracks = [track('V1', 2, 'visual'), track('A1', 0, 'audio'), track('A2', 1, 'audio')];
+    expect(
+      sortTracksForTimelineDisplay(tracks).map((item) => item.id),
+    ).toEqual(['V1', 'A1', 'A2']);
     expect(
       buildTimelineTrackReorderTransaction({
         compositionId: 'root',
@@ -125,8 +128,8 @@ describe('professional timeline track families', () => {
           payload: {
             orders: [
               { trackId: 'V1', newOrder: 2 },
-              { trackId: 'A2', newOrder: 1 },
-              { trackId: 'A1', newOrder: 0 },
+              { trackId: 'A2', newOrder: 0 },
+              { trackId: 'A1', newOrder: 1 },
             ],
           },
         },
@@ -150,12 +153,12 @@ describe('professional timeline track families', () => {
     expect(professionalTrackLabel(tracks, 'missing')).toBeUndefined();
   });
 
-  it('ignores stale auto-generated default names like "Audio 2" or "Visual 1" when reordered to A1/V1 (BUG-10 / V122-01)', () => {
+  it('ignores stale auto-generated default names like "Audio 2" or "Visual 1" when reordered to A1/V1 (BUG-10 / V122-01 / BUG-P14-JC-08)', () => {
     const tracks = [
       { ...track('Vtop', 3, 'visual'), name: 'Visual 1' },
       { ...track('Vmid', 2, 'visual'), name: 'Visual 2' },
-      { ...track('A2', 1, 'audio'), name: 'Audio 2' },
-      { ...track('A1', 0, 'audio'), name: 'Audio 1' },
+      { ...track('A2', 0, 'audio'), name: 'Audio 2' },
+      { ...track('A1', 1, 'audio'), name: 'Audio 1' },
     ];
     expect(professionalTrackLabel(tracks, 'Vmid')).toBe('V1');
     expect(professionalTrackLabel(tracks, 'Vtop')).toBe('V2');

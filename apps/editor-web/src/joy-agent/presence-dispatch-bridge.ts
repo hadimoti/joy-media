@@ -358,13 +358,15 @@ export function createJoyAgentPresenceBridge(
       },
     ];
 
+    const effectiveRevision =
+      store && isOwnedRun() ? Math.max(input.revision, store.getState().revision) : input.revision;
     const event: JoyAgentPresenceEvent = {
       protocolVersion: 1,
       projectId,
       runId,
       seq,
       at,
-      revision: input.revision,
+      revision: effectiveRevision,
       kind,
       phase: input.phase,
       targets,

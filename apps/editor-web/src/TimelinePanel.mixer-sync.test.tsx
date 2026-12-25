@@ -36,8 +36,8 @@ describe('BUG-04: TimelinePanel Audio Mixer track display parity & Mute/Solo com
   it('orders mixer track strips identically to the Timeline gutter and dispatches setTrackMuted / setTrackSolo commands', async () => {
     const base = emptySpikeProject({ trackCount: 1, durationUs: 30_000_000 });
     const comp = base.compositions.root!;
-    // Unsorted storage array: V-bottom (order 2), V-top (order 3), A-bottom (order 0), A-top (order 1)
-    // Display order in Timeline gutter is: V-top (V2), V-bottom (V1), A-top (A1), A-bottom (A2)
+    // Unsorted storage array: V-bottom (order 2), V-top (order 3), A1 (order 0), A2 (order 1)
+    // Display order in Timeline gutter is: V-top (V2), V-bottom (V1), A1 (order 0), A2 (order 1)
     const project = {
       ...base,
       compositions: {
@@ -148,7 +148,7 @@ describe('BUG-04: TimelinePanel Audio Mixer track display parity & Mute/Solo com
     const strips = Array.from(
       container.querySelectorAll<HTMLElement>('.timeline-mixer-track-strip'),
     );
-    expect(strips.map((el) => el.dataset.trackId)).toEqual(['v-high', 'v-low', 'a-high', 'a-low']);
+    expect(strips.map((el) => el.dataset.trackId)).toEqual(['v-high', 'v-low', 'a-low', 'a-high']);
     expect(
       strips.map((el) => el.querySelector('.timeline-mixer-track-badge')?.textContent),
     ).toEqual(['V2', 'V1', 'A1', 'A2']);
@@ -156,10 +156,10 @@ describe('BUG-04: TimelinePanel Audio Mixer track display parity & Mute/Solo com
     // Clicking Mute and Solo inside the Audio Mixer must dispatch durable timeline commands
     // so playback audibility, gutter toggles, Undo/Redo, and SQLite persistence stay synced.
     const muteA1 = container.querySelector<HTMLButtonElement>(
-      '[data-testid="timeline-mixer-track-mute-a-high"]',
+      '[data-testid="timeline-mixer-track-mute-a-low"]',
     );
     const soloA1 = container.querySelector<HTMLButtonElement>(
-      '[data-testid="timeline-mixer-track-solo-a-high"]',
+      '[data-testid="timeline-mixer-track-solo-a-low"]',
     );
     expect(muteA1).not.toBeNull();
     expect(soloA1).not.toBeNull();
@@ -172,11 +172,11 @@ describe('BUG-04: TimelinePanel Audio Mixer track display parity & Mute/Solo com
     expect(dispatched.flatMap((tx) => tx.commands)).toEqual([
       {
         type: 'timeline.setTrackMuted',
-        payload: { compositionId: 'root', trackId: 'a-high', muted: true },
+        payload: { compositionId: 'root', trackId: 'a-low', muted: true },
       },
       {
         type: 'timeline.setTrackSolo',
-        payload: { compositionId: 'root', trackId: 'a-high', solo: true },
+        payload: { compositionId: 'root', trackId: 'a-low', solo: true },
       },
     ]);
   });

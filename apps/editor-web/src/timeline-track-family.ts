@@ -92,8 +92,9 @@ export function canPlaceTimelineElement(
 
 /**
  * UI invariant: the first visual row is the top composited layer and all audio
- * rows follow the visual stack. Existing renderer order is bottom-to-top, so
- * visual rows intentionally display in descending `Track.order`.
+ * rows follow the visual stack. Existing renderer order is bottom-to-top for
+ * visual layers (descending `Track.order`: V2 above V1), while audio rows follow
+ * top-to-bottom NLE order (ascending `Track.order`: A1=0 above A2=1).
  */
 export function sortTracksForTimelineDisplay(
   tracks: readonly Track[],
@@ -103,6 +104,9 @@ export function sortTracksForTimelineDisplay(
     const leftFamily = timelineTrackFamily(left, elementKinds);
     const rightFamily = timelineTrackFamily(right, elementKinds);
     if (leftFamily !== rightFamily) return leftFamily === 'visual' ? -1 : 1;
+    if (leftFamily === 'audio') {
+      return left.order - right.order || left.id.localeCompare(right.id);
+    }
     return right.order - left.order || left.id.localeCompare(right.id);
   });
 }
@@ -247,14 +251,21 @@ export function buildTimelineTrackReorderTransaction(input: {
   const displayed = sortTracksForTimelineDisplay(input.tracks, elementKinds).filter(
     (track) => timelineTrackFamily(track, elementKinds) !== family,
   );
-  const deck =
-    family === 'visual' ? [...reorderedFamily, ...displayed] : [...displayed, ...reorderedFamily];
-  // Track.order remains composition-wide: index 0 is the bottom-most audio row
-  // and the last index is the top-most visual row.
-  const orders = deck.map((track, index) => ({
-    trackId: track.id,
-    newOrder: deck.length - 1 - index,
-  }));
+  const visualDisplay = family === 'visual' ? reorderedFamily : displayed;
+  const audioDisplay = family === 'audio' ? reorderedFamily : displayed;
+  // Track.order remains composition-wide contiguous from 0..N-1:
+  // audio tracks occupy 0..audioCount-1 ascending (A1=0 top, A2=1 below) and
+  // visual tracks occupy audioCount..N-1 descending (top visual = highest order).
+  const orders = [
+    ...visualDisplay.map((track, index) => ({
+      trackId: track.id,
+      newOrder: audioDisplay.length + visualDisplay.length - 1 - index,
+    })),
+    ...audioDisplay.map((track, index) => ({
+      trackId: track.id,
+      newOrder: index,
+    })),
+  ];
   if (
     orders.every(
       (entry) => input.tracks.find((track) => track.id === entry.trackId)?.order === entry.newOrder,

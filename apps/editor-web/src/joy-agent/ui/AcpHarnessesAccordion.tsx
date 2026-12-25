@@ -675,7 +675,13 @@ export function AcpHarnessesAccordion({
                                           : {}),
                                       }
                                     : {}),
-                                  writeApprovalPolicy: writePolicy,
+                                  writeApprovalPolicy:
+                                    activeAcpSelection?.autoApprove === true
+                                      ? 'auto-apply-reversible'
+                                      : writePolicy,
+                                  ...(activeAcpSelection?.autoApprove === true
+                                    ? { autoApprove: true }
+                                    : {}),
                                 })
                               }
                             >

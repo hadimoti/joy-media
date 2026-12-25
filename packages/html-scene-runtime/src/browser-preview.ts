@@ -335,6 +335,8 @@ export function createOpenFilmScenePreviewHost(options: {
 
   const descriptor = createOpenFilmIframeDescriptor(entryHtml, {
     transparentBackground: options.scene.transparentBackground,
+    inlineFiles: options.scene.inlineFiles,
+    entryPath: options.scene.entryPath,
   });
   const iframe = document.createElement('iframe');
   iframe.setAttribute('sandbox', descriptor.sandbox);

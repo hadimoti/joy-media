@@ -541,4 +541,32 @@ describe('ProjectLibrary New project asks for the format first', () => {
     await click(query<HTMLButtonElement>('.new-project-reset-location-btn')!);
     expect(location?.textContent).toBe('Default project folder');
   });
+
+  it('BUG-P14-JC-01: Format cards expose visible role="radio" buttons with aria-label, aria-describedby, aria-checked, zero hidden radio inputs, and keyboard Arrow/Space selection', async () => {
+    await renderCreate(vi.fn());
+    await openNewProjectForm();
+
+    const radiogroup = query<HTMLElement>('.new-project-format-grid[role="radiogroup"]');
+    expect(radiogroup).not.toBeNull();
+    expect(radiogroup?.getAttribute('aria-labelledby')).toBe('new-project-format-legend');
+
+    const youtube = formatRadio('youtube-16-9');
+    const reels = formatRadio('reels-9-16');
+    expect(youtube.getAttribute('aria-label')).toBe('YouTube 16:9');
+    expect(reels.getAttribute('aria-label')).toBe('Reels and Shorts 9:16');
+    expect(reels.getAttribute('aria-describedby')).toBe('new-project-format-detail-reels-9-16');
+    expect(query('#new-project-format-detail-reels-9-16')?.textContent).toContain('1080×1920');
+    expect(reels.querySelector('input[type="radio"]')).toBeNull();
+
+    await act(async () => {
+      youtube.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(reels.getAttribute('aria-checked')).toBe('true');
+    expect(youtube.getAttribute('aria-checked')).toBe('false');
+
+    await act(async () => {
+      youtube.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    expect(youtube.getAttribute('aria-checked')).toBe('true');
+  });
 });

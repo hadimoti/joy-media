@@ -127,6 +127,35 @@ interface VideoResource {
 
 const MAX_CAPTURE_PIXELS = 1_920 * 1_080;
 
+function isAgentHtmlSceneBoundToLiveClip(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  object: VisualObjectV1,
+): boolean {
+  if (object.kind !== 'html-scene') return true;
+  const boundClipIds = new Set<string>();
+  const rawBindings = project.pluginData?.['joy.clipObjects'];
+  if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+    for (const [clipId, candidate] of Object.entries(rawBindings as Record<string, unknown>)) {
+      if (candidate === object.id) boundClipIds.add(clipId);
+    }
+  }
+  for (const item of project.universalTimeline?.items ?? []) {
+    if (item.source.kind === 'object' && item.source.id === object.id) {
+      boundClipIds.add(item.id.split(':object:')[0]!);
+    }
+  }
+  if (boundClipIds.size === 0) return false;
+  for (const comp of Object.values(timeline.compositions)) {
+    for (const track of comp.tracks) {
+      for (const clip of track.clips) {
+        if (boundClipIds.has(clip.id)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Builds one saved-project capture session. The renderer is opened on the first sample. */
 export function createIsolatedCompositionCapture(
   input: IsolatedCompositionCaptureInput,
@@ -331,16 +360,18 @@ export function createIsolatedCompositionCapture(
       timeUs,
     });
     const resolved: ResolvedObject[] = Object.values(objectsById)
-      .filter((object) =>
-        isBoundObjectActive(
-          visualProject,
-          object.id,
-          timeUs,
-          hidden,
-          timelineProject,
-          occurrences,
-          seedBindings,
-        ),
+      .filter(
+        (object) =>
+          isAgentHtmlSceneBoundToLiveClip(visualProject, timelineProject, object) &&
+          isBoundObjectActive(
+            visualProject,
+            object.id,
+            timeUs,
+            hidden,
+            timelineProject,
+            occurrences,
+            seedBindings,
+          ),
       )
       .map((object) => ({
         object,
@@ -500,6 +531,7 @@ export function createIsolatedCompositionCapture(
     const scenes = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'html-scene' &&
+        isAgentHtmlSceneBoundToLiveClip(visualProject, timelineProject, object) &&
         isBoundObjectActive(
           visualProject,
           object.id,
@@ -517,6 +549,13 @@ export function createIsolatedCompositionCapture(
         height,
         signal,
         variables: seedSceneVariables(visualProject),
+        agentHtmlScenes: (
+          visualProject as {
+            readonly agentHtmlScenes?: Parameters<
+              typeof sceneCache.captureFull
+            >[2]['agentHtmlScenes'];
+          }
+        ).agentHtmlScenes,
       });
       assertOpen(signal);
       if (captured.size !== scenes.length) throw new Error('HTML scene capture is incomplete');

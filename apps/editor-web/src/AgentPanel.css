@@ -70,6 +70,9 @@
   font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.38;
+  max-height: 140px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -96,6 +99,9 @@
   gap: 0.28rem;
   margin: 0;
   padding: 0.5rem 0.6rem;
+  max-height: 140px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
   border-radius: 7px;
   background: rgba(0, 0, 0, 0.28);
@@ -153,14 +159,16 @@
   font-family: var(--joy-font-mono, monospace);
   font-size: 0.75rem;
   line-height: 1.45;
-  max-height: 150px;
-  overflow: auto;
+  max-height: 140px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .joy-code-approval-actions {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
@@ -211,10 +219,12 @@
 }
 
 .joy-composer-auto-approve-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
   border-radius: 999px;
   background: #e5be5c;
+  box-shadow: 0 0 6px rgba(229, 190, 92, 0.65);
 }
 
 /* ─── Actionable session save conflict banner buttons ─── */

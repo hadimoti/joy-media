@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { starterManifest } from './template.js';
 import {
+  createOpenFilmIframeDescriptor,
   createSandboxedIframeDescriptor,
   ScenePreviewSession,
   validateScenePreviewEvent,
@@ -284,4 +285,30 @@ describe('HTML scene capture text metrics', () => {
       }
     },
   );
+
+  it('inlines relative openfilm-0.1 CSS, JS, and SVG sidecar files into srcDoc for sandboxed preview and export', () => {
+    const html = [
+      '<!doctype html><html><head>',
+      '<link rel="stylesheet" href="css/styles.css">',
+      '</head><body>',
+      '<img src="./icon.svg" alt="mark">',
+      '<script src="app.js"></script>',
+      '</body></html>',
+    ].join('');
+    const descriptor = createOpenFilmIframeDescriptor(html, {
+      transparentBackground: true,
+      entryPath: 'index.html',
+      inlineFiles: {
+        'index.html': html,
+        'css/styles.css': 'body { color: #16C784; }',
+        'app.js': 'window.film = { frame(t) { return t; } };',
+        'icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      },
+    });
+    expect(descriptor.srcDoc).toContain('<style data-joy-inline-href="css/styles.css">body { color: #16C784; }</style>');
+    expect(descriptor.srcDoc).toContain('src="data:text/javascript;base64,');
+    expect(descriptor.srcDoc).toContain('src="data:image/svg+xml;base64,');
+    expect(descriptor.srcDoc).not.toContain('<link ');
+    expect(descriptor.srcDoc).not.toContain('src="app.js"');
+  });
 });

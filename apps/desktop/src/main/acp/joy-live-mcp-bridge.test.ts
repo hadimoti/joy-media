@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDesktopSkillCoordinator,
@@ -1706,10 +1709,11 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       expect(visA1['family']).toBe('audio');
       expect(visA2['kind']).toBe('audio');
       expect(visA2['family']).toBe('audio');
-      expect(Number(tlA1['order'])).toBeGreaterThan(Number(tlA2['order']));
-      expect(Number(tlA2['order'])).toBeGreaterThanOrEqual(0);
-      expect(Number(visA1['order'])).toBeGreaterThan(Number(visA2['order']));
-      expect(Number(visA2['order'])).toBeGreaterThanOrEqual(0);
+      // BUG-P14-JC-08: Audio tracks append in ascending order (A1=0, A2=1) without bumping A1.
+      expect(Number(tlA1['order'])).toBe(0);
+      expect(Number(tlA2['order'])).toBe(1);
+      expect(Number(visA1['order'])).toBe(0);
+      expect(Number(visA2['order'])).toBe(1);
       // Persisted wire format keeps clip.kind='video' discriminant while universalTimeline,
       // visual.assets, and joy_project_inspect project true kind='audio' (aligned with v0/v1 schema).
       expect((tlA1['clips'] as Array<Record<string, unknown>>)[0]!['kind']).toBe('video');
@@ -3216,5 +3220,397 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
         controller.signal,
       ),
     ).rejects.toThrow(/Duplicate operation id/i);
+  });
+
+  it('BUG-P14-JC-04..08: persists openfilm-0.1 scene documents, cleans up orphaned visualObjects on timeline.removeClip, supports multi-step joy_undo, handles joy_scene_write_html over HTTP MCP, and appends audio tracks at maxAudioOrder + 1', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'joy-p14-fixes-'));
+    try {
+      const sceneDir = join(tmpRoot, 'v123-captions-scene');
+      mkdirSync(sceneDir, { recursive: true });
+      const largeCss = `/* ${'a'.repeat(600 * 1024)} */\n.caption { color: #f2c94c; }`;
+      writeFileSync(join(sceneDir, 'styles.css'), largeCss, 'utf8');
+      writeFileSync(
+        join(sceneDir, 'scene.json'),
+        JSON.stringify({ id: 'v123-captions', title: 'V123 Captions', fps: 30 }),
+        'utf8',
+      );
+      writeFileSync(
+        join(sceneDir, 'index.html'),
+        '<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head><body><h1>Price of Noise</h1></body></html>',
+        'utf8',
+      );
+
+      const projectId = 'proj-p14-jc';
+      let revCounter = 0;
+      let currentHead = {
+        projectId,
+        revision: 'rev-0',
+        bundle: {
+          timeline: {
+            id: projectId,
+            rootCompositionId: 'comp-main',
+            compositions: {
+              'comp-main': {
+                id: 'comp-main',
+                width: 1080,
+                height: 1920,
+                frameRate: { num: 30, den: 1 },
+                durationUs: 10_000_000,
+                tracks: [
+                  {
+                    id: 'track-v1',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'V1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                  {
+                    id: 'track-a1',
+                    kind: 'video',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+          },
+          visual: {
+            schemaVersion: 1,
+            id: projectId,
+            title: 'P14 Fixes',
+            updatedAt: '2026-12-25T00:00:00.000Z',
+            rootCompositionId: 'comp-main',
+            compositions: {
+              'comp-main': {
+                id: 'comp-main',
+                name: 'Main',
+                width: 1080,
+                height: 1920,
+                pixelAspectRatio: { num: 1, den: 1 },
+                frameRate: { num: 30, den: 1 },
+                durationUs: 10_000_000,
+                tracks: [
+                  {
+                    id: 'track-v1',
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'V1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                  {
+                    id: 'track-a1',
+                    kind: 'audio',
+                    family: 'audio',
+                    name: 'Audio 1',
+                    order: 0,
+                    enabled: true,
+                    clips: [],
+                  },
+                ],
+              },
+            },
+            timelineTrackDeck: {
+              schemaVersion: 1,
+              rows: [
+                {
+                  compositionId: 'comp-main',
+                  trackId: 'track-v1',
+                  family: 'visual',
+                  name: 'V1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                },
+                {
+                  compositionId: 'comp-main',
+                  trackId: 'track-a1',
+                  family: 'audio',
+                  name: 'Audio 1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                },
+              ],
+            },
+            assets: {},
+            visualObjects: {},
+            variables: {},
+            markers: [],
+            captionDocuments: {},
+            pluginData: {},
+            universalTimeline: { schemaVersion: 1, items: [] },
+          },
+        },
+      };
+
+      const coordinator = createDesktopSkillCoordinator();
+      coordinator.bindWindow({
+        windowId: 214,
+        title: 'JOY Media — P14 Fixes',
+        projectId,
+        workspaceState: 'Writable',
+        browserWindow: createMockWindow(),
+      });
+
+      const execRpc = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: tmpRoot,
+        resolveProjectFolderRoot: () => join(tmpRoot, 'p14.joyproj'),
+        heads: {
+          readHead: async () => currentHead as LiveProjectHeadLike,
+          commit: async (req) => {
+            const bundle = req.bundle as { visual: unknown; timeline: unknown };
+            expect(validateJoyProjectV1(bundle.visual)).toEqual([]);
+            expect(validateSpikeProject(bundle.timeline as never)).toEqual([]);
+            revCounter += 1;
+            const nextRev = `rev-${revCounter}`;
+            currentHead = {
+              ...currentHead,
+              revision: nextRev,
+              bundle: req.bundle as typeof currentHead.bundle,
+            };
+            return { resultingRevision: nextRev };
+          },
+        },
+      });
+      const controller = new AbortController();
+
+      // BUG-P14-JC-04: scene.importAndPlace fails closed when missing both html and path
+      await expect(
+        execRpc.applyEdit(
+          { operation: { kind: 'scene.importAndPlace', title: 'Missing source' } },
+          controller.signal,
+        ),
+      ).rejects.toThrow(/requires non-empty inline "html" or a valid/i);
+
+      // BUG-P14-JC-04: scene.importAndPlace via `path` alias reads scene.json + >512KB sidecar CSS
+      // and persists a complete openfilm-0.1 record in visual.agentHtmlScenes.
+      const edit1 = await execRpc.applyEdit(
+        {
+          idempotencyKey: 'p14-scene-import',
+          operation: {
+            kind: 'scene.importAndPlace',
+            path: sceneDir,
+            startUs: 0,
+            durationUs: 5_000_000,
+          },
+        },
+        controller.signal,
+      );
+      expect(edit1['ok']).toBe(true);
+      const sceneClipId = String(edit1['clipId']);
+      const sceneObjectId = String(edit1['objectId']);
+      const sceneId = String(edit1['sceneId']);
+      expect(sceneId).toBe('v123-captions');
+      const visualAfterImport = currentHead.bundle.visual as Record<string, unknown>;
+      const storedScenes = visualAfterImport['agentHtmlScenes'] as Record<
+        string,
+        {
+          runtime: string;
+          entryPath: string;
+          inlineFiles: Record<string, string>;
+        }
+      >;
+      expect(storedScenes['v123-captions']?.runtime).toBe('openfilm-0.1');
+      expect(storedScenes['v123-captions']?.inlineFiles['index.html']).toContain('Price of Noise');
+      expect(storedScenes['v123-captions']?.inlineFiles['styles.css']?.length).toBeGreaterThan(
+        600 * 1024,
+      );
+
+      // BUG-P14-JC-08: timeline.addTrack({ family: "audio" }) appends at maxAudioOrder + 1
+      // across timeline, visual, and timelineTrackDeck without bumping Audio 1 from order 0.
+      const edit2 = await execRpc.applyEdit(
+        {
+          idempotencyKey: 'p14-add-a2',
+          operation: { kind: 'timeline.addTrack', trackId: 'track-a2', name: 'Audio 2', family: 'audio' },
+        },
+        controller.signal,
+      );
+      expect(edit2['ok']).toBe(true);
+      expect(edit2['order']).toBe(1);
+      const tlTracks = currentHead.bundle.timeline.compositions['comp-main'].tracks;
+      const visTracks = currentHead.bundle.visual.compositions['comp-main'].tracks;
+      const deckRows = currentHead.bundle.visual.timelineTrackDeck.rows;
+      expect(tlTracks.find((t) => t.id === 'track-a1')?.order).toBe(0);
+      expect(tlTracks.find((t) => t.id === 'track-a2')?.order).toBe(1);
+      expect(visTracks.find((t) => t.id === 'track-a1')?.order).toBe(0);
+      expect(visTracks.find((t) => t.id === 'track-a2')?.order).toBe(1);
+      expect(deckRows.find((r) => r.trackId === 'track-a1')?.order).toBe(0);
+      expect(deckRows.find((r) => r.trackId === 'track-a2')?.order).toBe(1);
+
+      // BUG-P14-JC-05: timeline.removeClip cleans up unreferenced html-scene visualObject + clipObjects
+      const edit3 = await execRpc.applyEdit(
+        {
+          idempotencyKey: 'p14-remove-scene-clip',
+          operation: { kind: 'timeline.removeClip', clipId: sceneClipId },
+        },
+        controller.signal,
+      );
+      expect(edit3['ok']).toBe(true);
+      expect(edit3['removedObjectIds']).toEqual([sceneObjectId]);
+      expect(
+        Object.hasOwn(currentHead.bundle.visual.visualObjects as Record<string, unknown>, sceneObjectId),
+      ).toBe(false);
+      expect(
+        Object.hasOwn(
+          ((currentHead.bundle.visual.pluginData as Record<string, Record<string, string>>)[
+            'joy.clipObjects'
+          ] ?? {}),
+          sceneClipId,
+        ),
+      ).toBe(false);
+
+      // BUG-P14-JC-06: Sequential joy_undo calls unwind edit3 -> edit2 -> edit1 cleanly
+      // across newly minted undo revisions (never NOTHING_TO_UNDO after 1 revert).
+      const undo1 = await execRpc.undoEdit({}, controller.signal);
+      expect(undo1['ok']).toBe(true);
+      expect(
+        Object.hasOwn(currentHead.bundle.visual.visualObjects as Record<string, unknown>, sceneObjectId),
+      ).toBe(true);
+      const undo2 = await execRpc.undoEdit({}, controller.signal);
+      expect(undo2['ok']).toBe(true);
+      expect(
+        currentHead.bundle.timeline.compositions['comp-main'].tracks.some((t) => t.id === 'track-a2'),
+      ).toBe(false);
+      const undo3 = await execRpc.undoEdit({}, controller.signal);
+      expect(undo3['ok']).toBe(true);
+      expect(
+        Object.hasOwn(currentHead.bundle.visual.visualObjects as Record<string, unknown>, sceneObjectId),
+      ).toBe(false);
+      const undo4 = await execRpc.undoEdit({}, controller.signal);
+      expect(undo4).toMatchObject({ ok: false, code: 'NOTHING_TO_UNDO' });
+
+      // BUG-P14-JC-07: joy_scene_write_html over HTTP MCP executes writeHtmlScene cleanly
+      // (never falls through to joy_edit's "requires operation or operations" error).
+      const bridge = await startJoyLiveMcpBridge({
+        coordinator,
+        rpc: execRpc,
+        writeApprovalPolicy: 'auto-apply-reversible',
+      });
+      try {
+        const writeRes = await rpcCall(bridge, {
+          jsonrpc: '2.0',
+          id: 77,
+          method: 'tools/call',
+          params: {
+            name: 'joy_scene_write_html',
+            arguments: {
+              sceneId: 'hero-3d-scene',
+              title: 'Hero 3D Scene',
+              html: '<!doctype html><html><body><canvas id="gl"></canvas></body></html>',
+              width: 1080,
+              height: 1920,
+              fps: 30,
+              durationUs: 6_000_000,
+            },
+          },
+        });
+        expect((writeRes.json['result'] as { isError?: boolean }).isError).not.toBe(true);
+        const writePayload = JSON.parse(
+          (writeRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as Record<string, unknown>;
+        expect(writePayload).toMatchObject({
+          ok: true,
+          operationKind: 'joy_scene_write_html',
+          sceneId: 'hero-3d-scene',
+          title: 'Hero 3D Scene',
+          contentRevision: 1,
+        });
+        const scenesAfterWrite = (currentHead.bundle.visual as Record<string, unknown>)[
+          'agentHtmlScenes'
+        ] as Record<string, { runtime: string; contentRevision: number }>;
+        expect(scenesAfterWrite['hero-3d-scene']?.runtime).toBe('openfilm-0.1');
+        expect(scenesAfterWrite['hero-3d-scene']?.contentRevision).toBe(1);
+
+        // Updating the same sceneId increments contentRevision in-place without duplicating clips
+        const updateRes = await rpcCall(bridge, {
+          jsonrpc: '2.0',
+          id: 78,
+          method: 'tools/call',
+          params: {
+            name: 'joy_scene_write_html',
+            arguments: {
+              sceneId: 'hero-3d-scene',
+              title: 'Hero 3D Scene v2',
+              html: '<!doctype html><html><body><canvas id="gl2"></canvas></body></html>',
+            },
+          },
+        });
+        const updatePayload = JSON.parse(
+          (updateRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as Record<string, unknown>;
+        expect(updatePayload).toMatchObject({ ok: true, sceneId: 'hero-3d-scene', contentRevision: 2 });
+        const scenesAfterUpdate = (currentHead.bundle.visual as Record<string, unknown>)[
+          'agentHtmlScenes'
+        ] as Record<string, { durationUs: number; fps: number; contentRevision: number }>;
+        expect(scenesAfterUpdate['hero-3d-scene']?.durationUs).toBe(6_000_000);
+        expect(scenesAfterUpdate['hero-3d-scene']?.contentRevision).toBe(2);
+
+        const htmlObjs = Object.values(
+          currentHead.bundle.visual.visualObjects as Record<string, { id: string; kind: string; agentSceneId?: string }>,
+        ).filter((o) => o.kind === 'html-scene' && o.agentSceneId === 'hero-3d-scene');
+        expect(htmlObjs).toHaveLength(1);
+
+        // Carbon P0 #2: visualObject.remove is classified destructive, and once approved it prunes
+        // universalTimeline.items & clip bindings cleanly without dangling references
+        const stagedRemoveRes = await rpcCall(bridge, {
+          jsonrpc: '2.0',
+          id: 79,
+          method: 'tools/call',
+          params: {
+            name: 'joy_edit',
+            arguments: {
+              operation: {
+                kind: 'visualObject.remove',
+                objectId: htmlObjs[0]!.id,
+              },
+            },
+          },
+        });
+        const stagedRemovePayload = JSON.parse(
+          (stagedRemoveRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as Record<string, unknown>;
+        expect(stagedRemovePayload).toMatchObject({ staged: true, destructive: true });
+        const approvedProposalId = String(stagedRemovePayload['proposalId']);
+        bridge.approveProposal(approvedProposalId);
+
+        const removeObjRes = await rpcCall(bridge, {
+          jsonrpc: '2.0',
+          id: 80,
+          method: 'tools/call',
+          params: {
+            name: 'joy_edit',
+            arguments: {
+              approvedProposalId,
+              operation: {
+                kind: 'visualObject.remove',
+                objectId: htmlObjs[0]!.id,
+              },
+            },
+          },
+        });
+        const removeObjPayload = JSON.parse(
+          (removeObjRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+        ) as Record<string, unknown>;
+        expect(removeObjPayload).toMatchObject({ ok: true, operationKind: 'visualObject.remove' });
+        const utItems = (
+          (currentHead.bundle.visual.universalTimeline as { items?: Array<{ source?: { kind?: string; id?: string } }> })
+            ?.items ?? []
+        );
+        expect(utItems.some((item) => item.source?.id === htmlObjs[0]!.id)).toBe(false);
+        expect(Object.hasOwn(currentHead.bundle.visual.visualObjects, htmlObjs[0]!.id)).toBe(false);
+      } finally {
+        await bridge.close();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

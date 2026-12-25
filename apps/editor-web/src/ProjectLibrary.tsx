@@ -1004,18 +1004,27 @@ export function ProjectLibrary({
             </div>
 
             <fieldset className="new-project-formats" disabled={creationBusy}>
-              <legend>Format</legend>
-              <div className="new-project-format-grid" role="radiogroup" aria-label="Format">
+              <legend id="new-project-format-legend">Format</legend>
+              <div
+                className="new-project-format-grid"
+                role="radiogroup"
+                aria-label="Format"
+                aria-labelledby="new-project-format-legend"
+              >
                 {NEW_PROJECT_FORMATS.map((choice, index) => {
                   const selected = choice.id === formatId;
                   const isCustom = choice.size === undefined;
                   const shape = choice.size ?? CUSTOM_DEFAULT_CANVAS;
+                  const detailId = `new-project-format-detail-${choice.id}`;
                   return (
                     <button
                       key={choice.id}
+                      id={`new-project-format-${choice.id}`}
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      aria-label={choice.label}
+                      aria-describedby={detailId}
                       data-format-id={choice.id}
                       tabIndex={selected ? 0 : -1}
                       disabled={creationBusy}
@@ -1025,6 +1034,12 @@ export function ProjectLibrary({
                         setCreateError(undefined);
                       }}
                       onKeyDown={(event) => {
+                        if (event.key === ' ' || event.key === 'Enter') {
+                          event.preventDefault();
+                          setFormatId(choice.id);
+                          setCreateError(undefined);
+                          return;
+                        }
                         const delta =
                           event.key === 'ArrowRight' || event.key === 'ArrowDown'
                             ? 1
@@ -1057,7 +1072,7 @@ export function ProjectLibrary({
                         />
                       </span>
                       <span className="new-project-format-name">{choice.label}</span>
-                      <span className="new-project-format-detail">
+                      <span id={detailId} className="new-project-format-detail">
                         {isCustom
                           ? 'Set your own size'
                           : `${shape.width}×${shape.height} · ${newProjectPresetLabel(choice)}`}

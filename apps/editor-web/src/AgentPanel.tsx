@@ -2828,12 +2828,17 @@ export function AgentPanel({
     [],
   );
   useEffect(() => {
-    const currentEnabled = activeAcpSelection?.autoApprove === true;
-    const prevEnabled = prevAcpAutoApproveRef.current;
+    if (activeAcpSelection === null) {
+      prevAcpAutoApproveRef.current = undefined;
+      return;
+    }
+    const currentEnabled = activeAcpSelection.autoApprove === true;
     prevAcpAutoApproveRef.current = currentEnabled;
-    if (prevEnabled === undefined || prevEnabled === currentEnabled) return;
+    // BUG-P14-JC-02: Unconditionally sync active autoApprove state (both true and false)
+    // so liveMcpBridge never retains a stale policy across conversation/project switches;
+    // lastSyncedAcpAutoApproveRef deduplicates identical (conversationId, enabled) calls.
     syncAcpAutoApproveToDesktop(activeThread?.id, currentEnabled);
-  }, [activeAcpSelection?.autoApprove, activeThread?.id, syncAcpAutoApproveToDesktop]);
+  }, [activeAcpSelection, activeThread?.id, syncAcpAutoApproveToDesktop]);
   const [acpCatalogAgents, setAcpCatalogAgents] = useState<readonly AcpInstalledAgentInfo[]>(
     () => getCachedAcpInstalledAgents() ?? [],
   );
@@ -2874,7 +2879,7 @@ export function AgentPanel({
     ? 'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to resume edits.'
     : readinessText;
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
-    QuickPickerSelectionCommit | undefined
+    (QuickPickerSelectionCommit & { readonly displayLabel?: string | undefined }) | undefined
   >(undefined);
   const [lastAttachmentDelivery, setLastAttachmentDelivery] = useState<
     TurnAttachmentDeliverySummary | undefined
@@ -5941,6 +5946,7 @@ export function AgentPanel({
             revision: latestSessionRef.current.historyCursorSequence,
             stepLabel: `Stopped ${acpLabel}`,
           });
+          scheduleTrackedHandoff(reqId, 800);
         }
         if (
           collectedText.trim().length > 0 ||
@@ -5975,9 +5981,12 @@ export function AgentPanel({
                 [pendingNextRunModel.modelId]: pendingNextRunModel.reasoningEffort,
               }
             : activeAcp.modelEfforts;
+        const nextModelName =
+          pendingNextRunModel.displayLabel ?? pendingNextRunModel.modelId;
         effectiveAcp = {
           ...activeAcp,
           modelOptionId: pendingNextRunModel.modelId,
+          modelName: nextModelName,
           ...(pendingNextRunModel.reasoningEffort !== undefined
             ? {
                 reasoningEffort: pendingNextRunModel.reasoningEffort,
@@ -6041,6 +6050,7 @@ export function AgentPanel({
               revision: latestSessionRef.current.historyCursorSequence,
               stepLabel: `Stopped ${acpLabel}`,
             });
+            scheduleTrackedHandoff(reqId, 800);
             if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
               appendCompletedSafely(collectedText.trim(), 'cancelled');
             } else {
@@ -6055,6 +6065,7 @@ export function AgentPanel({
             revision: latestSessionRef.current.historyCursorSequence,
             stepLabel: hasErrorOnly ? `${acpLabel} finished with error` : `${acpLabel} finished`,
           });
+          scheduleTrackedHandoff(reqId, 800);
           const reply =
             collectedText.trim().length > 0
               ? collectedText.trim()
@@ -6076,6 +6087,7 @@ export function AgentPanel({
             revision: latestSessionRef.current.historyCursorSequence,
             stepLabel: `${acpLabel} failed`,
           });
+          scheduleTrackedHandoff(reqId, 800);
           appendCompletedSafely(
             `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
             'failed',
@@ -12533,15 +12545,20 @@ export function AgentPanel({
                                   refreshingModels={refreshingAcpModels}
                                   onRefreshModels={() => void refreshAcpQuickPickerModels(true)}
                                   onSelectForNextRun={(selection) => {
-                                    setPendingNextRunModel(selection);
+                                    const chosenOpt = quickPickerOptions.find(
+                                      (opt) => opt.modelId === selection.modelId,
+                                    );
+                                    setPendingNextRunModel({
+                                      ...selection,
+                                      ...(chosenOpt?.displayLabel === undefined
+                                        ? {}
+                                        : { displayLabel: chosenOpt.displayLabel }),
+                                    });
                                     if (
                                       activeAcpSelection !== null &&
                                       selection.profileId === `acp:${activeAcpSelection.agentId}` &&
                                       !composerRunning
                                     ) {
-                                      const chosenOpt = quickPickerOptions.find(
-                                        (opt) => opt.modelId === selection.modelId,
-                                      );
                                       const nextModelEfforts =
                                         selection.reasoningEffort !== undefined
                                           ? {

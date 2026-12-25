@@ -3692,72 +3692,18 @@ export function TimelinePanel({
         .length + 1;
     const trackId = nextProfessionalTrackId(composition.tracks, family);
     if (family === 'audio') {
-      // BUG-P13-JC-11: Timeline sorts tracks descending by `order`, so new audio tracks must
-      // receive a strictly LOWER order than existing audio tracks (keeping A1 top, A2..An below).
+      // BUG-P14-JC-08: Audio tracks use ascending NLE order (A1 = 0, A2 = 1, ...).
+      // Append at maxAudioOrder + 1 so Audio 1's order is never overwritten or bumped.
       const audioTracks = composition.tracks.filter(
         (track) => timelineTrackFamily(track, elementKinds) === 'audio',
       );
-      const minAudioOrder = audioTracks.reduce(
-        (min, track) => Math.min(min, track.order),
-        Number.POSITIVE_INFINITY,
+      const maxAudioOrder = audioTracks.reduce(
+        (max, track) => Math.max(max, track.order),
+        -1,
       );
-      if (audioTracks.length === 0) {
-        onDispatch({
-          label: 'Add audio track',
-          commands: [
-            {
-              type: 'timeline.addTrack',
-              payload: {
-                compositionId: composition.id,
-                track: {
-                  id: trackId,
-                  kind: 'video',
-                  family: 'audio',
-                  name: professionalTrackName('audio', familyIndex),
-                  order: 0,
-                  enabled: true,
-                  clips: [],
-                },
-              },
-            },
-          ],
-        });
-        return;
-      }
-      if (minAudioOrder > 0) {
-        onDispatch({
-          label: 'Add audio track',
-          commands: [
-            {
-              type: 'timeline.addTrack',
-              payload: {
-                compositionId: composition.id,
-                track: {
-                  id: trackId,
-                  kind: 'video',
-                  family: 'audio',
-                  name: professionalTrackName('audio', familyIndex),
-                  order: minAudioOrder - 1,
-                  enabled: true,
-                  clips: [],
-                },
-              },
-            },
-          ],
-        });
-        return;
-      }
-      const shiftedOrders = composition.tracks.map((track) => ({
-        trackId: track.id,
-        newOrder: track.order + 1,
-      }));
       onDispatch({
         label: 'Add audio track',
         commands: [
-          {
-            type: 'timeline.reorderTracks',
-            payload: { compositionId: composition.id, orders: shiftedOrders },
-          },
           {
             type: 'timeline.addTrack',
             payload: {
@@ -3767,7 +3713,7 @@ export function TimelinePanel({
                 kind: 'video',
                 family: 'audio',
                 name: professionalTrackName('audio', familyIndex),
-                order: 0,
+                order: maxAudioOrder + 1,
                 enabled: true,
                 clips: [],
               },

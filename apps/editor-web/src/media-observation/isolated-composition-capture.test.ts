@@ -18,6 +18,7 @@ import {
 } from '@joy-media/test-fixtures';
 import { createCompositionObserver } from './composition-observer.js';
 import { StickerImageCache } from '../sticker-image-cache.js';
+import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
 import { bindMediaClipToProject, mediaControllerIdFor } from '../media-project.js';
 import { exportOccurrenceKey } from '../export-occurrences.js';
 
@@ -2270,5 +2271,103 @@ describe('isolated composition capture', () => {
       colorGrade: { saturation: 0.5 },
       effects: [{ id: 'effect-1', kind: 'fixture-effect', params: { amount: 0.25 } }],
     });
+  });
+
+  it('BUG-P14-JC-04 & BUG-P14-JC-05: forwards visualProject.agentHtmlScenes to HtmlSceneSurfaceCache.captureFull and ignores orphaned unreferenced html-scene visualObjects', async () => {
+    const renderer = {
+      render: vi.fn(),
+      readPixels: vi.fn((width: number, height: number) => ({
+        width,
+        height,
+        data: new Uint8ClampedArray(width * height * 4),
+      })),
+      nodeBounds: vi.fn(() => undefined),
+      destroy: vi.fn(),
+    };
+    mocks.createRenderer.mockResolvedValue(renderer);
+
+    const captureFullSpy = vi
+      .spyOn(HtmlSceneSurfaceCache.prototype, 'captureFull')
+      .mockImplementation(async (objects, _timeUs, opts) => {
+        const result = new Map<
+          string,
+          { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray }
+        >();
+        for (const obj of Object.values(objects)) {
+          if (obj.agentSceneId !== undefined && opts.agentHtmlScenes?.[obj.agentSceneId] === undefined) {
+            throw new Error(`HTML scene ${obj.id} has no available openfilm-0.1 scene document`);
+          }
+          result.set(obj.id, {
+            width: opts.width,
+            height: opts.height,
+            data: new Uint8ClampedArray(opts.width * opts.height * 4),
+          });
+        }
+        return result;
+      });
+
+    const activeSceneClip: VideoClip = {
+      id: 'clip-scene-active',
+      kind: 'video',
+      assetId: 'scene-asset-active',
+      sourceInUs: 0,
+      startUs: 0,
+      durationUs: 2_000_000,
+    };
+    const sceneDoc = {
+      id: 'scene-active',
+      title: 'Active Scene',
+      runtime: 'openfilm-0.1' as const,
+      entryPath: 'index.html',
+      inlineFiles: { 'index.html': '<!doctype html><html><body>Active</body></html>' },
+      width: 4,
+      height: 4,
+      fps: 30,
+      durationUs: 2_000_000,
+      transparentBackground: true,
+      contentRevision: 1,
+      updatedAtIso: '2026-12-25T00:00:00.000Z',
+    };
+    const projectWithActiveAndOrphan = {
+      ...visualProject({
+        'obj-scene-active': {
+          id: 'obj-scene-active',
+          kind: 'html-scene',
+          agentSceneId: 'scene-active',
+          transform: transform(),
+        },
+        // Orphaned html-scene object whose clip was removed and whose openfilm-0.1 document is absent:
+        'obj-scene-orphan': {
+          id: 'obj-scene-orphan',
+          kind: 'html-scene',
+          agentSceneId: 'missing-orphan-scene',
+          transform: transform(),
+        },
+      }),
+      agentHtmlScenes: { 'scene-active': sceneDoc },
+      pluginData: {
+        'joy.clipObjects': { 'clip-scene-active': 'obj-scene-active' },
+      },
+    } as unknown as JoyProjectV1;
+
+    const timeline = withClips(emptySpikeProject({ durationUs: 2_000_000 }), 'track-0', [
+      activeSceneClip,
+    ]);
+    const capture = createIsolatedCompositionCapture({
+      visualProject: projectWithActiveAndOrphan,
+      timelineProject: timeline,
+      loadProjectAssetBlob: async () => undefined,
+    });
+    try {
+      const outcome = await createCompositionObserver().capture(requestFor(capture));
+      expect(outcome.status).toBe('captured');
+      expect(captureFullSpy).toHaveBeenCalledTimes(1);
+      const [capturedObjects, , capturedOpts] = captureFullSpy.mock.calls[0]!;
+      expect(Object.keys(capturedObjects)).toEqual(['obj-scene-active']);
+      expect(capturedOpts.agentHtmlScenes?.['scene-active']).toEqual(sceneDoc);
+    } finally {
+      capture.release();
+      captureFullSpy.mockRestore();
+    }
   });
 });
