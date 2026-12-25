@@ -81,7 +81,7 @@ function truncate(text: string, maxLen: number): string {
 export function compactDisplayPath(raw: string): string {
   const trimmed = raw.trim().replace(/^["'`]+|["'`]+$/gu, '');
   if (trimmed.length === 0) return '';
-  const normalized = trimmed.replace(/\\/gu, '/').replace(/\/+$/u, '');
+  const normalized = trimmed.replace(/\\/gu, '/').replace(/^\/+/u, '').replace(/\/+$/u, '');
   const parts = normalized.split('/').filter((segment) => segment.length > 0);
   if (parts.length === 0) return normalized;
   const last = parts[parts.length - 1] ?? normalized;
@@ -97,7 +97,9 @@ export function compactDisplayPath(raw: string): string {
 
 /** Replace raw filesystem paths inside short UI previews with compact basenames. */
 function compactPathsInText(text: string): string {
-  return stripSecrets(text).replace(ABS_PATH_RE, (match) => compactDisplayPath(match));
+  return stripSecrets(text)
+    .replace(ABS_PATH_RE, (match) => compactDisplayPath(match))
+    .replace(/\b(File|Read|Write|Edit)\s+\/+(?=[A-Za-z0-9._-])/gu, '$1 ');
 }
 
 function parseRecord(raw: string | undefined): Record<string, unknown> | undefined {

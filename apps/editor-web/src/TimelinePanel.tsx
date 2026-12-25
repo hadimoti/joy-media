@@ -3687,14 +3687,100 @@ export function TimelinePanel({
   };
 
   const addTrack = (family: ProfessionalTrackFamily) => {
-    const order =
-      composition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
     const familyIndex =
       composition.tracks.filter((track) => timelineTrackFamily(track, elementKinds) === family)
         .length + 1;
     const trackId = nextProfessionalTrackId(composition.tracks, family);
+    if (family === 'audio') {
+      // BUG-P13-JC-11: Timeline sorts tracks descending by `order`, so new audio tracks must
+      // receive a strictly LOWER order than existing audio tracks (keeping A1 top, A2..An below).
+      const audioTracks = composition.tracks.filter(
+        (track) => timelineTrackFamily(track, elementKinds) === 'audio',
+      );
+      const minAudioOrder = audioTracks.reduce(
+        (min, track) => Math.min(min, track.order),
+        Number.POSITIVE_INFINITY,
+      );
+      if (audioTracks.length === 0) {
+        onDispatch({
+          label: 'Add audio track',
+          commands: [
+            {
+              type: 'timeline.addTrack',
+              payload: {
+                compositionId: composition.id,
+                track: {
+                  id: trackId,
+                  kind: 'video',
+                  family: 'audio',
+                  name: professionalTrackName('audio', familyIndex),
+                  order: 0,
+                  enabled: true,
+                  clips: [],
+                },
+              },
+            },
+          ],
+        });
+        return;
+      }
+      if (minAudioOrder > 0) {
+        onDispatch({
+          label: 'Add audio track',
+          commands: [
+            {
+              type: 'timeline.addTrack',
+              payload: {
+                compositionId: composition.id,
+                track: {
+                  id: trackId,
+                  kind: 'video',
+                  family: 'audio',
+                  name: professionalTrackName('audio', familyIndex),
+                  order: minAudioOrder - 1,
+                  enabled: true,
+                  clips: [],
+                },
+              },
+            },
+          ],
+        });
+        return;
+      }
+      const shiftedOrders = composition.tracks.map((track) => ({
+        trackId: track.id,
+        newOrder: track.order + 1,
+      }));
+      onDispatch({
+        label: 'Add audio track',
+        commands: [
+          {
+            type: 'timeline.reorderTracks',
+            payload: { compositionId: composition.id, orders: shiftedOrders },
+          },
+          {
+            type: 'timeline.addTrack',
+            payload: {
+              compositionId: composition.id,
+              track: {
+                id: trackId,
+                kind: 'video',
+                family: 'audio',
+                name: professionalTrackName('audio', familyIndex),
+                order: 0,
+                enabled: true,
+                clips: [],
+              },
+            },
+          },
+        ],
+      });
+      return;
+    }
+    const order =
+      composition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
     onDispatch({
-      label: `Add ${family === 'audio' ? 'audio' : 'visual'} track`,
+      label: 'Add visual track',
       commands: [
         {
           type: 'timeline.addTrack',

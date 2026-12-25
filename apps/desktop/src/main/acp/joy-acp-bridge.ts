@@ -224,6 +224,11 @@ export type AcpBridgeUiEvent =
       }>;
     }
   | {
+      readonly kind: 'permissions-cleared';
+      readonly conversationId: string;
+      readonly requestId: string;
+    }
+  | {
       readonly kind: 'protected-file-rejected';
       readonly conversationId: string;
       readonly requestId: string;
@@ -492,7 +497,7 @@ export function buildAcpPerTurnSkillBlock(
       'Persian/RTL (opt-in): use natural Iranian Persian with Persian ک/ی, literal U+200C half-spaces, per-region direction (never flip app shell), zero tracking on joined script, and isolate mixed Latin tokens verbatim.',
     );
   }
-  return `[JOY Creative Skill Context (read-only; cannot expand MCP permissions)]\n${hints.join(' ')}`;
+  return `[JOY Creative Skill Context (read-only; cannot expand MCP permissions)]\n${hints.join(' ')}\n\n`;
 }
 
 const DEFAULT_SYSTEM_GUIDANCE =
@@ -769,6 +774,8 @@ interface ConversationSessionEntry {
   activeIdentity: JoyCodeStreamIdentity | null;
   activeRequestId: string | null;
   autoApprove: boolean;
+  writeApprovalPolicy: 'staged-proposal' | 'auto-apply-reversible';
+  readonly lastAppliedConfigOptions: Map<string, string>;
   lastInjectedHeaderKey: string | null;
   seq: number;
   inFlight: boolean;
@@ -803,6 +810,66 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
   const activeRemoteRuns = new Map<string, ActiveRemoteRunEntry>();
   const activeRemoteByConversation = new Map<string, string>();
   const autoApproveByConversation = new Map<string, boolean>();
+  const writePolicyByConversation = new Map<string, 'staged-proposal' | 'auto-apply-reversible'>();
+
+  const READ_ONLY_ACP_TOOL_NAMES = new Set([
+    'read_file',
+    'read',
+    'view_file',
+    'view_file_outline',
+    'view_code_item',
+    'list_dir',
+    'find_by_name',
+    'grep_search',
+    'search',
+    'glob',
+    'joy_project_inspect',
+    'joy_targets_discover',
+    'joy_capabilities',
+    'joy_list_operations',
+  ]);
+
+  const isSafeReadOnlyToolPermission = (toolCall: Record<string, unknown>): boolean => {
+    const kind = String(toolCall['kind'] ?? '').toLowerCase();
+    const rawName = String(toolCall['name'] ?? '').trim().toLowerCase();
+    const title = String(toolCall['title'] ?? '').trim().toLowerCase();
+    const normalizedName = rawName.replace(/^.*\//u, '');
+    if (/(?:write|edit|delete|remove|run|exec|shell|bash|command|terminal|patch|create|move)/iu.test(kind)) {
+      return false;
+    }
+    if (/(?:write|edit|delete|remove|run_command|bash|shell|exec|patch|rm\b)/iu.test(normalizedName)) {
+      return false;
+    }
+    if (kind === 'read' || kind === 'search') return true;
+    if (normalizedName.length > 0 && READ_ONLY_ACP_TOOL_NAMES.has(normalizedName)) return true;
+    if (/^(?:read|view|list|search|inspect|glob|grep)\b/iu.test(title) && !/\b(?:write|edit|run|delete)\b/iu.test(title)) {
+      return true;
+    }
+    return false;
+  };
+
+  const flushPendingPermissionsForConversation = (conversationId: string): void => {
+    let flushedCount = 0;
+    for (const [permId, perm] of [...pendingPermissions.entries()]) {
+      if (perm.conversationId !== conversationId) continue;
+      const allow =
+        perm.options.find((o) => o.kind === 'allow_always') ??
+        perm.options.find((o) => o.kind === 'allow_once');
+      if (allow && allow.optionId.length > 0) {
+        pendingPermissions.delete(permId);
+        perm.resolve(allow.optionId);
+        flushedCount += 1;
+      }
+    }
+    const entry = conversations.get(conversationId);
+    if (entry && flushedCount > 0) {
+      emitUi(entry, {
+        kind: 'permissions-cleared',
+        conversationId,
+        requestId: entry.activeRequestId ?? 'acp-req',
+      });
+    }
+  };
   let qwenFallbackToCliStream = false;
   let cachedAgents: readonly AcpInstalledAgentInfo[] | null = null;
   let cachedAgentsAtMs = 0;
@@ -1260,17 +1327,24 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
                     kind: String(o['kind'] ?? 'allow_once'),
                   }))
                 : [];
-              // S8: When autoApprove is enabled, resolve non-protected AgentSession permissions
-              // synchronously in 0 ms inside Main ONLY when an explicit allow option exists.
-              if (entryRef.autoApprove) {
+              const toolCall = (params['toolCall'] as Record<string, unknown> | undefined) ?? {};
+              // S8: When autoApprove is enabled — or when writeApprovalPolicy allows
+              // reversible edits and the tool call is strictly read-only (`BUG-P13-JC-04`) —
+              // resolve non-protected permissions in 0 ms inside Main.
+              const autoApproveReadOnly =
+                entryRef.writeApprovalPolicy === 'auto-apply-reversible' &&
+                isSafeReadOnlyToolPermission(toolCall);
+              if (entryRef.autoApprove || autoApproveReadOnly) {
                 const chosen =
-                  rawOptions.find((o) => o.kind === 'allow_always') ??
-                  rawOptions.find((o) => o.kind === 'allow_once');
+                  (entryRef.autoApprove
+                    ? rawOptions.find((o) => o.kind === 'allow_always')
+                    : undefined) ??
+                  rawOptions.find((o) => o.kind === 'allow_once') ??
+                  rawOptions.find((o) => o.kind === 'allow_always');
                 if (chosen && chosen.optionId.length > 0) {
                   return chosen.optionId;
                 }
               }
-              const toolCall = (params['toolCall'] as Record<string, unknown> | undefined) ?? {};
               const callId = sanitizeStreamCallId(
                 String(toolCall['toolCallId'] ?? `perm-${randomUUID().slice(0, 8)}`),
                 'perm',
@@ -1326,6 +1400,8 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         activeIdentity: null,
         activeRequestId: null,
         autoApprove: autoApproveByConversation.get(conversationId) === true,
+        writeApprovalPolicy: writePolicyByConversation.get(conversationId) ?? 'staged-proposal',
+        lastAppliedConfigOptions: new Map<string, string>(),
         lastInjectedHeaderKey: null,
         seq: 0,
         inFlight: false,
@@ -1790,11 +1866,17 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       if (request.configOverrides) {
         const policyOverride = request.configOverrides['writeApprovalPolicy'];
         if (policyOverride === 'auto-apply-reversible' || policyOverride === 'staged-proposal') {
+          writePolicyByConversation.set(request.conversationId, policyOverride);
+          entry.writeApprovalPolicy = policyOverride;
           options.liveMcpBridge?.()?.setWriteApprovalPolicy(policyOverride);
         }
         for (const [configId, value] of Object.entries(request.configOverrides)) {
           if (configId === 'writeApprovalPolicy') continue;
-          await entry.session.setConfigOption(configId, value).catch(() => null);
+          if (entry.lastAppliedConfigOptions.get(configId) === value) continue;
+          const applied = await entry.session.setConfigOption(configId, value).catch(() => null);
+          if (applied !== null) {
+            entry.lastAppliedConfigOptions.set(configId, value);
+          }
         }
       }
 
@@ -2725,11 +2807,17 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       pendingPermissions.delete(request.permissionId);
       const outcome = request.outcome as string;
       if (outcome === 'allow_always') {
+        autoApproveByConversation.set(pending.conversationId, true);
+        const entry = conversations.get(pending.conversationId);
+        if (entry) entry.autoApprove = true;
         const always =
           pending.options.find((o) => o.kind === 'allow_always') ??
           pending.options.find((o) => o.kind === 'allow_once') ??
           pending.options[0];
         pending.resolve(always?.optionId ?? null);
+        // BUG-P13-JC-06: Immediately flush all other parallel pending permissions
+        // queued for the same conversation so they never deadlock waiting on UI.
+        flushPendingPermissionsForConversation(pending.conversationId);
       } else if (outcome === 'allow_once') {
         const allow =
           pending.options.find((o) => o.kind === 'allow_once') ??
@@ -2751,6 +2839,9 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       options
         .liveMcpBridge?.()
         ?.setWriteApprovalPolicy(enabled ? 'auto-apply-reversible' : 'staged-proposal');
+      if (enabled) {
+        flushPendingPermissionsForConversation(conversationId);
+      }
     },
 
     async requestLiveProposalApproval(

@@ -150,6 +150,7 @@ import type {
   Track,
   TrackV1,
   PropertyBindingV2,
+  TextFillV1,
   TextHighlightSpanV1,
   TextShadowV1,
   VisualObjectV1,
@@ -336,16 +337,87 @@ interface TextStyleOperation {
   readonly objectId: string;
   readonly fontSizePx?: number;
   readonly color?: string;
+  readonly fill?: TextFillV1;
   readonly fontFamily?: string;
   readonly fontWeight?: number;
+  readonly italic?: boolean;
   readonly maxWidthPx?: number;
   readonly shadow?: TextShadowV1 | null;
   readonly accentWord?: string;
   readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
   readonly anchorY?: 'center' | 'top';
+}
+
+type TextGradientAnimationProperty = 'text.gradientPhase' | 'text.gradientAngleDeg';
+
+function isTextGradientAnimationProperty(value: unknown): value is TextGradientAnimationProperty {
+  return value === 'text.gradientPhase' || value === 'text.gradientAngleDeg';
+}
+
+function isValidTextFillRecord(value: unknown): value is TextFillV1 {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (rec.kind === 'solid') {
+    const keys = Object.keys(rec);
+    return (
+      keys.every((k) => k === 'kind' || k === 'color') &&
+      typeof rec.color === 'string' &&
+      /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(rec.color)
+    );
+  }
+  if (rec.kind !== 'linear-gradient') return false;
+  const keys = Object.keys(rec);
+  if (keys.some((k) => !['kind', 'angleDeg', 'stops', 'start', 'end'].includes(k))) return false;
+  if (
+    typeof rec.angleDeg !== 'number' ||
+    !Number.isFinite(rec.angleDeg) ||
+    Math.abs(rec.angleDeg) > 3600
+  )
+    return false;
+  if (!Array.isArray(rec.stops) || rec.stops.length < 2 || rec.stops.length > 8) return false;
+  for (const stop of rec.stops) {
+    if (typeof stop !== 'object' || stop === null || Array.isArray(stop)) return false;
+    const s = stop as Record<string, unknown>;
+    if (
+      Object.keys(s).some((k) => k !== 'offset' && k !== 'color') ||
+      typeof s.offset !== 'number' ||
+      !Number.isFinite(s.offset) ||
+      s.offset < 0 ||
+      s.offset > 1 ||
+      typeof s.color !== 'string' ||
+      !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(s.color)
+    ) {
+      return false;
+    }
+  }
+  for (const ptKey of ['start', 'end'] as const) {
+    const pt = rec[ptKey];
+    if (pt === undefined) continue;
+    if (typeof pt !== 'object' || pt === null || Array.isArray(pt)) return false;
+    const p = pt as Record<string, unknown>;
+    if (
+      Object.keys(p).some((k) => k !== 'x' && k !== 'y') ||
+      typeof p.x !== 'number' ||
+      !Number.isFinite(p.x) ||
+      p.x < -1 ||
+      p.x > 2 ||
+      typeof p.y !== 'number' ||
+      !Number.isFinite(p.y) ||
+      p.y < -1 ||
+      p.y > 2
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isValidTextShadowRecord(value: unknown): value is TextShadowV1 {
@@ -378,15 +450,42 @@ function isValidTextShadowRecord(value: unknown): value is TextShadowV1 {
 
 function isValidHighlightSpansArray(value: unknown): value is readonly TextHighlightSpanV1[] {
   if (!Array.isArray(value) || value.length > 64) return false;
+  const optionalStyleKeys = new Set(['fontFamily', 'italic', 'fontWeight', 'fontSizePx', 'fill']);
   for (const item of value) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
     const rec = item as Record<string, unknown>;
     if (typeof rec.color !== 'string' || !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(rec.color)) {
       return false;
     }
-    const keys = Object.keys(rec);
     if (
-      keys.length === 2 &&
+      rec.fontFamily !== undefined &&
+      (typeof rec.fontFamily !== 'string' || rec.fontFamily.length === 0 || rec.fontFamily.length > 128)
+    ) {
+      return false;
+    }
+    if (rec.italic !== undefined && typeof rec.italic !== 'boolean') return false;
+    if (
+      rec.fontWeight !== undefined &&
+      (typeof rec.fontWeight !== 'number' ||
+        !Number.isInteger(rec.fontWeight) ||
+        rec.fontWeight < 100 ||
+        rec.fontWeight > 900)
+    ) {
+      return false;
+    }
+    if (
+      rec.fontSizePx !== undefined &&
+      (typeof rec.fontSizePx !== 'number' ||
+        !Number.isInteger(rec.fontSizePx) ||
+        rec.fontSizePx < 8 ||
+        rec.fontSizePx > 512)
+    ) {
+      return false;
+    }
+    if (rec.fill !== undefined && !isValidTextFillRecord(rec.fill)) return false;
+    const coreKeys = Object.keys(rec).filter((k) => !optionalStyleKeys.has(k));
+    if (
+      coreKeys.length === 2 &&
       typeof rec.word === 'string' &&
       rec.word.length > 0 &&
       rec.word.length <= 200
@@ -394,7 +493,7 @@ function isValidHighlightSpansArray(value: unknown): value is readonly TextHighl
       continue;
     }
     if (
-      keys.length === 3 &&
+      coreKeys.length === 3 &&
       typeof rec.start === 'number' &&
       Number.isInteger(rec.start) &&
       rec.start >= 0 &&
@@ -1688,12 +1787,25 @@ export function compileMcpEditorOperation(
           objectId: operation.objectId,
           ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
           ...(operation.color === undefined ? {} : { color: operation.color }),
+          ...(operation.fill === undefined ? {} : { fill: operation.fill }),
           ...(operation.fontFamily === undefined ? {} : { fontFamily: operation.fontFamily }),
           ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
+          ...(operation.italic === undefined ? {} : { italic: operation.italic }),
           ...(operation.maxWidthPx === undefined ? {} : { maxWidthPx: operation.maxWidthPx }),
           ...(resolvedShadow === undefined ? {} : { shadow: resolvedShadow }),
           ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
           ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
+          ...(operation.accentFontFamily === undefined
+            ? {}
+            : { accentFontFamily: operation.accentFontFamily }),
+          ...(operation.accentItalic === undefined ? {} : { accentItalic: operation.accentItalic }),
+          ...(operation.accentFontWeight === undefined
+            ? {}
+            : { accentFontWeight: operation.accentFontWeight }),
+          ...(operation.accentFontSizePx === undefined
+            ? {}
+            : { accentFontSizePx: operation.accentFontSizePx }),
+          ...(operation.accentFill === undefined ? {} : { accentFill: operation.accentFill }),
           ...(operation.highlightSpans === undefined
             ? {}
             : { highlightSpans: operation.highlightSpans }),
@@ -1718,11 +1830,24 @@ export function compileMcpEditorOperation(
           ...(operation.fontFamily === undefined ? {} : { fontFamily: operation.fontFamily }),
           ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
           ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
+          ...(operation.italic === undefined ? {} : { italic: operation.italic }),
           ...(operation.color === undefined ? {} : { color: operation.color }),
+          ...(operation.fill === undefined ? {} : { fill: operation.fill }),
           ...(operation.maxWidthPx === undefined ? {} : { maxWidthPx: operation.maxWidthPx }),
           ...(resolvedShadow === undefined ? {} : { shadow: resolvedShadow }),
           ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
           ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
+          ...(operation.accentFontFamily === undefined
+            ? {}
+            : { accentFontFamily: operation.accentFontFamily }),
+          ...(operation.accentItalic === undefined ? {} : { accentItalic: operation.accentItalic }),
+          ...(operation.accentFontWeight === undefined
+            ? {}
+            : { accentFontWeight: operation.accentFontWeight }),
+          ...(operation.accentFontSizePx === undefined
+            ? {}
+            : { accentFontSizePx: operation.accentFontSizePx }),
+          ...(operation.accentFill === undefined ? {} : { accentFill: operation.accentFill }),
           ...(operation.highlightSpans === undefined
             ? {}
             : { highlightSpans: operation.highlightSpans }),
@@ -2030,14 +2155,14 @@ export function compileMcpEditorOperation(
         resolvedTimeUs = clipStartUs + rawTimeUs;
       }
       const propId = operation.binding.propertyId;
-      if (propId === 'opacity') {
+      if (propId === 'opacity' || isTextGradientAnimationProperty(propId)) {
         return operation.kind === 'motion.setKeyframe'
           ? compileEdit(
               head,
               {
                 kind: 'motion.setKeyframe',
                 objectId,
-                propertyId: 'opacity',
+                propertyId: propId,
                 timeUs: resolvedTimeUs,
                 value: operation.key.value,
                 interpolation: operation.key.interpolation,
@@ -2050,7 +2175,7 @@ export function compileMcpEditorOperation(
               {
                 kind: 'motion.removeKeyframe',
                 objectId,
-                propertyId: 'opacity',
+                propertyId: propId,
                 timeUs: resolvedTimeUs,
               },
               requestKey,
@@ -2704,6 +2829,11 @@ function compileEditOperation(
         'Transform authority does not match this motion operation.',
         2,
       );
+    if (isTextGradientAnimationProperty(operation.propertyId)) {
+      return operation.kind === 'motion.setKeyframe'
+        ? compileTextGradientKeyframe(head, operation)
+        : compileTextGradientKeyframeRemoval(head, operation);
+    }
     return operation.kind === 'motion.setKeyframe'
       ? compileOpacityKeyframe(head, operation)
       : compileOpacityKeyframeRemoval(head, operation, policyDigest);
@@ -3993,6 +4123,187 @@ function compileOpacityKeyframeRemoval(
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
       error instanceof Error ? error.message : 'The opacity keyframe could not be removed safely.',
+      2,
+    );
+  }
+}
+
+function compileTextGradientKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
+  const visual = head.bundle.visual;
+  const object = keyframeTargetObject(head, operation.objectId);
+  if (object.kind !== 'text') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `Property "${operation.propertyId}" is only supported on text visual objects.`,
+      2,
+    );
+  }
+  const propId = operation.propertyId;
+  if (!isTextGradientAnimationProperty(propId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `Unsupported text gradient property "${propId}".`,
+      2,
+    );
+  }
+  const maxAbs = propId === 'text.gradientAngleDeg' ? 3600 : 1000;
+  if (
+    !Number.isInteger(operation.timeUs) ||
+    operation.timeUs < 0 ||
+    operation.timeUs > 86_400_000_000 ||
+    !Number.isFinite(operation.value) ||
+    Math.abs(operation.value) > maxAbs
+  ) {
+    throw new CommandFailure(
+      'EDIT_MOTION_RANGE_INVALID',
+      `${propId} keyframes require a time from 0 to 86400 seconds and a value within [-${maxAbs}, ${maxAbs}].`,
+      2,
+    );
+  }
+  const binding: PropertyBindingV2 = {
+    ownerKind: 'visual-object',
+    ownerId: operation.objectId,
+    propertyId: propId,
+    timeDomain: 'composition',
+  };
+  const normalized = normalizePropertyAnimations(visual.propertyAnimations);
+  if (normalized.diagnostics.length > 0) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The project contains malformed property animation data that this edit cannot safely rewrite.',
+      2,
+    );
+  }
+  const key = canonicalBindingKey(binding);
+  const current = normalized.animations[key];
+  const valueKind: 'scalar' | 'angle' =
+    current?.value.kind === 'angle'
+      ? 'angle'
+      : current?.value.kind === 'scalar'
+        ? 'scalar'
+        : propId === 'text.gradientAngleDeg'
+          ? 'angle'
+          : 'scalar';
+  if (current !== undefined && current.value.kind !== 'scalar' && current.value.kind !== 'angle') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `The existing ${propId} animation is not a numeric curve.`,
+      2,
+    );
+  }
+  const existingKey =
+    current !== undefined && (current.value.kind === 'scalar' || current.value.kind === 'angle')
+      ? current.value.curve.keyframes.find((keyframe) => keyframe.timeUs === operation.timeUs)
+      : undefined;
+  const resolvedInterpolation =
+    operation.interpolation ?? existingKey?.interpolation ?? ('linear' as const);
+  const resolvedBezier =
+    operation.bezier ??
+    (operation.interpolation === undefined || operation.interpolation === existingKey?.interpolation
+      ? existingKey?.bezier
+      : undefined);
+  const keyframe = {
+    timeUs: operation.timeUs,
+    value: operation.value,
+    interpolation: resolvedInterpolation,
+    ...(resolvedBezier === undefined ? {} : { bezier: resolvedBezier }),
+  };
+  const command =
+    current === undefined
+      ? {
+          type: 'propertyAnimation.replace' as const,
+          payload: {
+            binding,
+            value: {
+              kind: valueKind,
+              curve: { keyframes: [keyframe] },
+            },
+          },
+        }
+      : {
+          type: 'propertyAnimation.setKey' as const,
+          payload: {
+            binding,
+            key: {
+              kind: valueKind,
+              keyframe,
+            },
+          },
+        };
+  try {
+    const result = applyPropertyAnimationCommand(visual, command);
+    return { ...head.bundle, visual: result.project };
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error ? error.message : `The ${propId} animation could not be updated safely.`,
+      2,
+    );
+  }
+}
+
+function compileTextGradientKeyframeRemoval(
+  head: ProjectHead,
+  operation: MotionRemoveKeyframeOperation,
+) {
+  const propId = operation.propertyId;
+  if (!isTextGradientAnimationProperty(propId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `Unsupported text gradient property "${propId}".`,
+      2,
+    );
+  }
+  if (
+    !Number.isInteger(operation.timeUs) ||
+    operation.timeUs < 0 ||
+    operation.timeUs > 86_400_000_000
+  ) {
+    throw new CommandFailure(
+      'EDIT_MOTION_RANGE_INVALID',
+      `${propId} keyframes require a time from 0 to 86400 seconds.`,
+      2,
+    );
+  }
+  const visual = head.bundle.visual;
+  const binding: PropertyBindingV2 = {
+    ownerKind: 'visual-object',
+    ownerId: operation.objectId,
+    propertyId: propId,
+    timeDomain: 'composition',
+  };
+  const normalized = normalizePropertyAnimations(visual.propertyAnimations);
+  if (normalized.diagnostics.length > 0) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The project contains malformed property animation data that this edit cannot safely rewrite.',
+      2,
+    );
+  }
+  const current = normalized.animations[canonicalBindingKey(binding)];
+  const curve =
+    current !== undefined && (current.value.kind === 'scalar' || current.value.kind === 'angle')
+      ? current.value.curve
+      : undefined;
+  if (!curve?.keyframes.some((keyframe) => keyframe.timeUs === operation.timeUs)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_KEYFRAME_NOT_FOUND',
+      `No ${propId} keyframe exists at the requested exact time.`,
+      2,
+    );
+  }
+  try {
+    const result = applyPropertyAnimationCommand(visual, {
+      type: 'propertyAnimation.removeKey',
+      payload: { binding, timeUs: operation.timeUs },
+    });
+    return { ...head.bundle, visual: result.project };
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error
+        ? error.message
+        : `The ${propId} keyframe could not be removed safely.`,
       2,
     );
   }
@@ -8340,7 +8651,9 @@ function parseOperation(
     if (
       args.length === 2 &&
       isSafeIdentifier(objectId) &&
-      (flags.property === 'opacity' || isVisualTransformAnimationProperty(flags.property)) &&
+      (flags.property === 'opacity' ||
+        isTextGradientAnimationProperty(flags.property) ||
+        isVisualTransformAnimationProperty(flags.property)) &&
       timeUs !== undefined
     )
       return {
@@ -8353,7 +8666,7 @@ function parseOperation(
           : {}),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity|x|y|scaleX|scaleY|rotationDeg --at <0..86400-seconds> --project <catalog-id>.',
+      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity|x|y|scaleX|scaleY|rotationDeg|text.gradientPhase|text.gradientAngleDeg --at <0..86400-seconds> --project <catalog-id>.',
     );
   }
   if (kind === 'text.setContent') {
@@ -9193,13 +9506,14 @@ function operationFromPlan(
     Object.keys(value).length === 5 &&
     value.kind === 'motion.setKeyframe' &&
     isSafeIdentifier(value.objectId) &&
-    value.propertyId === 'opacity' &&
+    (value.propertyId === 'opacity' || isTextGradientAnimationProperty(value.propertyId)) &&
     isNonNegativeInteger(value.timeUs) &&
     value.timeUs <= 86_400_000_000 &&
     typeof value.value === 'number' &&
     Number.isFinite(value.value) &&
-    value.value >= 0 &&
-    value.value <= 1
+    (value.propertyId === 'opacity'
+      ? value.value >= 0 && value.value <= 1
+      : Math.abs(value.value) <= (value.propertyId === 'text.gradientAngleDeg' ? 3600 : 1000))
   )
     return {
       kind: value.kind,
@@ -9213,7 +9527,7 @@ function operationFromPlan(
     Object.keys(value).length === 4 &&
     value.kind === 'motion.removeKeyframe' &&
     isSafeIdentifier(value.objectId) &&
-    value.propertyId === 'opacity' &&
+    (value.propertyId === 'opacity' || isTextGradientAnimationProperty(value.propertyId)) &&
     isNonNegativeInteger(value.timeUs) &&
     value.timeUs <= 86_400_000_000
   )
@@ -9234,12 +9548,14 @@ function operationFromPlan(
         value.fontSizePx <= 512)) &&
     (value.color === undefined ||
       (typeof value.color === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.color))) &&
+    (value.fill === undefined || isValidTextFillRecord(value.fill)) &&
     (value.fontFamily === undefined || typeof value.fontFamily === 'string') &&
     (value.fontWeight === undefined ||
       (typeof value.fontWeight === 'number' &&
         Number.isInteger(value.fontWeight) &&
         value.fontWeight >= 100 &&
         value.fontWeight <= 900)) &&
+    (value.italic === undefined || typeof value.italic === 'boolean') &&
     (value.maxWidthPx === undefined ||
       (typeof value.maxWidthPx === 'number' &&
         Number.isFinite(value.maxWidthPx) &&
@@ -9252,6 +9568,19 @@ function operationFromPlan(
     (value.accentColor === undefined ||
       (typeof value.accentColor === 'string' &&
         /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.accentColor))) &&
+    (value.accentFontFamily === undefined || typeof value.accentFontFamily === 'string') &&
+    (value.accentItalic === undefined || typeof value.accentItalic === 'boolean') &&
+    (value.accentFontWeight === undefined ||
+      (typeof value.accentFontWeight === 'number' &&
+        Number.isInteger(value.accentFontWeight) &&
+        value.accentFontWeight >= 100 &&
+        value.accentFontWeight <= 900)) &&
+    (value.accentFontSizePx === undefined ||
+      (typeof value.accentFontSizePx === 'number' &&
+        Number.isInteger(value.accentFontSizePx) &&
+        value.accentFontSizePx >= 8 &&
+        value.accentFontSizePx <= 512)) &&
+    (value.accentFill === undefined || isValidTextFillRecord(value.accentFill)) &&
     (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans)) &&
     (value.xPx === undefined ||
       (typeof value.xPx === 'number' &&
@@ -9263,12 +9592,19 @@ function operationFromPlan(
         Math.abs(value.yPx) <= 100_000)) &&
     (value.fontSizePx !== undefined ||
       value.color !== undefined ||
+      value.fill !== undefined ||
       value.fontFamily !== undefined ||
       value.fontWeight !== undefined ||
+      value.italic !== undefined ||
       value.maxWidthPx !== undefined ||
       value.shadow !== undefined ||
       value.accentWord !== undefined ||
       value.accentColor !== undefined ||
+      value.accentFontFamily !== undefined ||
+      value.accentItalic !== undefined ||
+      value.accentFontWeight !== undefined ||
+      value.accentFontSizePx !== undefined ||
+      value.accentFill !== undefined ||
       value.highlightSpans !== undefined ||
       value.xPx !== undefined ||
       value.yPx !== undefined) &&
@@ -9278,12 +9614,19 @@ function operationFromPlan(
         'objectId',
         'fontSizePx',
         'color',
+        'fill',
         'fontFamily',
         'fontWeight',
+        'italic',
         'maxWidthPx',
         'shadow',
         'accentWord',
         'accentColor',
+        'accentFontFamily',
+        'accentItalic',
+        'accentFontWeight',
+        'accentFontSizePx',
+        'accentFill',
         'highlightSpans',
         'xPx',
         'yPx',
@@ -9295,12 +9638,25 @@ function operationFromPlan(
       objectId: value.objectId,
       ...(value.fontSizePx === undefined ? {} : { fontSizePx: value.fontSizePx as number }),
       ...(value.color === undefined ? {} : { color: value.color as string }),
+      ...(value.fill === undefined ? {} : { fill: value.fill as TextFillV1 }),
       ...(value.fontFamily === undefined ? {} : { fontFamily: value.fontFamily as string }),
       ...(value.fontWeight === undefined ? {} : { fontWeight: value.fontWeight as number }),
+      ...(value.italic === undefined ? {} : { italic: value.italic as boolean }),
       ...(value.maxWidthPx === undefined ? {} : { maxWidthPx: value.maxWidthPx as number }),
       ...(value.shadow === undefined ? {} : { shadow: value.shadow as TextShadowV1 | null }),
       ...(value.accentWord === undefined ? {} : { accentWord: value.accentWord as string }),
       ...(value.accentColor === undefined ? {} : { accentColor: value.accentColor as string }),
+      ...(value.accentFontFamily === undefined
+        ? {}
+        : { accentFontFamily: value.accentFontFamily as string }),
+      ...(value.accentItalic === undefined ? {} : { accentItalic: value.accentItalic as boolean }),
+      ...(value.accentFontWeight === undefined
+        ? {}
+        : { accentFontWeight: value.accentFontWeight as number }),
+      ...(value.accentFontSizePx === undefined
+        ? {}
+        : { accentFontSizePx: value.accentFontSizePx as number }),
+      ...(value.accentFill === undefined ? {} : { accentFill: value.accentFill as TextFillV1 }),
       ...(value.highlightSpans === undefined
         ? {}
         : { highlightSpans: value.highlightSpans as readonly TextHighlightSpanV1[] }),
@@ -9321,11 +9677,18 @@ function operationFromPlan(
         'fontFamily',
         'fontWeight',
         'fontSizePx',
+        'italic',
         'color',
+        'fill',
         'maxWidthPx',
         'shadow',
         'accentWord',
         'accentColor',
+        'accentFontFamily',
+        'accentItalic',
+        'accentFontWeight',
+        'accentFontSizePx',
+        'accentFill',
         'highlightSpans',
         'xPx',
         'yPx',
@@ -9349,8 +9712,10 @@ function operationFromPlan(
         Number.isInteger(value.fontSizePx) &&
         value.fontSizePx >= 8 &&
         value.fontSizePx <= 512)) &&
+    (value.italic === undefined || typeof value.italic === 'boolean') &&
     (value.color === undefined ||
       (typeof value.color === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.color))) &&
+    (value.fill === undefined || isValidTextFillRecord(value.fill)) &&
     (value.maxWidthPx === undefined ||
       (typeof value.maxWidthPx === 'number' &&
         Number.isFinite(value.maxWidthPx) &&
@@ -9361,6 +9726,19 @@ function operationFromPlan(
     (value.accentColor === undefined ||
       (typeof value.accentColor === 'string' &&
         /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.accentColor))) &&
+    (value.accentFontFamily === undefined || typeof value.accentFontFamily === 'string') &&
+    (value.accentItalic === undefined || typeof value.accentItalic === 'boolean') &&
+    (value.accentFontWeight === undefined ||
+      (typeof value.accentFontWeight === 'number' &&
+        Number.isInteger(value.accentFontWeight) &&
+        value.accentFontWeight >= 100 &&
+        value.accentFontWeight <= 900)) &&
+    (value.accentFontSizePx === undefined ||
+      (typeof value.accentFontSizePx === 'number' &&
+        Number.isInteger(value.accentFontSizePx) &&
+        value.accentFontSizePx >= 8 &&
+        value.accentFontSizePx <= 512)) &&
+    (value.accentFill === undefined || isValidTextFillRecord(value.accentFill)) &&
     (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans)) &&
     (value.xPx === undefined ||
       (typeof value.xPx === 'number' &&
@@ -9381,11 +9759,24 @@ function operationFromPlan(
       ...(value.fontFamily === undefined ? {} : { fontFamily: value.fontFamily as string }),
       ...(value.fontWeight === undefined ? {} : { fontWeight: value.fontWeight as number }),
       ...(value.fontSizePx === undefined ? {} : { fontSizePx: value.fontSizePx as number }),
+      ...(value.italic === undefined ? {} : { italic: value.italic as boolean }),
       ...(value.color === undefined ? {} : { color: value.color as string }),
+      ...(value.fill === undefined ? {} : { fill: value.fill as TextFillV1 }),
       ...(value.maxWidthPx === undefined ? {} : { maxWidthPx: value.maxWidthPx as number }),
       ...(value.shadow === undefined ? {} : { shadow: value.shadow as TextShadowV1 }),
       ...(value.accentWord === undefined ? {} : { accentWord: value.accentWord as string }),
       ...(value.accentColor === undefined ? {} : { accentColor: value.accentColor as string }),
+      ...(value.accentFontFamily === undefined
+        ? {}
+        : { accentFontFamily: value.accentFontFamily as string }),
+      ...(value.accentItalic === undefined ? {} : { accentItalic: value.accentItalic as boolean }),
+      ...(value.accentFontWeight === undefined
+        ? {}
+        : { accentFontWeight: value.accentFontWeight as number }),
+      ...(value.accentFontSizePx === undefined
+        ? {}
+        : { accentFontSizePx: value.accentFontSizePx as number }),
+      ...(value.accentFill === undefined ? {} : { accentFill: value.accentFill as TextFillV1 }),
       ...(value.highlightSpans === undefined
         ? {}
         : { highlightSpans: value.highlightSpans as readonly TextHighlightSpanV1[] }),

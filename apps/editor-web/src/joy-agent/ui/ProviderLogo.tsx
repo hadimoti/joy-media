@@ -9,6 +9,7 @@ export type ProviderLogoKind =
   | 'openai'
   | 'claude'
   | 'gemini'
+  | 'antigravity'
   | 'deepseek'
   | 'xai'
   | 'kimi'
@@ -50,6 +51,7 @@ const PROVIDER_LOGO_ASSETS: Partial<Record<ProviderLogoKind, string>> = {
   openai: '/assets/ai-icons/openai.png',
   claude: '/assets/ai-icons/claude.png',
   gemini: '/assets/ai-icons/gemini.png',
+  antigravity: '/assets/ai-icons/antigravity.svg',
   deepseek: '/assets/ai-icons/deepseek.svg',
   kimi: '/assets/ai-icons/kimi.png',
   kling: '/assets/ai-icons/kling.png',
@@ -92,7 +94,8 @@ function resolveDirectKind(raw: string): ProviderLogoKind | undefined {
   if (!id) return undefined;
   if (id === 'chatgpt' || id === 'openai' || id === 'codex') return 'openai';
   if (id === 'claude' || id === 'anthropic') return 'claude';
-  if (id === 'gemini' || id === 'google' || id === 'antigravity' || id === 'agy') return 'gemini';
+  if (id === 'antigravity' || id === 'agy' || id === 'google-antigravity') return 'antigravity';
+  if (id === 'gemini' || id === 'google') return 'gemini';
   if (id === 'deepseek' || id === 'dsh') return 'deepseek';
   if (id === 'xai' || id === 'grok') return 'xai';
   if (id === 'kimi' || id === 'kimi-code' || id === 'moonshot') return 'kimi';
@@ -141,7 +144,8 @@ export function resolveProviderLogoKind(
     if (direct !== undefined) return direct;
     if (sub.includes('claude')) return 'claude';
     if (sub.includes('codex') || sub.includes('openai')) return 'openai';
-    if (sub.includes('gemini') || sub.includes('antigravity')) return 'gemini';
+    if (sub.includes('antigravity') || sub.includes('agy')) return 'antigravity';
+    if (sub.includes('gemini')) return 'gemini';
     if (sub.includes('kimi')) return 'kimi';
     if (sub.includes('deepseek')) return 'deepseek';
     if (sub.includes('xai') || sub.includes('grok')) return 'xai';

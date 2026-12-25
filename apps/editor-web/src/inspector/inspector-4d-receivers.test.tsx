@@ -623,4 +623,111 @@ describe('4D-01..08 & 4B-04/08/12: Contextual Inspector Text, Caption, Transitio
       { text: '.' },
     ]);
   });
+
+  it('controls per-span creator font, italic, gradient presets, and animated text.gradientPhase shimmer in InspectorTextReceiver (FEAT-P13-02..03)', async () => {
+    let currentObj: VisualObjectV1 = TEXT_OBJECT;
+    let currentProject = INITIAL_EDITOR_PROJECT;
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    const renderInspector = async () => {
+      await act(async () => {
+        root!.render(
+          <InspectorTextReceiver
+            object={currentObj}
+            project={currentProject}
+            isOpen={() => true}
+            onToggleOpen={() => undefined}
+            onCommitObject={(next) => {
+              currentObj = next;
+              currentProject = {
+                ...currentProject,
+                visualObjects: { ...currentProject.visualObjects, [next.id]: next },
+              };
+            }}
+            onCommitProject={(next) => {
+              currentProject = next;
+            }}
+          />,
+        );
+      });
+    };
+
+    await renderInspector();
+
+    // 1. Apply Cormorant Garamond + Italic + Emerald gradient to selected span
+    const spanFontSelect = host.querySelector<HTMLSelectElement>(
+      '[data-testid="inspector-span-font-select"]',
+    )!;
+    expect(spanFontSelect).not.toBeNull();
+    const selSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    await act(async () => {
+      selSetter.call(spanFontSelect, 'Cormorant Garamond Variable');
+      spanFontSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await renderInspector();
+    expect(currentObj.textDocument?.blocks[0]?.runs[0]?.style?.fontFamily).toBe(
+      'Cormorant Garamond Variable',
+    );
+
+    const italicBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="inspector-span-italic-toggle"]',
+    )!;
+    await act(async () => {
+      italicBtn.click();
+    });
+    await renderInspector();
+    expect(currentObj.textDocument?.blocks[0]?.runs[0]?.style?.italic).toBe(true);
+
+    const emeraldBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="inspector-span-gradient-preset-emerald"]',
+    )!;
+    await act(async () => {
+      emeraldBtn.click();
+    });
+    await renderInspector();
+    expect(currentObj.textDocument?.blocks[0]?.runs[0]?.style?.fill).toMatchObject({
+      kind: 'linear-gradient',
+      angleDeg: 90,
+    });
+
+    // 2. Toggle Living Gradient Shimmer -> writes text.gradientPhase keyframes to project.propertyAnimations
+    const shimmerBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="inspector-text-gradient-shimmer"]',
+    )!;
+    expect(shimmerBtn).not.toBeNull();
+    expect(shimmerBtn.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      shimmerBtn.click();
+    });
+    await renderInspector();
+
+    const phaseAnim = Object.values(currentProject.propertyAnimations ?? {}).find(
+      (anim) => anim.binding.propertyId === 'text.gradientPhase',
+    );
+    expect(phaseAnim).toBeDefined();
+    expect(phaseAnim?.value.kind).toBe('scalar');
+    if (phaseAnim?.value.kind === 'scalar') {
+      expect(phaseAnim.value.curve.keyframes).toHaveLength(2);
+      expect(phaseAnim.value.curve.keyframes[0]?.value).toBe(0);
+      expect(phaseAnim.value.curve.keyframes[1]?.value).toBe(1);
+    }
+
+    // 3. Clicking shimmer again cleanly removes the text.gradientPhase animation
+    const shimmerBtnOn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="inspector-text-gradient-shimmer"]',
+    )!;
+    expect(shimmerBtnOn.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => {
+      shimmerBtnOn.click();
+    });
+    await renderInspector();
+    const afterRemove = Object.values(currentProject.propertyAnimations ?? {}).find(
+      (anim) => anim.binding.propertyId === 'text.gradientPhase',
+    );
+    expect(afterRemove).toBeUndefined();
+  });
 });

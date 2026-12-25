@@ -724,6 +724,7 @@ import {
 } from './speech-voice-placement.js';
 import type { SpeechGenerationRequest } from './SpeechGenerationPanel.js';
 import { ProjectMediaResolver, shouldRetainPreviewVideoFrame } from './project-media-resolver.js';
+import { PreviewVideoOverlayPool } from './preview-video-decoder-pool.js';
 import { createProjectColorLutResolver } from './project-color-luts.js';
 import { createObservationCache } from './media-observation/observation-cache.js';
 import { createEvidenceStore } from './media-observation/evidence-store.js';
@@ -1055,6 +1056,28 @@ void import('./offline-mp4-export.js')
  * URL for HTMLVideoElement decode. The reference intro/product/outro clips
  * each have a committed 30 s H.264/AAC fixture under `public/media/reference`.
  */
+function activeVideoClipsAt(
+  project: SpikeProject,
+  playheadUs: number,
+  creative?: JoyProjectV1,
+): readonly RootTimelineVideoClip[] {
+  const elementKinds = creative === undefined ? {} : readTimelineElementKindMap(creative);
+  return flattenRootTimelineVideoClips(project, 'visual', creative)
+    .filter(
+      (clip) =>
+        isPlayablePreviewVideo(clip, elementKinds, creative?.assets) &&
+        playheadUs >= clip.startUs &&
+        playheadUs < clip.startUs + clip.durationUs,
+    )
+    .sort((left, right) => {
+      const leftKind = timelineElementKindForClip(left, elementKinds);
+      const rightKind = timelineElementKindForClip(right, elementKinds);
+      const leftPriority = leftKind === 'video' ? 0 : 1;
+      const rightPriority = rightKind === 'video' ? 0 : 1;
+      return leftPriority - rightPriority || compareVideoClipTrackOrder(project, left, right);
+    });
+}
+
 function activeVideoClipAt(
   project: SpikeProject,
   playheadUs: number,
@@ -3811,6 +3834,13 @@ function EditorWorkspace({
   );
   const previewVideoFrameRef = useRef<DecodedPreviewFrame | undefined>(previewVideoFrame);
   previewVideoFrameRef.current = previewVideoFrame;
+  const [previewVideoFrames, setPreviewVideoFrames] = useState<readonly DecodedPreviewFrame[]>([]);
+  const previewVideoFramesRef = useRef<readonly DecodedPreviewFrame[]>(previewVideoFrames);
+  previewVideoFramesRef.current = previewVideoFrames;
+  const previewOverlayPoolRef = useRef<PreviewVideoOverlayPool | null>(null);
+  if (previewOverlayPoolRef.current === null) {
+    previewOverlayPoolRef.current = new PreviewVideoOverlayPool();
+  }
   const [, setRevision] = useState(0);
   const [pluginHost] = useState(() => createEditorPluginHost(storage));
   const [, setPluginRevision] = useState(0);
@@ -5274,6 +5304,7 @@ function EditorWorkspace({
   const invalidateMediaResolver = useCallback(
     () =>
       mediaResolver.clear(() => {
+        previewOverlayPoolRef.current?.resetSources();
         mediaResolver.detachConsumerIfOwned(videoRef.current ?? lastVideoRef.current);
         mediaResolver.detachConsumerIfOwned(
           replacementAudioRef.current ?? lastReplacementAudioRef.current,
@@ -5765,7 +5796,10 @@ function EditorWorkspace({
       invalidateMediaResolver();
       clipFrameCacheRef.current.clear();
       partnerStillSourceUrlRef.current.clear();
+      previewOverlayPoolRef.current?.pauseAll();
+      previewOverlayPoolRef.current?.invalidateResolvedUrls();
       setPreviewVideoFrame(undefined);
+      setPreviewVideoFrames([]);
       stateRef.current = { ...stateRef.current, playing: false };
       setState((activeState) => ({ ...activeState, playing: false }));
       showToast(
@@ -5881,18 +5915,19 @@ function EditorWorkspace({
           transitionClipTimes(session.timelineProject),
           hidden,
         );
+      const activeClips = activeVideoClipsAt(
+        session.timelineProject,
+        playheadUs,
+        session.visualProject,
+      );
       const clip =
-        activeVideoClipAt(
-          session.timelineProject,
-          playheadUs,
-          stateRef.current.selectedIds,
-          session.visualProject,
-          activeTimelineInstancePathRef.current,
-        ) ??
+        activeClips[0] ??
         (transition !== undefined
           ? (pair?.left ??
             rootTimelineVideoClipById(session.timelineProject, transition.leftClipId))
           : undefined);
+      const overlayClips =
+        clip === undefined ? [] : activeClips.filter((candidate) => candidate.id !== clip.id);
       const clipAssetId =
         clip === undefined ? undefined : playbackAssetId(session.visualProject, clip);
       const clipAssetKind =
@@ -5904,7 +5939,9 @@ function EditorWorkspace({
       // No playable video under the playhead (a gap or still-image clip): clear any prior decoded video frame.
       if (!isVideoPlayableClip) {
         activePreviewOriginalRef.current = undefined;
+        previewOverlayPoolRef.current?.pauseAll();
         setPreviewVideoFrame(undefined);
+        setPreviewVideoFrames([]);
         let placements: ReturnType<typeof audioOnlyPlacements>;
         try {
           placements = play
@@ -6058,7 +6095,7 @@ function EditorWorkspace({
       const activeAssetId = playbackAssetId(session.visualProject, clip);
       activePreviewOriginalRef.current = undefined;
       const asset = session.visualProject.assets[activeAssetId];
-      const savedRevision = nativeSave?.confirmedRevision;
+      const savedRevision = nativeSave?.readConfirmedRevision() ?? nativeSave?.confirmedRevision;
       const matchesSavedDraft = nativeSave?.matchesSavedDraft;
       const ownerRevision = session.projectRevisionId;
       const originalOwnerCurrent = () =>
@@ -6100,7 +6137,7 @@ function EditorWorkspace({
           })
         )
           return;
-        queueMicrotask(() => {
+        window.setTimeout(() => {
           if (
             !operation.isCurrent(epoch) ||
             operation.intendsToPlay ||
@@ -6112,7 +6149,7 @@ function EditorWorkspace({
           void syncMediaToPlayheadRef
             .current(stateRef.current.playheadUs, false, retryEpoch, revisionRetryAttempt + 1)
             .catch(() => undefined);
-        });
+        }, 0);
       };
       let verifiedLocalPreview:
         Awaited<ReturnType<typeof mediaResolver.resolvePreview>> | undefined;
@@ -6219,7 +6256,10 @@ function EditorWorkspace({
         } catch {
           if (operation.isCurrent(epoch)) {
             invalidateMediaResolver();
+            previewOverlayPoolRef.current?.pauseAll();
+            previewOverlayPoolRef.current?.invalidateResolvedUrls();
             setPreviewVideoFrame(undefined);
+            setPreviewVideoFrames([]);
             showToast(
               'The saved original changed or is unavailable. Reopen or relink it before playback.',
               'error',
@@ -6592,9 +6632,52 @@ function EditorWorkspace({
             () => {
               video.pause();
               replacementAudio.pause();
+              previewOverlayPoolRef.current?.pauseAll();
             },
           );
           if (!started) return false;
+        }
+        const overlayPool = previewOverlayPoolRef.current;
+        if (overlayPool !== null) {
+          const visualComposition =
+            session.visualProject.compositions[session.visualProject.rootCompositionId];
+          const compHeight = visualComposition?.height ?? 1920;
+          void overlayPool
+            .syncPlaying({
+              clips: overlayClips,
+              playheadUs,
+              getEffectiveAssetId: (overlayClip) =>
+                playbackAssetId(session.visualProject, overlayClip),
+              resolveSourceUrl: async (overlayClip) => {
+                const effId = playbackAssetId(session.visualProject, overlayClip);
+                const resolved = await mediaResolver.resolvePreview(effId);
+                return {
+                  url: new URL(resolved.url, window.location.href).href,
+                  isProxy: false,
+                  effectiveAssetId: effId,
+                };
+              },
+              isCurrent: () => operation.isCurrent(epoch) && operation.intendsToPlay,
+              nextToken: () => scheduler.current.requestToken(),
+              buildFrame: (overlayClip, decoded, intrinsic, timeUs, isProxy) => {
+                if (decoded.bitmap === undefined) return undefined;
+                const node = videoFrameNodeFromDecoded(
+                  videoClipSpecAt(
+                    session.visualProject,
+                    session.timelineProject,
+                    overlayClip,
+                    timeUs,
+                    compHeight,
+                    isProxy,
+                  ),
+                  decoded,
+                  intrinsic,
+                );
+                rememberClipFrame(overlayClip.id, decoded.bitmap);
+                return { node, bitmap: decoded.bitmap };
+              },
+            })
+            .catch(() => undefined);
         }
         if (!operation.markMediaReady(epoch)) return false;
         // Schedule a fresh callback only after the current media/clock is ready.
@@ -6607,6 +6690,7 @@ function EditorWorkspace({
         reverseWallStartRef.current = undefined;
         video.pause();
         replacementAudio.pause();
+        previewOverlayPoolRef.current?.pauseAll();
         const frameWaitController = new AbortController();
         pausedPreviewFrameWaitRef.current = frameWaitController;
         try {
@@ -6650,19 +6734,21 @@ function EditorWorkspace({
           video.src !== sourceUrl
         )
           return false;
+        let primaryDecodedFrame: DecodedPreviewFrame | undefined;
+        const visualComposition =
+          session.visualProject.compositions[session.visualProject.rootCompositionId];
+        const compHeight = visualComposition?.height ?? 1920;
         if (decoder !== null) {
           const token = scheduler.current.requestToken();
           const frame = decoder.captureCurrentFrame(token);
           if (frame.bitmap !== undefined) {
-            const visualComposition =
-              session.visualProject.compositions[session.visualProject.rootCompositionId];
             const node = videoFrameNodeFromDecoded(
               videoClipSpecAt(
                 session.visualProject,
                 session.timelineProject,
                 clip,
                 playheadUs,
-                visualComposition?.height ?? 1920,
+                compHeight,
                 video.dataset.previewMediaKind === 'proxy',
               ),
               frame,
@@ -6673,9 +6759,55 @@ function EditorWorkspace({
             );
             rememberClipFrame(clip.id, frame.bitmap);
             decoderActiveClipIdRef.current = node.id;
-            setPreviewVideoFrame({ node, bitmap: frame.bitmap });
+            primaryDecodedFrame = { node, bitmap: frame.bitmap };
           }
         }
+        const overlayFrames =
+          previewOverlayPoolRef.current === null
+            ? []
+            : await previewOverlayPoolRef.current
+                .syncPaused({
+                  clips: overlayClips,
+                  playheadUs,
+                  getEffectiveAssetId: (overlayClip) =>
+                    playbackAssetId(session.visualProject, overlayClip),
+                  resolveSourceUrl: async (overlayClip) => {
+                    const effId = playbackAssetId(session.visualProject, overlayClip);
+                    const resolved = await mediaResolver.resolvePreview(effId);
+                    return {
+                      url: new URL(resolved.url, window.location.href).href,
+                      isProxy: false,
+                      effectiveAssetId: effId,
+                    };
+                  },
+                  isCurrent: () => operation.isCurrent(epoch),
+                  nextToken: () => scheduler.current.requestToken(),
+                  buildFrame: (overlayClip, decoded, intrinsic, timeUs, isProxy) => {
+                    if (decoded.bitmap === undefined) return undefined;
+                    const node = videoFrameNodeFromDecoded(
+                      videoClipSpecAt(
+                        session.visualProject,
+                        session.timelineProject,
+                        overlayClip,
+                        timeUs,
+                        compHeight,
+                        isProxy,
+                      ),
+                      decoded,
+                      intrinsic,
+                    );
+                    rememberClipFrame(overlayClip.id, decoded.bitmap);
+                    return { node, bitmap: decoded.bitmap };
+                  },
+                })
+                .catch(() => [] as readonly DecodedPreviewFrame[]);
+        if (!operation.isCurrent(epoch)) return false;
+        const combinedFrames = [
+          ...(primaryDecodedFrame === undefined ? [] : [primaryDecodedFrame]),
+          ...overlayFrames,
+        ].sort((left, right) => left.node.zIndex - right.node.zIndex);
+        setPreviewVideoFrames(combinedFrames);
+        setPreviewVideoFrame(primaryDecodedFrame ?? combinedFrames[0]);
         await captureTransitionPartnerFrames(playheadUs, epoch).catch(() => undefined);
       }
       return true;
@@ -6709,6 +6841,7 @@ function EditorWorkspace({
       // has acknowledged its silent gate (or failed closed).
       videoRef.current?.pause();
       replacementAudioRef.current?.pause();
+      previewOverlayPoolRef.current?.pauseAll();
       scheduler.current.seek(timeUs);
       playbackDiagnostics.current.reset();
       lastMediaTimeUsRef.current = undefined;
@@ -6722,6 +6855,7 @@ function EditorWorkspace({
         operation.begin(false);
         videoRef.current?.pause();
         replacementAudioRef.current?.pause();
+        previewOverlayPoolRef.current?.pauseAll();
         freezeWallStartRef.current = undefined;
         reverseWallStartRef.current = undefined;
         stateRef.current = { ...stateRef.current, playing: false };
@@ -6806,6 +6940,7 @@ function EditorWorkspace({
       operation.begin(false);
       video.pause();
       replacementAudioRef.current?.pause();
+      previewOverlayPoolRef.current?.pauseAll();
       freezeWallStartRef.current = undefined;
       reverseWallStartRef.current = undefined;
       stateRef.current = { ...stateRef.current, playing: false };
@@ -6850,6 +6985,7 @@ function EditorWorkspace({
         operation.begin(false);
         video.pause();
         replacementAudioRef.current?.pause();
+        previewOverlayPoolRef.current?.pauseAll();
         freezeWallStartRef.current = undefined;
         reverseWallStartRef.current = undefined;
         stateRef.current = {
@@ -6936,7 +7072,57 @@ function EditorWorkspace({
           } else {
             rememberClipFrame(clip.id, frame.bitmap);
             decoderActiveClipIdRef.current = node.id;
-            setPreviewVideoFrame({ node, bitmap: frame.bitmap });
+            const primaryFrame: DecodedPreviewFrame = { node, bitmap: frame.bitmap };
+            const overlayPool = previewOverlayPoolRef.current;
+            const overlayClips = activeVideoClipsAt(
+              session.timelineProject,
+              compositionTimeUs,
+              session.visualProject,
+            ).filter((candidate) => candidate.id !== clip.id);
+            const compHeight = visualComposition?.height ?? 1920;
+            const overlayFrames =
+              overlayPool === null
+                ? []
+                : overlayPool.capturePlayingTick({
+                    clips: overlayClips,
+                    compositionTimeUs,
+                    getEffectiveAssetId: (overlayClip) =>
+                      playbackAssetId(session.visualProject, overlayClip),
+                    resolveSourceUrl: async (overlayClip) => {
+                      const effId = playbackAssetId(session.visualProject, overlayClip);
+                      const resolved = await mediaResolver.resolvePreview(effId);
+                      return {
+                        url: new URL(resolved.url, window.location.href).href,
+                        isProxy: false,
+                        effectiveAssetId: effId,
+                      };
+                    },
+                    isCurrent: () =>
+                      operation.isCurrent(reverse.epoch) && operation.intendsToPlay && !cancelled,
+                    nextToken: () => scheduler.current.requestToken(),
+                    buildFrame: (overlayClip, decoded, intrinsic, timeUs, isProxy) => {
+                      if (decoded.bitmap === undefined) return undefined;
+                      const overlayNode = videoFrameNodeFromDecoded(
+                        videoClipSpecAt(
+                          session.visualProject,
+                          session.timelineProject,
+                          overlayClip,
+                          timeUs,
+                          compHeight,
+                          isProxy,
+                        ),
+                        decoded,
+                        intrinsic,
+                      );
+                      rememberClipFrame(overlayClip.id, decoded.bitmap);
+                      return { node: overlayNode, bitmap: decoded.bitmap };
+                    },
+                  });
+            const combined = [primaryFrame, ...overlayFrames].sort(
+              (left, right) => left.node.zIndex - right.node.zIndex,
+            );
+            setPreviewVideoFrames(combined);
+            setPreviewVideoFrame(primaryFrame);
             scheduler.current.recordDecodedFrame(token, true, true);
             playbackDiagnostics.current.recordFrame(undefined, sourceTimeUs, performance.now());
             void captureTransitionPartnerFrames(compositionTimeUs, reverse.epoch).catch(
@@ -7031,7 +7217,59 @@ function EditorWorkspace({
       } else {
         rememberClipFrame(clip.id, frame.bitmap);
         decoderActiveClipIdRef.current = node.id;
-        setPreviewVideoFrame({ node, bitmap: frame.bitmap });
+        const primaryFrame: DecodedPreviewFrame = { node, bitmap: frame.bitmap };
+        const overlayPool = previewOverlayPoolRef.current;
+        const overlayClips = activeVideoClipsAt(
+          session.timelineProject,
+          compositionTimeUs,
+          session.visualProject,
+        ).filter((candidate) => candidate.id !== clip.id);
+        const compHeight = visualComposition?.height ?? 1920;
+        const overlayFrames =
+          overlayPool === null
+            ? []
+            : overlayPool.capturePlayingTick({
+                clips: overlayClips,
+                compositionTimeUs,
+                getEffectiveAssetId: (overlayClip) =>
+                  playbackAssetId(session.visualProject, overlayClip),
+                resolveSourceUrl: async (overlayClip) => {
+                  const effId = playbackAssetId(session.visualProject, overlayClip);
+                  const resolved = await mediaResolver.resolvePreview(effId);
+                  return {
+                    url: new URL(resolved.url, window.location.href).href,
+                    isProxy: false,
+                    effectiveAssetId: effId,
+                  };
+                },
+                isCurrent: () =>
+                  playbackOperationRef.current.isCurrent(epoch) &&
+                  playbackOperationRef.current.intendsToPlay &&
+                  !cancelled,
+                nextToken: () => scheduler.current.requestToken(),
+                buildFrame: (overlayClip, decoded, intrinsic, timeUs, isProxy) => {
+                  if (decoded.bitmap === undefined) return undefined;
+                  const overlayNode = videoFrameNodeFromDecoded(
+                    videoClipSpecAt(
+                      session.visualProject,
+                      session.timelineProject,
+                      overlayClip,
+                      timeUs,
+                      compHeight,
+                      isProxy,
+                    ),
+                    decoded,
+                    intrinsic,
+                  );
+                  rememberClipFrame(overlayClip.id, decoded.bitmap);
+                  return { node: overlayNode, bitmap: decoded.bitmap };
+                },
+              });
+        const combined = [primaryFrame, ...overlayFrames].sort(
+          (left, right) => left.node.zIndex - right.node.zIndex,
+        );
+        setPreviewVideoFrames(combined);
+        setPreviewVideoFrame(primaryFrame);
         const previous = lastMediaTimeUsRef.current;
         if (previous === undefined) scheduler.current.recordDecodedFrame(token, true, true);
         else scheduler.current.driveTick(clock, true, Math.max(1, sourceTimeUs - previous));
@@ -7252,13 +7490,11 @@ function EditorWorkspace({
     recordPreviewResourceCreated('primary-decoder', decoderResourceToken);
     handleMediaReady(decoder, createHtmlVideoMediaClock(video));
     const current = stateRef.current;
-    const activeClip = activeVideoClipAt(
+    const activeClip = activeVideoClipsAt(
       session.timelineProject,
       current.playheadUs,
-      current.selectedIds,
       session.visualProject,
-      activeTimelineInstancePathRef.current,
-    );
+    )[0];
     const nextProjectId = session.visualProject.id;
     const nextClipId = activeClip?.id;
     if (
@@ -7273,6 +7509,7 @@ function EditorWorkspace({
       })
     ) {
       setPreviewVideoFrame(undefined);
+      setPreviewVideoFrames([]);
     }
     decoderProjectIdRef.current = nextProjectId;
     decoderActiveClipIdRef.current = nextClipId;
@@ -7300,6 +7537,8 @@ function EditorWorkspace({
       playbackOperation.begin(playbackOperation.intendsToPlay);
       video.pause();
       replacementAudio?.pause();
+      previewOverlayPoolRef.current?.dispose();
+      previewOverlayPoolRef.current = new PreviewVideoOverlayPool();
       decoderRef.current = null;
       clockRef.current = null;
       forgetPreviewMediaPresentation(video);
@@ -7313,13 +7552,14 @@ function EditorWorkspace({
     };
   }, [abortPausedPreviewFrameWait, audioHydrated, handleMediaReady, mediaResolver, session]);
   const pausedResyncKeyRef = useRef<string | undefined>(undefined);
-  const pausedActiveClip = activeVideoClipAt(
+  const pausedActiveClips = activeVideoClipsAt(
     session.timelineProject,
     state.playheadUs,
-    state.selectedIds,
     session.visualProject,
-    activeTimelineInstancePath,
   );
+  const pausedActiveClip = pausedActiveClips[0];
+  const pausedActiveClipIdsKey = pausedActiveClips.map((c) => c.id).join(',');
+  const pausedDisplayedClipIdsKey = previewVideoFrames.map((f) => f.node.id).join(',');
   const pausedActiveAssetId =
     pausedActiveClip === undefined
       ? undefined
@@ -7329,18 +7569,26 @@ function EditorWorkspace({
     pausedActiveAssetId !== undefined &&
     (confirmedMissingAssetIds ?? missingAssetIds).has(pausedActiveAssetId);
   useEffect(() => {
-    const needsResync = needsPausedPreviewVideoResync({
-      playing: state.playing,
-      audioHydrated,
-      hasDecoder: videoRef.current !== null && decoderRef.current !== null,
-      activeClipId: pausedActiveClipId,
-      activeAssetId: pausedActiveAssetId,
-      displayedClipId: previewVideoFrame?.node.id,
-      isAssetOffline: pausedAssetOffline,
-      isOriginalChanged:
-        pausedActiveAssetId !== undefined &&
-        changedOriginalsRef.current.assets.has(pausedActiveAssetId),
-    });
+    const needsResync =
+      needsPausedPreviewVideoResync({
+        playing: state.playing,
+        audioHydrated,
+        hasDecoder: videoRef.current !== null && decoderRef.current !== null,
+        activeClipId: pausedActiveClipId,
+        activeAssetId: pausedActiveAssetId,
+        displayedClipId: previewVideoFrame?.node.id,
+        isAssetOffline: pausedAssetOffline,
+        isOriginalChanged:
+          pausedActiveAssetId !== undefined &&
+          changedOriginalsRef.current.assets.has(pausedActiveAssetId),
+      }) ||
+      (!state.playing &&
+        audioHydrated &&
+        videoRef.current !== null &&
+        decoderRef.current !== null &&
+        pausedActiveClips.length >= 1 &&
+        !pausedAssetOffline &&
+        pausedDisplayedClipIdsKey !== pausedActiveClipIdsKey);
     if (!needsResync) {
       pausedResyncKeyRef.current = undefined;
       return;
@@ -7350,7 +7598,7 @@ function EditorWorkspace({
       session.projectRevisionId,
       nativeSave?.confirmedRevision ?? '',
       state.playheadUs,
-      pausedActiveClipId,
+      pausedActiveClipIdsKey,
       mediaReadyRevision,
     ]);
     if (pausedResyncKeyRef.current === key) return;
@@ -7362,7 +7610,10 @@ function EditorWorkspace({
     nativeSave?.confirmedRevision,
     pausedActiveAssetId,
     pausedActiveClipId,
+    pausedActiveClipIdsKey,
+    pausedActiveClips.length,
     pausedAssetOffline,
+    pausedDisplayedClipIdsKey,
     previewVideoFrame?.node.id,
     projectId,
     resyncTimelineMedia,
@@ -7394,6 +7645,7 @@ function EditorWorkspace({
       audioOnlyPrepareRef.current?.abort();
       videoRef.current?.pause();
       replacementAudioRef.current?.pause();
+      previewOverlayPoolRef.current?.pauseAll();
       freezeWallStartRef.current = undefined;
       reverseWallStartRef.current = undefined;
       reverseFrameInFlightRef.current = undefined;
@@ -11666,6 +11918,13 @@ function EditorWorkspace({
                     height,
                     signal: abortController.signal,
                     variables: seedSceneVariables(exportVisualProject),
+                    agentHtmlScenes: (
+                      exportVisualProject as {
+                        readonly agentHtmlScenes?: Parameters<
+                          typeof exportSceneCache.captureFull
+                        >[2]['agentHtmlScenes'];
+                      }
+                    ).agentHtmlScenes,
                   });
             if (scenes !== undefined) {
               for (const [id, bitmap] of scenes) bitmaps.set(id, bitmap);
@@ -16237,6 +16496,7 @@ function EditorWorkspace({
       missingReviewTargetAssetId,
       onMissingReviewRequestHandled: handleMissingReviewRequestHandled,
       previewVideoFrame,
+      previewVideoFrames,
       clipFrameCache: clipFrameCacheRef.current,
       clipFrameTick,
       timelineProject: session.timelineProject,
@@ -16355,6 +16615,7 @@ function EditorWorkspace({
       missingReviewTargetAssetId,
       handleMissingReviewRequestHandled,
       previewVideoFrame,
+      previewVideoFrames,
       clipFrameTick,
       session,
       controlPlaneProject,

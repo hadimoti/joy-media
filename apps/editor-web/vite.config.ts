@@ -118,6 +118,13 @@ function editorChunk(id: string): string | undefined {
   if (moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx')) {
     return 'joy-export-dialog';
   }
+  if (
+    /\/apps\/editor-web\/src\/(preview-video-decoder-pool|preview-media-seek|preview-video-sync)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-preview-media';
+  }
 
   // Keep the large Dockview panel implementations out of the application
   // bootstrap. They are still eagerly available to the shell, but their code

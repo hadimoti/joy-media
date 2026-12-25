@@ -15,6 +15,7 @@ import {
   type JoyComposerDraftStore,
 } from './composer-draft-store.js';
 import { ProviderLogo } from './ProviderLogo.js';
+import { splitEmbeddedEffortLabel } from './JoyModelQuickPicker.js';
 import './JoyComposer.css';
 
 const COMPOSER_EFFORT_LABELS: Readonly<Record<AgentReasoningEffort, string>> = {
@@ -249,12 +250,15 @@ export function JoyComposer({
     harnessLabel !== undefined && harnessLabel !== null && harnessLabel.trim().length > 0
       ? harnessLabel.trim()
       : providerName;
-  const displayModel =
+  const rawDisplayModel =
     modelLabel !== undefined && modelLabel !== null && modelLabel.trim().length > 0
       ? modelLabel.trim()
       : 'Select model';
+  const parsedModel = splitEmbeddedEffortLabel(rawDisplayModel);
+  const displayModel = parsedModel.baseLabel;
   const effortLabel =
-    reasoningEffort !== undefined ? COMPOSER_EFFORT_LABELS[reasoningEffort] : undefined;
+    parsedModel.embeddedEffortLabel ??
+    (reasoningEffort !== undefined ? COMPOSER_EFFORT_LABELS[reasoningEffort] : undefined);
   const modelSelectorAriaLabel =
     effortLabel !== undefined
       ? `Model selector: ${selectorProviderLabel} ${displayModel} ${effortLabel}`
@@ -399,16 +403,9 @@ export function JoyComposer({
             {providerIcon ?? (
               <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />
             )}
-            {harnessLabel !== undefined &&
-              harnessLabel !== null &&
-              harnessLabel.trim().length > 0 && (
-                <span className="joy-composer-harness-tag">{harnessLabel.trim()}</span>
-              )}
-            <span>{displayModel}</span>
-            {reasoningEffort !== undefined && (
-              <span className="joy-composer-effort-tag">
-                {COMPOSER_EFFORT_LABELS[reasoningEffort]}
-              </span>
+            <span className="joy-composer-model-name">{displayModel}</span>
+            {effortLabel !== undefined && (
+              <span className="joy-composer-effort-tag">{effortLabel}</span>
             )}
             <svg
               className="joy-composer-model-chevron"

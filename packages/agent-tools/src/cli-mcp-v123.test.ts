@@ -865,4 +865,154 @@ describe('BUG-P12-CLI-01, 02, 03 & 06: batch dependsOn DAG, optional placementPr
     if (!topAnchored.ok) return;
     expect(topAnchored.document.visualObjects['t-2line']?.transform.y).toBe(1350);
   });
+
+  it('validates Stdio MCP italic/gradient text highlights and keyframed text.gradientPhase/text.gradientAngleDeg (FEAT-P13-02..03)', () => {
+    const emeraldGradient = {
+      kind: 'linear-gradient' as const,
+      angleDeg: 110,
+      stops: [
+        { offset: 0, color: '#059669' },
+        { offset: 0.5, color: '#34d399' },
+        { offset: 1, color: '#a7f3d0' },
+      ],
+    };
+
+    const insertOp = validateJoyMcpOperation({
+      kind: 'text.insertTemplate',
+      templateId: 'clean-title',
+      content: 'One belief is enough.',
+      startUs: 0,
+      durationUs: 3_000_000,
+      placementPreset: 'center',
+      fontFamily: 'Plus Jakarta Sans',
+      accentWord: 'belief',
+      accentFontFamily: 'Cormorant Garamond',
+      accentItalic: true,
+      accentFill: emeraldGradient,
+    });
+    expect(insertOp).toMatchObject({
+      kind: 'text.insertTemplate',
+      accentWord: 'belief',
+      accentFontFamily: 'Cormorant Garamond',
+      accentItalic: true,
+      accentFill: emeraldGradient,
+    });
+
+    const styleOp = validateJoyMcpOperation({
+      kind: 'text.setStyle',
+      objectId: 'txt-1',
+      italic: false,
+      highlightSpans: [
+        {
+          word: 'belief',
+          color: '#34d399',
+          fontFamily: 'Cormorant Garamond',
+          italic: true,
+          fill: emeraldGradient,
+        },
+      ],
+    });
+    expect(styleOp).toMatchObject({
+      kind: 'text.setStyle',
+      objectId: 'txt-1',
+    });
+
+    const phaseKeyframe = validateJoyMcpOperation({
+      kind: 'motion.setKeyframe',
+      binding: {
+        ownerKind: 'visual-object',
+        ownerId: 'txt-1',
+        propertyId: 'text.gradientPhase',
+        timeDomain: 'composition',
+      },
+      key: {
+        kind: 'scalar',
+        timeUs: 1_500_000,
+        value: 0.5,
+        interpolation: 'linear',
+      },
+    });
+    expect(phaseKeyframe).toMatchObject({
+      kind: 'motion.setKeyframe',
+      binding: { propertyId: 'text.gradientPhase' },
+    });
+
+    const angleKeyframe = validateJoyMcpOperation({
+      kind: 'motion.setKeyframe',
+      binding: {
+        ownerKind: 'visual-object',
+        ownerId: 'txt-1',
+        propertyId: 'text.gradientAngleDeg',
+        timeDomain: 'composition',
+      },
+      key: {
+        kind: 'angle',
+        timeUs: 3_000_000,
+        value: 165,
+        interpolation: 'linear',
+      },
+    });
+    expect(angleKeyframe).toMatchObject({
+      kind: 'motion.setKeyframe',
+      binding: { propertyId: 'text.gradientAngleDeg' },
+    });
+
+    const { visual } = createEmptyEditorProject({
+      projectId: 'text-grad-1',
+      title: 'Text Gradient',
+      now: '2026-12-25T00:00:00.000Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationUs: 6_000_000,
+    });
+    const baseProject = {
+      ...visual,
+      visualObjects: {
+        'txt-1': {
+          id: 'txt-1',
+          kind: 'text' as const,
+          text: 'One belief is enough.',
+          textStyle: {
+            fontFamily: 'Plus Jakarta Sans',
+            fontSizePx: 72,
+            fontWeight: 700,
+            italic: false,
+            lineHeight: 1.2,
+            tracking: 0,
+            direction: 'ltr' as const,
+            align: 'center' as const,
+            fill: { kind: 'solid' as const, color: '#FFFFFF' },
+            blendMode: 'normal' as const,
+            opacity: 1,
+          },
+          transform: {
+            x: 540,
+            y: 960,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+      },
+    };
+    const styled = compileTextStyleEdit(baseProject, {
+      objectId: 'txt-1',
+      accentWord: 'belief',
+      accentFontFamily: 'Cormorant Garamond',
+      accentItalic: true,
+      accentFill: emeraldGradient,
+    });
+    expect(styled.ok).toBe(true);
+    if (!styled.ok) return;
+    const runs = styled.document.visualObjects['txt-1']?.textDocument?.blocks[0]?.runs ?? [];
+    const beliefRun = runs.find((run) => run.text === 'belief');
+    expect(beliefRun?.style).toMatchObject({
+      fontFamily: 'Cormorant Garamond Variable',
+      italic: true,
+      fill: emeraldGradient,
+    });
+  });
 });

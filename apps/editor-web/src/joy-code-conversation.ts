@@ -315,13 +315,33 @@ function boundSessionStore(store: JoyCodeSessionStore): JoyCodeSessionStore {
   return result;
 }
 
+const MAX_CONVERSATION_MESSAGE_BODY_CHARS = 64_000;
+
+function sanitizeJoyCodeMessageForStorage(message: JoyCodeMessage): JoyCodeMessage {
+  const safeBody =
+    message.body.length > MAX_CONVERSATION_MESSAGE_BODY_CHARS
+      ? `${message.body.slice(0, MAX_CONVERSATION_MESSAGE_BODY_CHARS - 1)}…`
+      : message.body;
+  const safeParts = message.parts?.map((part) =>
+    part.kind === 'text' && part.text.length > MAX_CONVERSATION_MESSAGE_BODY_CHARS
+      ? { ...part, text: `${part.text.slice(0, MAX_CONVERSATION_MESSAGE_BODY_CHARS - 1)}…` }
+      : part,
+  );
+  if (safeBody === message.body && safeParts === undefined) return message;
+  return {
+    ...message,
+    body: safeBody,
+    ...(safeParts === undefined ? {} : { parts: safeParts }),
+  };
+}
+
 export function addJoyCodeConversationMessage(
   conversation: JoyCodeConversation,
   message: JoyCodeMessage,
 ): JoyCodeConversation {
   return normalizeConversation({
     ...conversation,
-    messages: [...conversation.messages, message],
+    messages: [...conversation.messages, sanitizeJoyCodeMessageForStorage(message)],
     updatedAt: message.createdAt,
   });
 }
@@ -398,7 +418,7 @@ function isJoyCodeMessage(value: unknown): value is JoyCodeMessage {
     typeof candidate.createdAt === 'string' &&
     candidate.id.length <= MAX_ID_CHARS &&
     candidate.createdAt.length <= MAX_TIMESTAMP_CHARS &&
-    candidate.body.length <= 8_000 &&
+    candidate.body.length <= MAX_CONVERSATION_MESSAGE_BODY_CHARS &&
     isJoyCodeMessageParts(candidate.parts)
   );
 }

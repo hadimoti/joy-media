@@ -18,7 +18,7 @@ import {
 } from './external-agent-slot-store.js';
 
 export const JOY_CODE_SESSION_RECORD_VERSION = 1 as const;
-export const JOY_CODE_SESSION_MAX_PAYLOAD_BYTES = 512 * 1024;
+export const JOY_CODE_SESSION_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 export const JOY_CODE_SESSION_MAX_SESSIONS_PER_PROJECT = 20;
 export const JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT = JOY_CODE_SESSION_RECEIPT_LIMIT;
 export type { JoyCodeSessionReceiptCapacity };

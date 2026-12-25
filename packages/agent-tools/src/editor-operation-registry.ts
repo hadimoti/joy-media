@@ -301,7 +301,71 @@ function createTextShadowSchema(): JsonSchema {
   };
 }
 
+function createTextFillSchema(): JsonSchema {
+  return {
+    oneOf: [
+      {
+        type: 'object',
+        properties: {
+          kind: { const: 'solid' },
+          color: { type: 'string', minLength: 4, maxLength: 7 },
+        },
+        required: ['kind', 'color'],
+        additionalProperties: false,
+      },
+      {
+        type: 'object',
+        properties: {
+          kind: { const: 'linear-gradient' },
+          angleDeg: { type: 'number', minimum: -3600, maximum: 3600 },
+          stops: {
+            type: 'array',
+            minItems: 2,
+            maxItems: 8,
+            items: {
+              type: 'object',
+              properties: {
+                offset: { type: 'number', minimum: 0, maximum: 1 },
+                color: { type: 'string', minLength: 4, maxLength: 7 },
+              },
+              required: ['offset', 'color'],
+              additionalProperties: false,
+            },
+          },
+          start: {
+            type: 'object',
+            properties: {
+              x: { type: 'number', minimum: -1, maximum: 2 },
+              y: { type: 'number', minimum: -1, maximum: 2 },
+            },
+            required: ['x', 'y'],
+            additionalProperties: false,
+          },
+          end: {
+            type: 'object',
+            properties: {
+              x: { type: 'number', minimum: -1, maximum: 2 },
+              y: { type: 'number', minimum: -1, maximum: 2 },
+            },
+            required: ['x', 'y'],
+            additionalProperties: false,
+          },
+        },
+        required: ['kind', 'angleDeg', 'stops'],
+        additionalProperties: false,
+      },
+    ],
+  };
+}
+
 function createTextHighlightSpansSchema(): JsonSchema {
+  const spanStyleExtras = {
+    fontFamily: { type: 'string', minLength: 1, maxLength: 128 },
+    italic: { type: 'boolean' },
+    fontWeight: { type: 'integer', minimum: 100, maximum: 900 },
+    fontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    fill: createTextFillSchema(),
+  };
   return {
     type: 'array',
     maxItems: 64,
@@ -312,6 +376,7 @@ function createTextHighlightSpansSchema(): JsonSchema {
           properties: {
             word: { type: 'string', minLength: 1, maxLength: 200 },
             color: { type: 'string', minLength: 4, maxLength: 7 },
+            ...spanStyleExtras,
           },
           required: ['word', 'color'],
           additionalProperties: false,
@@ -322,6 +387,7 @@ function createTextHighlightSpansSchema(): JsonSchema {
             start: { type: 'integer', minimum: 0 },
             end: { type: 'integer', minimum: 1 },
             color: { type: 'string', minLength: 4, maxLength: 7 },
+            ...spanStyleExtras,
           },
           required: ['start', 'end', 'color'],
           additionalProperties: false,
@@ -336,12 +402,19 @@ function createTextStyleProperties(): Readonly<Record<string, JsonSchema>> {
     fontFamily: { type: 'string', minLength: 1, maxLength: 128 },
     fontWeight: { type: 'integer', minimum: 100, maximum: 900 },
     fontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    italic: { type: 'boolean' },
     color: { type: 'string', minLength: 4, maxLength: 7 },
+    fill: createTextFillSchema(),
     maxWidthPx: { type: 'number', minimum: 16, maximum: 8192 },
     shadow: createTextShadowSchema(),
     textShadow: createTextShadowSchema(),
     accentWord: { type: 'string', minLength: 1, maxLength: 200 },
     accentColor: { type: 'string', minLength: 4, maxLength: 7 },
+    accentFontFamily: { type: 'string', minLength: 1, maxLength: 128 },
+    accentItalic: { type: 'boolean' },
+    accentFontWeight: { type: 'integer', minimum: 100, maximum: 900 },
+    accentFontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    accentFill: createTextFillSchema(),
     highlightSpans: createTextHighlightSpansSchema(),
     xPx: { type: 'number', minimum: -100000, maximum: 100000 },
     yPx: { type: 'number', minimum: -100000, maximum: 100000 },

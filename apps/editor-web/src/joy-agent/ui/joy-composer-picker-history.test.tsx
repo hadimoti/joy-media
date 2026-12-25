@@ -210,7 +210,14 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(container.textContent).toContain('Custom / Local');
     expect(container.textContent).not.toContain('openai-compatible');
 
-    // Supported effort buttons reflect active option only (4 buttons for Claude).
+    // BUG-P13-JC-21: Thinking effort drawer stays closed on initial open until a model row is hovered or focused.
+    expect(container.querySelector('[data-testid="joy-model-picker-efforts"]')).toBeNull();
+    const claudeRow = container.querySelector<HTMLButtonElement>(
+      '.joy-model-picker-item[data-picker-provider-id="claude"]',
+    )!;
+    await act(async () => claudeRow.focus());
+
+    // Supported effort buttons reflect focused/hovered option only (4 buttons for Claude).
     const effortBtns = container.querySelectorAll(
       '[data-testid="joy-model-picker-efforts"] button',
     );
@@ -391,7 +398,11 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(modelRows[2]?.textContent).toContain('Qwen3.8-Flash');
     expect(modelRows[2]?.textContent).toContain('Low');
 
-    // Side flyout shows "Thinking effort" with checkmark on High for active Qwen4-Max.
+    // BUG-P13-JC-21: Side flyout stays closed until hovering/focusing a model row.
+    expect(picker.querySelector('[data-testid="joy-model-picker-efforts"]')).toBeNull();
+    await act(async () => {
+      modelRows[0]!.focus();
+    });
     const flyout = picker.querySelector('[data-testid="joy-model-picker-efforts"]')!;
     expect(flyout.textContent).toContain('Thinking effort');
     expect(flyout.querySelector('[data-effort-selected="true"]')?.textContent).toContain('High');

@@ -39,6 +39,41 @@ export interface JoyModelQuickPickerProps {
   readonly onClose?: (() => void) | undefined;
 }
 
+export interface SplitEmbeddedEffortResult {
+  readonly baseLabel: string;
+  readonly embeddedEffortLabel?: string | undefined;
+}
+
+const EMBEDDED_EFFORT_SUFFIX_RE = /\s*\((Off|Low|Medium|High|XHigh|Max)\)\s*$/iu;
+
+const NORMALIZED_EMBEDDED_EFFORT: Readonly<Record<string, string>> = {
+  off: 'Off',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+};
+
+/**
+ * Splits a trailing effort tier embedded inside a model label (for example
+ * `"Gemini Helium (High)"` -> `{ baseLabel: "Gemini Helium", embeddedEffortLabel: "High" }`)
+ * so UI surfaces never render duplicate effort suffixes like `"Gemini Helium (High) High"`.
+ */
+export function splitEmbeddedEffortLabel(raw: string): SplitEmbeddedEffortResult {
+  const trimmed = raw.trim();
+  const match = EMBEDDED_EFFORT_SUFFIX_RE.exec(trimmed);
+  if (match === null || match[1] === undefined) {
+    return { baseLabel: trimmed };
+  }
+  const baseLabel = trimmed.slice(0, match.index).trim();
+  const normalized = NORMALIZED_EMBEDDED_EFFORT[match[1].toLowerCase()] ?? match[1];
+  return {
+    baseLabel: baseLabel.length > 0 ? baseLabel : trimmed,
+    embeddedEffortLabel: normalized,
+  };
+}
+
 function optionKey(item: QuickPickerModelOption): string {
   return `${item.profileId}:${item.modelId}`;
 }
@@ -94,20 +129,15 @@ export function JoyModelQuickPicker({
   const activeOption =
     options.find((opt) => matchesActiveOption(opt, activeProfileId, activeModelId)) ?? options[0];
 
-  const [flyoutTargetKey, setFlyoutTargetKey] = useState<string | undefined>(() =>
-    activeOption !== undefined ? optionKey(activeOption) : undefined,
-  );
+  const [flyoutTargetKey, setFlyoutTargetKey] = useState<string | undefined>(undefined);
   const [flyoutTopPx, setFlyoutTopPx] = useState<number>(34);
   const [flyoutSide, setFlyoutSide] = useState<'right' | 'inward'>('right');
 
   useEffect(() => {
-    if (!open) return;
-    const nextActive =
-      options.find((opt) => matchesActiveOption(opt, activeProfileId, activeModelId)) ?? options[0];
-    if (nextActive !== undefined) {
-      setFlyoutTargetKey(optionKey(nextActive));
-    }
-  }, [open, activeProfileId, activeModelId, options]);
+    // BUG-P13-JC-21: Keep the 2nd Thinking effort drawer closed on initial open;
+    // reveal it only when the user explicitly hovers or keyboard-focuses a model row.
+    setFlyoutTargetKey(undefined);
+  }, [open]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -172,9 +202,9 @@ export function JoyModelQuickPicker({
   const showGroupHeadings = grouped.size > 1;
 
   const flyoutOption =
-    (flyoutTargetKey !== undefined
+    flyoutTargetKey !== undefined
       ? options.find((opt) => optionKey(opt) === flyoutTargetKey)
-      : undefined) ?? activeOption;
+      : undefined;
   const flyoutIsActive =
     flyoutOption !== undefined && matchesActiveOption(flyoutOption, activeProfileId, activeModelId);
   const flyoutSelectedEffort =
@@ -196,8 +226,12 @@ export function JoyModelQuickPicker({
       role="menu"
       aria-label="Model and effort picker"
       data-testid="joy-model-quick-picker"
+      onMouseLeave={() => setFlyoutTargetKey(undefined)}
     >
-      <div className="joy-model-picker-header">
+      <div
+        className="joy-model-picker-header"
+        onMouseEnter={() => setFlyoutTargetKey(undefined)}
+      >
         <span className="joy-model-picker-header-title">
           Model
           {resolvedHeaderHarness !== undefined && resolvedHeaderHarness.length > 0 && (
@@ -262,6 +296,10 @@ export function JoyModelQuickPicker({
               const isActive = matchesActiveOption(item, activeProfileId, activeModelId);
               const isFlyoutTarget = flyoutOption !== undefined && optionKey(flyoutOption) === key;
               const rowEffort = resolveOptionEffort(item, isActive, activeEffort);
+              const parsedLabel = splitEmbeddedEffortLabel(item.displayLabel ?? item.modelId);
+              const displayedEffort =
+                parsedLabel.embeddedEffortLabel ??
+                (rowEffort !== undefined ? humanEffortLabel(rowEffort) : undefined);
               return (
                 <button
                   key={key}
@@ -276,8 +314,12 @@ export function JoyModelQuickPicker({
                   data-flyout-open={isFlyoutTarget ? 'true' : 'false'}
                   data-picker-provider-id={item.providerId}
                   className="joy-model-picker-item"
-                  onMouseEnter={() => setFlyoutTargetKey(key)}
-                  onFocus={() => setFlyoutTargetKey(key)}
+                  onMouseEnter={() =>
+                    setFlyoutTargetKey(item.supportedEfforts.length > 0 ? key : undefined)
+                  }
+                  onFocus={() =>
+                    setFlyoutTargetKey(item.supportedEfforts.length > 0 ? key : undefined)
+                  }
                   onClick={() =>
                     onSelectForNextRun(
                       Object.freeze({
@@ -292,13 +334,9 @@ export function JoyModelQuickPicker({
                 >
                   <span className="joy-model-picker-item-main">
                     <ProviderLogo providerId={item.providerId} modelId={item.modelId} size={15} />
-                    <span className="joy-model-picker-item-title">
-                      {item.displayLabel ?? item.modelId}
-                    </span>
-                    {rowEffort !== undefined && (
-                      <span className="joy-model-picker-item-effort">
-                        {humanEffortLabel(rowEffort)}
-                      </span>
+                    <span className="joy-model-picker-item-title">{parsedLabel.baseLabel}</span>
+                    {displayedEffort !== undefined && (
+                      <span className="joy-model-picker-item-effort">{displayedEffort}</span>
                     )}
                   </span>
                   {item.supportedEfforts.length > 0 && (
@@ -395,7 +433,10 @@ export function JoyModelQuickPicker({
         </div>
       )}
 
-      <div className="joy-model-picker-footer">
+      <div
+        className="joy-model-picker-footer"
+        onMouseEnter={() => setFlyoutTargetKey(undefined)}
+      >
         <button
           type="button"
           className="joy-model-picker-manage-btn"

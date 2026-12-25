@@ -274,10 +274,52 @@ export class HtmlSceneSurfaceCache {
         this.#bitmaps.delete(id);
       }
     }
+    for (const [id, entry] of this.#openFilmHosts) {
+      if (!liveIds.has(id)) {
+        entry.host.destroy();
+        this.#openFilmHosts.delete(id);
+        this.#bitmaps.delete(id);
+      }
+    }
     try {
       // Bound in-flight rasterization to one scene, not one burst per frame.
       for (const object of htmlScenes) {
         controller.signal.throwIfAborted();
+        if (object.agentSceneId !== undefined) {
+          const agentScene = options.agentHtmlScenes?.[object.agentSceneId];
+          if (agentScene === undefined)
+            throw new Error(`HTML scene ${object.id} has no available openfilm-0.1 scene document`);
+          let entry = this.#openFilmHosts.get(object.id);
+          if (entry === undefined || entry.revision !== agentScene.contentRevision) {
+            entry?.host.destroy();
+            const host = createOpenFilmScenePreviewHost({
+              instanceId: `export-${object.id}`,
+              scene: agentScene,
+            });
+            entry = { host, revision: agentScene.contentRevision };
+            this.#openFilmHosts.set(object.id, entry);
+          }
+          await waitForCapture(entry.host.ready, controller.signal, timeoutMs);
+          controller.signal.throwIfAborted();
+          const sampleTimeUs = options.objectTimesUs?.get(object.id) ?? timeUs;
+          if (!entry.host.update(sampleTimeUs, object.domOverrides, 'render'))
+            throw new Error(`HTML scene ${object.id} is suspended`);
+          const bitmap = await waitForCapture(
+            entry.host.capture(width, height, timeoutMs),
+            controller.signal,
+            timeoutMs,
+          );
+          controller.signal.throwIfAborted();
+          if (
+            bitmap.width !== width ||
+            bitmap.height !== height ||
+            bitmap.data.byteLength !== width * height * 4
+          )
+            throw new Error(`HTML scene ${object.id} returned an invalid target-resolution surface`);
+          result.set(object.id, bitmap);
+          this.#bitmaps.set(object.id, bitmap);
+          continue;
+        }
         const packageId = object.scenePackageId;
         const scene = packageId === undefined ? undefined : findFirstPartyScene(packageId);
         if (scene === undefined || packageId === undefined)

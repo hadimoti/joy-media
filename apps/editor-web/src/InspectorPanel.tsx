@@ -1876,6 +1876,9 @@ export function InspectorPanel({
                 visualObjects: { ...project.visualObjects, [next.id]: next },
               });
             }}
+            onCommitProject={(next) => {
+              editorContext?.replaceVisualProject?.(next);
+            }}
             {...(onImportProjectFont === undefined ? {} : { onImportProjectFont })}
           />
         )}

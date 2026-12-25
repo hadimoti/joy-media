@@ -483,6 +483,7 @@ import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
 import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
 import {
   JoyModelQuickPicker,
+  splitEmbeddedEffortLabel,
   type QuickPickerModelOption,
   type QuickPickerSelectionCommit,
 } from './joy-agent/ui/JoyModelQuickPicker.js';
@@ -519,7 +520,7 @@ export interface AgentPanelNativeApproval {
     isProjectionCurrent: () => boolean,
   ) => Promise<boolean>;
 }
-const MAX_COMPOSER_PROMPT_CHARS = 8_000;
+const MAX_COMPOSER_PROMPT_CHARS = 64_000;
 const CREDENTIAL_LIKE_PROMPT =
   /(?:bearer\s+[A-Za-z0-9._~-]{16,}|(?:api[_-]?key|secret|token)\s*[:=]\s*\S{12,}|sk-[A-Za-z0-9_-]{20,})/i;
 const CONVERSATION_TITLE_WORD =
@@ -1551,6 +1552,7 @@ export function AgentPanel({
         const appended = coordinator.append(admitted.lease, {
           role: 'assistant',
           body: delivery.body,
+          ...(delivery.parts !== undefined ? { parts: delivery.parts } : {}),
         });
         if (appended.ok && delivery.meta !== undefined) {
           acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, delivery.meta);
@@ -5210,7 +5212,16 @@ export function AgentPanel({
   }
 
   function submitPrompt(prompt: string, options?: { readonly skipUserMessage?: boolean }) {
-    const trimmedInput = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
+    const rawTrimmedInput = prompt.trim();
+    if (rawTrimmedInput.length > MAX_COMPOSER_PROMPT_CHARS) {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        `Prompt is ${rawTrimmedInput.length.toLocaleString()} characters (limit is ${MAX_COMPOSER_PROMPT_CHARS.toLocaleString()}). Shorten it or reference a file path instead.`,
+      );
+      return;
+    }
+    const trimmedInput = rawTrimmedInput;
     const rcMatch = /^\/rc(?:\s+(.*))?$/iu.exec(trimmedInput);
     if (rcMatch !== null) {
       setActiveSlashIndex(0);
@@ -5790,6 +5801,8 @@ export function AgentPanel({
                     : {}),
                   ...(uiEv['arguments'] !== undefined ? { arguments: uiEv['arguments'] } : {}),
                 });
+              } else if (kind === 'permissions-cleared') {
+                acpLiveTurnStore.clearPermissionsForThread(threadId);
               } else if (kind === 'protected-file-rejected') {
                 upsertToolRecord({
                   callId: `guard-${currentCompletedTools.length + 1}`,
@@ -5808,6 +5821,33 @@ export function AgentPanel({
         }
       };
 
+      const buildPersistedAcpActivityParts = (
+        outcome: 'completed' | 'failed' | 'cancelled',
+        meta: ReturnType<typeof buildTurnMeta>,
+      ): readonly JoyCodeMessagePart[] | undefined => {
+        if (meta === undefined) return undefined;
+        const rawTools = meta.completedTools ?? [];
+        const compactTools = rawTools.slice(-32).map((tool) => ({
+          label: tool.label.replace(/\s+/gu, ' ').trim().slice(0, 160) || 'Tool action',
+          status: (tool.status === 'failed' ? 'failed' : 'completed') as 'completed' | 'failed',
+        }));
+        const compactReasoning =
+          meta.reasoning !== undefined && meta.reasoning.trim().length > 0
+            ? meta.reasoning.trim().slice(0, 2_000)
+            : undefined;
+        if (compactTools.length === 0 && compactReasoning === undefined) return undefined;
+        return [
+          {
+            kind: 'acp-activity',
+            version: 1,
+            outcome,
+            toolCount: Math.min(2000, rawTools.length),
+            tools: compactTools,
+            ...(compactReasoning !== undefined ? { reasoning: compactReasoning } : {}),
+          },
+        ];
+      };
+
       const appendCompletedSafely = (
         bodyText: string,
         outcome: 'completed' | 'failed' | 'cancelled',
@@ -5819,9 +5859,19 @@ export function AgentPanel({
           currentCompletedTools.length > 0 ||
           currentTimeline.length > 0;
         if (!shouldAppend) return;
+        const persistedParts = buildPersistedAcpActivityParts(outcome, meta);
+        const safeBody =
+          bodyText.length > MAX_COMPOSER_PROMPT_CHARS
+            ? `${bodyText.slice(0, MAX_COMPOSER_PROMPT_CHARS - 1)}…`
+            : bodyText;
+        const messagePayload = {
+          role: 'assistant' as const,
+          body: safeBody,
+          ...(persistedParts !== undefined ? { parts: persistedParts } : {}),
+        };
 
         if (coordinator.isLeaseCurrent(acpLease)) {
-          const appended = coordinator.append(acpLease, { role: 'assistant', body: bodyText });
+          const appended = coordinator.append(acpLease, messagePayload);
           if (appended.ok) {
             if (meta !== undefined)
               acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, meta);
@@ -5838,10 +5888,7 @@ export function AgentPanel({
           if (liveScope !== undefined) {
             const reAdmitted = liveCoord.beginTurn(liveScope, 'desktop', reqId, { runId: reqId });
             if (reAdmitted.ok) {
-              const appended = liveCoord.append(reAdmitted.lease, {
-                role: 'assistant',
-                body: bodyText,
-              });
+              const appended = liveCoord.append(reAdmitted.lease, messagePayload);
               if (appended.ok && meta !== undefined) {
                 acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, meta);
               }
@@ -5855,8 +5902,9 @@ export function AgentPanel({
           reqId,
           threadId,
           projectId: project.id,
-          body: bodyText,
+          body: safeBody,
           outcome,
+          ...(persistedParts !== undefined ? { parts: persistedParts } : {}),
           ...(meta !== undefined ? { meta } : {}),
         });
       };
@@ -5940,10 +5988,14 @@ export function AgentPanel({
         acpSelectionStore.select(effectiveAcp);
         setPendingNextRunModel(undefined);
       }
-      const explicitAcpEffort: AgentReasoningEffort | undefined =
-        (effectiveAcp.modelOptionId !== undefined
-          ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
-          : undefined) ?? effectiveAcp.reasoningEffort;
+      const activeModelHasEmbeddedEffort =
+        splitEmbeddedEffortLabel(effectiveAcp.modelName ?? effectiveAcp.modelOptionId ?? '')
+          .embeddedEffortLabel !== undefined;
+      const explicitAcpEffort: AgentReasoningEffort | undefined = activeModelHasEmbeddedEffort
+        ? undefined
+        : ((effectiveAcp.modelOptionId !== undefined
+            ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
+            : undefined) ?? effectiveAcp.reasoningEffort);
 
       const acpAutoApproveEnabled = effectiveAcp.autoApprove === true;
       const writePolicyAutoReversible =
@@ -9426,6 +9478,10 @@ export function AgentPanel({
     activeThread?.id !== undefined
       ? acpStoreSnapshot.pendingPermissionByThread[activeThread.id]
       : undefined;
+  const acpPendingQueueCount =
+    activeThread?.id !== undefined
+      ? (acpStoreSnapshot.pendingPermissionCountByThread[activeThread.id] ?? 0)
+      : 0;
   const hasApprovalCards =
     generationCostRequest !== undefined ||
     acpPendingForActiveThread !== undefined ||
@@ -10696,11 +10752,40 @@ export function AgentPanel({
                   />
                 );
               }
+              const persistedAcpActivity =
+                message.role === 'assistant'
+                  ? message.parts?.find(
+                      (
+                        part,
+                      ): part is Extract<JoyCodeMessagePart, { readonly kind: 'acp-activity' }> =>
+                        part.kind === 'acp-activity',
+                    )
+                  : undefined;
+              const nonActivityParts = message.parts?.filter(
+                (part) => part.kind !== 'acp-activity',
+              );
+              const hydratedAcpMeta: AcpCompletedTurnMeta | undefined =
+                persistedAcpActivity === undefined
+                  ? undefined
+                  : {
+                      ...(persistedAcpActivity.reasoning !== undefined
+                        ? { reasoning: persistedAcpActivity.reasoning }
+                        : {}),
+                      ...(persistedAcpActivity.tools.length > 0
+                        ? {
+                            completedTools: persistedAcpActivity.tools.map((tool, toolIdx) => ({
+                              id: `${message.id}-persisted-tool-${toolIdx}`,
+                              label: tool.label,
+                              status: tool.status,
+                            })),
+                          }
+                        : {}),
+                    };
               const acpMeta =
                 message.role === 'assistant' &&
                 committedEdit === undefined &&
-                (message.parts === undefined || message.parts.length === 0)
-                  ? acpCompletedTurnMeta[message.id]
+                (nonActivityParts === undefined || nonActivityParts.length === 0)
+                  ? (acpCompletedTurnMeta[message.id] ?? hydratedAcpMeta)
                   : undefined;
               return message.failureKey !== undefined ? (
                 <JoyCodeFailureCard
@@ -10780,10 +10865,16 @@ export function AgentPanel({
                         />
                       </>
                     ) : message.role === 'assistant' ? (
-                      <JoyCodeMarkdown
-                        text={displayedBody}
-                        lang={/[\u0600-\u06ff]/u.test(displayedBody) ? 'fa' : undefined}
-                      />
+                      displayedBody.trim().length > 0 ? (
+                        <JoyCodeMarkdown
+                          text={displayedBody}
+                          lang={/[\u0600-\u06ff]/u.test(displayedBody) ? 'fa' : undefined}
+                        />
+                      ) : (
+                        <p className="joy-code-empty-turn-note">
+                          Turn stopped without a text reply.
+                        </p>
+                      )
                     ) : (
                       <p dir="auto">
                         <JoyCodeInlineText text={displayedBody} />
@@ -11119,12 +11210,17 @@ export function AgentPanel({
                     return (
                       <section
                         className={`joy-code-plan-card joy-code-approval-card${permSummary.isDestructive ? ' is-destructive' : ''}`}
+                        role="region"
+                        data-testid="joy-acp-permission-card"
                         aria-label="ACP tool permission request"
                       >
                         <div className="joy-code-plan-head joy-code-approval-head">
                           <div className="joy-code-approval-title-group">
                             <span className="joy-code-approval-kicker">
                               Tool permission request
+                              {acpPendingQueueCount > 1
+                                ? ` (+${acpPendingQueueCount - 1} queued)`
+                                : ''}
                             </span>
                             <strong className="joy-code-approval-heading" dir="auto">
                               {permSummary.heading}
@@ -11165,7 +11261,11 @@ export function AgentPanel({
                               const permId = acpPendingForActiveThread.permissionId;
                               acpSelectionStore.setAutoApprove(true);
                               syncAcpAutoApproveToDesktop(activeThread?.id, true);
-                              acpLiveTurnStore.clearPermissionById(permId);
+                              if (activeThread?.id !== undefined) {
+                                acpLiveTurnStore.clearPermissionsForThread(activeThread.id);
+                              } else {
+                                acpLiveTurnStore.clearPermissionById(permId);
+                              }
                               void window.joyDesktop?.invoke?.('desktop.acp.permission', {
                                 permissionId: permId,
                                 outcome: 'allow_always',
@@ -12068,16 +12168,32 @@ export function AgentPanel({
                               activeAcpSelection.modelOptionId ??
                               `${activeAcpHumanName} (ACP)`)
                             : (activeStatus?.modelId ?? null);
+                        const acpHasSeparateEffortOption = Boolean(
+                          matchedAcpAgent?.configOptions?.some(
+                            (opt) =>
+                              opt.id === 'reasoningEffort' ||
+                              opt.id === 'reasoning_effort' ||
+                              opt.id === 'effort' ||
+                              opt.category === 'reasoning' ||
+                              opt.category === 'effort',
+                          ),
+                        );
+                        const activeModelEmbeddedEffort =
+                          activeModelDisplayLabel !== null &&
+                          splitEmbeddedEffortLabel(activeModelDisplayLabel).embeddedEffortLabel !==
+                            undefined;
                         const activeAcpEffort: AgentReasoningEffort | undefined =
                           activeAcpSelection !== null
-                            ? ((activeModelId !== null
-                                ? activeAcpSelection.modelEfforts?.[activeModelId]
-                                : undefined) ??
-                              activeAcpSelection.reasoningEffort ??
-                              defaultAcpModelEffort(
-                                activeAcpSelection.agentId,
-                                activeModelId ?? undefined,
-                              ))
+                            ? activeModelEmbeddedEffort && !acpHasSeparateEffortOption
+                              ? undefined
+                              : ((activeModelId !== null
+                                  ? activeAcpSelection.modelEfforts?.[activeModelId]
+                                  : undefined) ??
+                                activeAcpSelection.reasoningEffort ??
+                                defaultAcpModelEffort(
+                                  activeAcpSelection.agentId,
+                                  activeModelId ?? undefined,
+                                ))
                             : undefined;
                         const activeProfileId =
                           activeAcpSelection !== null
@@ -12086,20 +12202,34 @@ export function AgentPanel({
                         const quickPickerOptions: QuickPickerModelOption[] =
                           activeAcpSelection !== null && activeProviderId !== null
                             ? acpModelChoices.length > 0
-                              ? acpModelChoices.map((choice) => ({
-                                  profileId: activeProfileId,
-                                  profileName: `${activeAcpHumanName} (ACP)`,
-                                  providerId: activeProviderId,
-                                  ...(activeAcpHumanName === undefined
-                                    ? {}
-                                    : { providerLabel: activeAcpHumanName }),
-                                  modelId: choice.value,
-                                  displayLabel: choice.name,
-                                  currentEffort:
-                                    activeAcpSelection.modelEfforts?.[choice.value] ??
-                                    defaultAcpModelEffort(activeAcpSelection.agentId, choice.value),
-                                  supportedEfforts: ['off', 'low', 'medium', 'high'],
-                                }))
+                              ? acpModelChoices.map((choice) => {
+                                  const hasEmbeddedEffort =
+                                    splitEmbeddedEffortLabel(choice.name).embeddedEffortLabel !==
+                                      undefined && !acpHasSeparateEffortOption;
+                                  return {
+                                    profileId: activeProfileId,
+                                    profileName: `${activeAcpHumanName} (ACP)`,
+                                    providerId: activeProviderId,
+                                    ...(activeAcpHumanName === undefined
+                                      ? {}
+                                      : { providerLabel: activeAcpHumanName }),
+                                    modelId: choice.value,
+                                    displayLabel: choice.name,
+                                    ...(hasEmbeddedEffort
+                                      ? {}
+                                      : {
+                                          currentEffort:
+                                            activeAcpSelection.modelEfforts?.[choice.value] ??
+                                            defaultAcpModelEffort(
+                                              activeAcpSelection.agentId,
+                                              choice.value,
+                                            ),
+                                        }),
+                                    supportedEfforts: hasEmbeddedEffort
+                                      ? []
+                                      : ['off', 'low', 'medium', 'high'],
+                                  };
+                                })
                               : activeModelId !== null
                                 ? [
                                     {
@@ -12113,8 +12243,13 @@ export function AgentPanel({
                                       ...(activeModelDisplayLabel !== null
                                         ? { displayLabel: activeModelDisplayLabel }
                                         : {}),
-                                      currentEffort: activeAcpEffort,
-                                      supportedEfforts: ['off', 'low', 'medium', 'high'],
+                                      ...(activeAcpEffort === undefined
+                                        ? {}
+                                        : { currentEffort: activeAcpEffort }),
+                                      supportedEfforts:
+                                        activeModelEmbeddedEffort && !acpHasSeparateEffortOption
+                                          ? []
+                                          : ['off', 'low', 'medium', 'high'],
                                     },
                                   ]
                                 : []
@@ -12245,20 +12380,35 @@ export function AgentPanel({
                               setModelPickerOpen((open) => !open);
                             }}
                             footerAccessorySlot={
-                              activeAcpSelection?.autoApprove === true ||
+                              activeAcpSelection !== null ||
                               (activeSessionShare !== undefined && activeThread !== undefined) ? (
                                 <>
-                                  {activeAcpSelection?.autoApprove === true && (
+                                  {activeAcpSelection !== null && (
                                     <button
                                       type="button"
-                                      className="joy-composer-auto-approve-pill"
+                                      className={`joy-composer-auto-approve-pill${activeAcpSelection.autoApprove === true ? ' is-active' : ' is-off'}`}
                                       data-testid="joy-auto-approve-pill"
-                                      aria-pressed="true"
-                                      aria-label="Auto Approve active — click to disable"
-                                      title="Auto Approve is ON — click to require manual approval"
+                                      aria-pressed={activeAcpSelection.autoApprove === true}
+                                      aria-label={
+                                        activeAcpSelection.autoApprove === true
+                                          ? 'Auto Approve active — click to disable'
+                                          : 'Enable Auto Approve'
+                                      }
+                                      title={
+                                        activeAcpSelection.autoApprove === true
+                                          ? 'Auto Approve is ON — click to require manual approval'
+                                          : 'Click to auto-approve tool calls in this session'
+                                      }
                                       onClick={() => {
-                                        acpSelectionStore.setAutoApprove(false);
-                                        syncAcpAutoApproveToDesktop(activeThread?.id, false);
+                                        const nextEnabled =
+                                          activeAcpSelection.autoApprove !== true;
+                                        acpSelectionStore.setAutoApprove(nextEnabled);
+                                        syncAcpAutoApproveToDesktop(activeThread?.id, nextEnabled);
+                                        if (nextEnabled && activeThread?.id !== undefined) {
+                                          acpLiveTurnStore.clearPermissionsForThread(
+                                            activeThread.id,
+                                          );
+                                        }
                                       }}
                                     >
                                       <span
@@ -12647,7 +12797,9 @@ function generationHandoffFromResult(
 }
 
 function partJobId(part: JoyCodeMessagePart): string | undefined {
-  return part.kind === 'text' || part.kind === 'edit-receipt' ? undefined : part.jobId;
+  return part.kind === 'text' || part.kind === 'edit-receipt' || part.kind === 'acp-activity'
+    ? undefined
+    : part.jobId;
 }
 
 function isActiveGenerationState(state: JoyAgentGenerationJobSnapshot['state']): boolean {

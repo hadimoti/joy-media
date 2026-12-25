@@ -21,9 +21,10 @@ import { createPortal } from 'react-dom';
 import {
   EditorPanelContext,
   MonitorHeaderContext,
+  type DecodedPreviewFrame,
   type EditorPanelContextValue,
 } from '../editor-panel-context.js';
-import { withVideoFrameNode } from '@joy-media/playback-engine';
+import { withVideoFrameNodes } from '@joy-media/playback-engine';
 import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
   declaredProjectFontFamilies,
@@ -430,6 +431,7 @@ function MonitorPanelContent({
   const {
     state,
     previewVideoFrame,
+    previewVideoFrames,
     clipFrameCache,
     clipFrameTick,
     visualProject,
@@ -1307,53 +1309,54 @@ function MonitorPanelContent({
       composition.width,
       composition.height,
     );
-    const decodedFrame =
-      previewVideoFrame !== undefined &&
+    const candidateDecodedFrames: readonly DecodedPreviewFrame[] =
+      previewVideoFrames !== undefined && previewVideoFrames.length > 0
+        ? previewVideoFrames
+        : previewVideoFrame !== undefined
+          ? [previewVideoFrame]
+          : [];
+    const visibleDecodedFrames = candidateDecodedFrames.filter((candidate) =>
       isDecodedPreviewClipVisible(
-        previewVideoFrame.node.id,
+        candidate.node.id,
         occurrences.visibleClipIds,
         offlineClipIds,
         transition,
-      )
-        ? previewVideoFrame
-        : undefined;
-    const decodedClip =
-      decodedFrame === undefined
-        ? undefined
-        : findVideoClipById(timelineProject, decodedFrame.node.id);
-    const committedDecodedGrade =
-      decodedFrame === undefined || withoutGrade || decodedClip === undefined
-        ? undefined
-        : colorGradeForClipAtTime(gradedProject, decodedClip, state.playheadUs);
-    const baseDecodedNode =
-      decodedFrame === undefined
-        ? undefined
-        : committedDecodedGrade === undefined
-          ? withoutVideoNodeGrade(decodedFrame.node)
-          : { ...decodedFrame.node, colorGrade: committedDecodedGrade };
+      ),
+    );
+    const resolvedVideoNodes = visibleDecodedFrames
+      .map((decodedFrame) => {
+        const decodedClip = findVideoClipById(timelineProject, decodedFrame.node.id);
+        const committedDecodedGrade =
+          withoutGrade || decodedClip === undefined
+            ? undefined
+            : colorGradeForClipAtTime(gradedProject, decodedClip, state.playheadUs);
+        const baseDecodedNode =
+          committedDecodedGrade === undefined
+            ? withoutVideoNodeGrade(decodedFrame.node)
+            : { ...decodedFrame.node, colorGrade: committedDecodedGrade };
+        return withPreviewVideoNode(
+          withColorGradePreviewNode(
+            baseDecodedNode,
+            drawnGrade,
+            gradedProject,
+            state.playheadUs,
+            gradedClip === undefined
+              ? undefined
+              : { startUs: gradedClip.startUs, durationUs: gradedClip.durationUs },
+          ),
+          drawnProject,
+          patches,
+          state.playheadUs,
+        );
+      })
+      .sort((left, right) => left.zIndex - right.zIndex);
     const frame =
-      decodedFrame === undefined || baseDecodedNode === undefined
+      resolvedVideoNodes.length === 0
         ? visualFrame
-        : withVideoFrameNode(
-            visualFrame,
-            withPreviewVideoNode(
-              withColorGradePreviewNode(
-                baseDecodedNode,
-                drawnGrade,
-                gradedProject,
-                state.playheadUs,
-                gradedClip === undefined
-                  ? undefined
-                  : { startUs: gradedClip.startUs, durationUs: gradedClip.durationUs },
-              ),
-              drawnProject,
-              patches,
-              state.playheadUs,
-            ),
-          );
+        : withVideoFrameNodes(visualFrame, resolvedVideoNodes);
     const videoBitmaps = new Map(clipFrameCache);
     for (const id of offlineClipIds) videoBitmaps.delete(id);
-    if (decodedFrame !== undefined) {
+    for (const decodedFrame of visibleDecodedFrames) {
       videoBitmaps.set(decodedFrame.node.id, decodedFrame.bitmap);
     }
     const resolvedObjectIds = new Set(resolved.map((entry) => entry.object.id));
@@ -1629,6 +1632,7 @@ function MonitorPanelContent({
     clipFrameCache,
     clipFrameTick,
     previewVideoFrame,
+    previewVideoFrames,
     state.playing,
     state.playheadUs,
     timelineProject,

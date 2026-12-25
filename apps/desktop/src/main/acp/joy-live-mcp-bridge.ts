@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   closeSync,
@@ -7,10 +8,15 @@ import {
   mkdirSync,
   openSync,
   promises as fsp,
+  readdirSync,
+  readFileSync,
   readSync,
+  unlinkSync,
 } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import { basename, extname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, delimiter, extname, join, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { validateAndPrepareLiveRenderOutputPath } from '../live-headless-render.js';
 import {
@@ -30,6 +36,7 @@ import {
   type KeyframeV1,
   type PropertyBindingV2,
   type TextDocumentV1,
+  type TextFillV1,
   type TextHighlightSpanV1,
 } from '@joy-media/project-schema';
 import {
@@ -51,6 +58,56 @@ import { listenLocal } from './vendor/openfilm/listen-local.js';
 
 export const JOY_LIVE_MCP_PROTOCOL_VERSION = '2025-03-26' as const;
 export const JOY_LIVE_MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
+
+function resolvePathToolExecutable(command: 'ffmpeg' | 'ffprobe'): string | undefined {
+  const pathEnv = process.env['PATH'] ?? process.env['Path'] ?? '';
+  const suffixes = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const rawDir of pathEnv.split(delimiter)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/gu, '');
+    if (!dir || dir === '.' || dir === '.\\') continue;
+    for (const suffix of suffixes) {
+      const candidate = join(dir, `${command}${suffix}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+const PRORES_FOURCC_SIGNATURES = ['ap4h', 'ap4x', 'apch', 'apcn', 'apcs', 'apco'] as const;
+
+/** Lightweight QuickTime ProRes 4CC header/trailer sniff so missing ffprobe never imports raw ProRes. */
+function sniffMovContainsProRes(filePath: string): boolean {
+  let fd: number | undefined;
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.size < 32) return false;
+    fd = openSync(filePath, 'r');
+    const headLen = Math.min(stat.size, 65_536);
+    const headBuf = Buffer.alloc(headLen);
+    readSync(fd, headBuf, 0, headLen, 0);
+    const headLatin = headBuf.toString('latin1');
+    if (PRORES_FOURCC_SIGNATURES.some((tag) => headLatin.includes(tag))) return true;
+    if (stat.size > headLen) {
+      const tailLen = Math.min(stat.size - headLen, 262_144);
+      const tailBuf = Buffer.alloc(tailLen);
+      readSync(fd, tailBuf, 0, tailLen, stat.size - tailLen);
+      const tailLatin = tailBuf.toString('latin1');
+      if (PRORES_FOURCC_SIGNATURES.some((tag) => tailLatin.includes(tag))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
 
 export interface LiveEditorStagedProposal {
   readonly proposalId: string;
@@ -1733,6 +1790,9 @@ export const LIVE_EDIT_SUPPORTED_OPERATIONS = Object.freeze([
   'timeline.addMarker',
   'marker.remove',
   'timeline.removeMarker',
+  'scene.importAndPlace',
+  'scene.placeScene',
+  'scene.placePreset',
 ]);
 
 export interface LiveImportedAssetMetadata {
@@ -1805,15 +1865,65 @@ function resolveLiveTextFontFamily(
 
 const HEX_HIGHLIGHT_COLOR_RE = /^#(?:[\da-f]{3}|[\da-f]{6})$/iu;
 
-function parseLiveHighlightSpans(rawSpans: unknown): TextHighlightSpanV1[] {
+function parseLiveTextGradientFill(raw: unknown): TextFillV1 | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const rawStops = Array.isArray(raw['stops']) ? raw['stops'] : undefined;
+  if (!rawStops || rawStops.length < 2) return undefined;
+  const stops: { readonly offset: number; readonly color: string }[] = [];
+  for (let i = 0; i < rawStops.length; i += 1) {
+    const item = rawStops[i];
+    if (!isPlainRecord(item)) continue;
+    const color = typeof item['color'] === 'string' ? item['color'].trim() : '';
+    if (!HEX_HIGHLIGHT_COLOR_RE.test(color)) continue;
+    const offset =
+      typeof item['offset'] === 'number' && Number.isFinite(item['offset'])
+        ? Math.max(0, Math.min(1, item['offset']))
+        : rawStops.length > 1
+          ? i / (rawStops.length - 1)
+          : 0;
+    stops.push({ offset, color });
+  }
+  if (stops.length < 2) return undefined;
+  const angleDeg =
+    typeof raw['angleDeg'] === 'number' && Number.isFinite(raw['angleDeg'])
+      ? raw['angleDeg']
+      : 90;
+  return { kind: 'linear-gradient', angleDeg, stops };
+}
+
+function parseLiveHighlightSpans(
+  rawSpans: unknown,
+  visual: Readonly<Record<string, unknown>>,
+): TextHighlightSpanV1[] {
   if (!Array.isArray(rawSpans)) return [];
   const valid: TextHighlightSpanV1[] = [];
   for (const entry of rawSpans) {
     if (!isPlainRecord(entry)) continue;
-    const rawColor = typeof entry['color'] === 'string' ? entry['color'].trim() : '';
+    const fill = parseLiveTextGradientFill(entry['gradient'] ?? entry['fill']);
+    const rawColor =
+      typeof entry['color'] === 'string' && HEX_HIGHLIGHT_COLOR_RE.test(entry['color'].trim())
+        ? entry['color'].trim()
+        : fill?.kind === 'linear-gradient'
+          ? (fill.stops[0]?.color ?? '')
+          : '';
     if (!HEX_HIGHLIGHT_COLOR_RE.test(rawColor)) continue;
+    const extras = {
+      ...(typeof entry['fontFamily'] === 'string' && entry['fontFamily'].trim().length > 0
+        ? { fontFamily: resolveLiveTextFontFamily(entry['fontFamily'], visual) }
+        : {}),
+      ...(typeof entry['italic'] === 'boolean' ? { italic: entry['italic'] } : {}),
+      ...(typeof entry['fontWeight'] === 'number' && Number.isFinite(entry['fontWeight'])
+        ? { fontWeight: Math.min(1000, Math.max(100, Math.round(entry['fontWeight']))) }
+        : {}),
+      ...(typeof entry['fontSizePx'] === 'number' &&
+      Number.isFinite(entry['fontSizePx']) &&
+      entry['fontSizePx'] > 0
+        ? { fontSizePx: entry['fontSizePx'] }
+        : {}),
+      ...(fill !== undefined ? { fill } : {}),
+    };
     if (typeof entry['word'] === 'string' && entry['word'].trim().length > 0) {
-      valid.push({ word: entry['word'].trim(), color: rawColor });
+      valid.push({ word: entry['word'].trim(), color: rawColor, ...extras });
     } else if (
       typeof entry['start'] === 'number' &&
       typeof entry['end'] === 'number' &&
@@ -1822,7 +1932,7 @@ function parseLiveHighlightSpans(rawSpans: unknown): TextHighlightSpanV1[] {
       entry['start'] >= 0 &&
       entry['end'] > entry['start']
     ) {
-      valid.push({ start: entry['start'], end: entry['end'], color: rawColor });
+      valid.push({ start: entry['start'], end: entry['end'], color: rawColor, ...extras });
     }
   }
   return valid;
@@ -1833,6 +1943,8 @@ function buildLiveTextDocument(
   accentWord?: string,
   accentColor?: string,
   rawHighlightSpans?: unknown,
+  rawOp?: Readonly<Record<string, unknown>>,
+  visual: Readonly<Record<string, unknown>> = {},
 ): TextDocumentV1 {
   const safeAccentWord =
     typeof accentWord === 'string' && accentWord.trim().length > 0 ? accentWord.trim() : undefined;
@@ -1840,11 +1952,33 @@ function buildLiveTextDocument(
     typeof accentColor === 'string' && HEX_HIGHLIGHT_COLOR_RE.test(accentColor.trim())
       ? accentColor.trim()
       : undefined;
-  const highlightSpans = parseLiveHighlightSpans(rawHighlightSpans);
+  const accentFill = parseLiveTextGradientFill(rawOp?.['accentGradient'] ?? rawOp?.['accentFill']);
+  const accentFontFamily =
+    typeof rawOp?.['accentFontFamily'] === 'string' && rawOp['accentFontFamily'].trim().length > 0
+      ? resolveLiveTextFontFamily(rawOp['accentFontFamily'], visual)
+      : undefined;
+  const accentItalic =
+    typeof rawOp?.['accentItalic'] === 'boolean' ? rawOp['accentItalic'] : undefined;
+  const accentFontWeight =
+    typeof rawOp?.['accentFontWeight'] === 'number' && Number.isFinite(rawOp['accentFontWeight'])
+      ? Math.min(1000, Math.max(100, Math.round(rawOp['accentFontWeight'])))
+      : undefined;
+  const accentFontSizePx =
+    typeof rawOp?.['accentFontSizePx'] === 'number' &&
+    Number.isFinite(rawOp['accentFontSizePx']) &&
+    rawOp['accentFontSizePx'] > 0
+      ? rawOp['accentFontSizePx']
+      : undefined;
+  const highlightSpans = parseLiveHighlightSpans(rawHighlightSpans, visual);
   if (safeAccentWord !== undefined || highlightSpans.length > 0) {
     return buildTextDocumentWithHighlights(content, 'block-1', {
       ...(safeAccentWord !== undefined ? { accentWord: safeAccentWord } : {}),
       ...(safeAccentColor !== undefined ? { accentColor: safeAccentColor } : {}),
+      ...(accentFontFamily !== undefined ? { accentFontFamily } : {}),
+      ...(accentItalic !== undefined ? { accentItalic } : {}),
+      ...(accentFontWeight !== undefined ? { accentFontWeight } : {}),
+      ...(accentFontSizePx !== undefined ? { accentFontSizePx } : {}),
+      ...(accentFill !== undefined ? { accentFill } : {}),
       ...(highlightSpans.length > 0 ? { highlightSpans } : {}),
     });
   }
@@ -2228,12 +2362,39 @@ export function mutateLiveBundleForOperation(
     if (explicitOrder !== undefined) {
       order = explicitOrder;
     } else if (family === 'audio') {
-      // UI sorts tracks by descending `order` (BUG-P11-JC-12), while schema requires non-negative
-      // safe integer orders. Keeping A1 at a higher order than newly appended A2..An guarantees A1
-      // always displays above A2.
-      const existingAudioTracks = tlTracks.filter(isAudioTrackRecord);
-      for (const t of existingAudioTracks) normalizeV0AudioTrack(t);
-      for (const t of visTracks) normalizeV1AudioTrack(t);
+      // BUG-P13-JC-11: UI sorts tracks by descending `order`, so A1 must have a strictly
+      // higher `order` than newly appended A2..An. Detect existing audio tracks across ALL
+      // three projections (tlTracks, visTracks, and timelineTrackDeck rows) so a default A1
+      // track whose v0 tlTrack omitted `family` is never missed.
+      const knownAudioIds = new Set<string>();
+      for (const t of tlTracks) {
+        if (isAudioTrackRecord(t) && typeof t['id'] === 'string') knownAudioIds.add(t['id']);
+      }
+      for (const t of visTracks) {
+        if (isAudioTrackRecord(t) && typeof t['id'] === 'string') knownAudioIds.add(t['id']);
+      }
+      for (const row of rows) {
+        if (
+          row['compositionId'] === compId &&
+          row['family'] === 'audio' &&
+          typeof row['trackId'] === 'string'
+        ) {
+          knownAudioIds.add(row['trackId']);
+        }
+      }
+      const isKnownAudio = (t: Record<string, unknown>): boolean =>
+        isAudioTrackRecord(t) || (typeof t['id'] === 'string' && knownAudioIds.has(t['id']));
+      const existingAudioTracks = tlTracks.filter(isKnownAudio);
+      for (const t of existingAudioTracks) {
+        t['family'] = 'audio';
+        normalizeV0AudioTrack(t);
+      }
+      for (const t of visTracks) {
+        if (isKnownAudio(t)) {
+          t['family'] = 'audio';
+          normalizeV1AudioTrack(t);
+        }
+      }
       if (existingAudioTracks.length === 0) {
         order = 0;
       } else {
@@ -2244,21 +2405,25 @@ export function mutateLiveBundleForOperation(
         }, Number.POSITIVE_INFINITY);
         if (minAudioOrder <= 0) {
           for (const t of tlTracks) {
-            if (isAudioTrackRecord(t)) {
+            if (isKnownAudio(t)) {
               const ord =
                 typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
               t['order'] = ord + 1;
             }
           }
           for (const t of visTracks) {
-            if (isAudioTrackRecord(t)) {
+            if (isKnownAudio(t)) {
               const ord =
                 typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : 0;
               t['order'] = ord + 1;
             }
           }
           for (const row of rows) {
-            if (row['compositionId'] === compId && row['family'] === 'audio') {
+            if (
+              row['compositionId'] === compId &&
+              (row['family'] === 'audio' ||
+                (typeof row['trackId'] === 'string' && knownAudioIds.has(row['trackId'])))
+            ) {
               const ord =
                 typeof row['order'] === 'number' && Number.isSafeInteger(row['order'])
                   ? row['order']
@@ -2858,6 +3023,8 @@ export function mutateLiveBundleForOperation(
       accentWord,
       accentColor,
       rawOp['highlightSpans'],
+      rawOp,
+      visual,
     );
     const firstLine = content.split(/\r?\n/u)[0] ?? 'Text';
 
@@ -2968,6 +3135,8 @@ export function mutateLiveBundleForOperation(
         accentWord,
         accentColor,
         rawOp['highlightSpans'],
+        rawOp,
+        visual,
       );
     } else if ((accentWord !== undefined || hasHighlightSpans) && typeof obj['text'] === 'string') {
       obj['textDocument'] = buildLiveTextDocument(
@@ -2975,6 +3144,8 @@ export function mutateLiveBundleForOperation(
         accentWord,
         accentColor,
         rawOp['highlightSpans'],
+        rawOp,
+        visual,
       );
     }
     const style = ((obj['textStyle'] as Record<string, unknown> | undefined) ?? {}) as Record<
@@ -3359,6 +3530,332 @@ export function mutateLiveBundleForOperation(
       bundle,
       operationKind: 'marker.remove',
       receiptExtras: { markerId },
+    };
+  }
+
+  if (
+    rawKind === 'scene.importAndPlace' ||
+    rawKind === 'scene.placeScene' ||
+    rawKind === 'scene.placePreset'
+  ) {
+    const startUs =
+      typeof rawOp['startUs'] === 'number' &&
+      Number.isSafeInteger(rawOp['startUs']) &&
+      rawOp['startUs'] >= 0
+        ? rawOp['startUs']
+        : 0;
+    const compDurationUs =
+      typeof tlComp?.['durationUs'] === 'number' && tlComp['durationUs'] > 0
+        ? (tlComp['durationUs'] as number)
+        : 5_000_000;
+    const durationUs =
+      typeof rawOp['durationUs'] === 'number' &&
+      Number.isSafeInteger(rawOp['durationUs']) &&
+      rawOp['durationUs'] > 0
+        ? rawOp['durationUs']
+        : compDurationUs;
+    const compWidth =
+      typeof visComp?.['width'] === 'number' && visComp['width'] > 0
+        ? (visComp['width'] as number)
+        : 1920;
+    const compHeight =
+      typeof visComp?.['height'] === 'number' && visComp['height'] > 0
+        ? (visComp['height'] as number)
+        : 1080;
+
+    let htmlContent =
+      typeof rawOp['html'] === 'string' && rawOp['html'].trim().length > 0
+        ? rawOp['html']
+        : undefined;
+    let entryRelPath = 'index.html';
+    const inlineFiles: Record<string, string> = {};
+    let sceneTitle =
+      typeof rawOp['title'] === 'string' && rawOp['title'].trim().length > 0
+        ? rawOp['title'].trim()
+        : typeof rawOp['name'] === 'string' && rawOp['name'].trim().length > 0
+          ? rawOp['name'].trim()
+          : undefined;
+    const rawPresetId =
+      typeof rawOp['presetId'] === 'string' && rawOp['presetId'].trim().length > 0
+        ? rawOp['presetId'].trim()
+        : undefined;
+    let sceneId =
+      typeof rawOp['sceneId'] === 'string' && rawOp['sceneId'].trim().length > 0
+        ? rawOp['sceneId'].trim()
+        : rawPresetId ?? `scene-${idPrefix}`;
+    let sceneFps =
+      typeof visComp?.['frameRate'] === 'object' &&
+      visComp['frameRate'] !== null &&
+      typeof (visComp['frameRate'] as Record<string, unknown>)['num'] === 'number' &&
+      typeof (visComp['frameRate'] as Record<string, unknown>)['den'] === 'number' &&
+      Number((visComp['frameRate'] as Record<string, unknown>)['den']) > 0
+        ? Number((visComp['frameRate'] as Record<string, unknown>)['num']) /
+          Number((visComp['frameRate'] as Record<string, unknown>)['den'])
+        : 30;
+    let transparentBackground = rawOp['transparentBackground'] !== false;
+
+    const rawSceneSourcePath =
+      typeof rawOp['sceneDir'] === 'string' && rawOp['sceneDir'].trim().length > 0
+        ? rawOp['sceneDir'].trim()
+        : typeof rawOp['htmlPath'] === 'string' && rawOp['htmlPath'].trim().length > 0
+          ? rawOp['htmlPath'].trim()
+          : typeof rawOp['filePath'] === 'string' && rawOp['filePath'].trim().length > 0
+            ? rawOp['filePath'].trim()
+            : typeof rawOp['scenePath'] === 'string' && rawOp['scenePath'].trim().length > 0
+              ? rawOp['scenePath'].trim()
+              : undefined;
+
+    const assertRegularNonSymlink = (targetPath: string, label: string): void => {
+      const st = lstatSync(targetPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error(`scene.importAndPlace rejects symlinks and non-regular ${label} files.`);
+      }
+    };
+
+    if (rawKind === 'scene.importAndPlace' && htmlContent === undefined && rawSceneSourcePath) {
+      const resolvedSrc = resolve(rawSceneSourcePath);
+      if (!existsSync(resolvedSrc)) {
+        throw new Error(`scene.importAndPlace path does not exist: "${resolvedSrc}".`);
+      }
+      const srcStat = lstatSync(resolvedSrc);
+      if (srcStat.isSymbolicLink()) {
+        throw new Error('scene.importAndPlace rejects symlinks.');
+      }
+      const resolvedPrefix = resolvedSrc.endsWith(sep) ? resolvedSrc : `${resolvedSrc}${sep}`;
+      let entryHtmlPath: string | undefined;
+      if (srcStat.isDirectory()) {
+        const indexHtml = join(resolvedSrc, 'index.html');
+        if (existsSync(indexHtml)) {
+          assertRegularNonSymlink(indexHtml, 'entry');
+          entryHtmlPath = indexHtml;
+        }
+        const manifestPath = join(resolvedSrc, 'scene.json');
+        if (existsSync(manifestPath)) {
+          assertRegularNonSymlink(manifestPath, 'manifest');
+          try {
+            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
+              string,
+              unknown
+            >;
+            if (typeof manifest['title'] === 'string' && !sceneTitle) {
+              sceneTitle = manifest['title'].trim();
+            }
+            if (typeof manifest['id'] === 'string' && !rawOp['sceneId']) {
+              sceneId = manifest['id'].trim();
+            }
+            if (typeof manifest['fps'] === 'number' && Number.isFinite(manifest['fps']) && manifest['fps'] > 0) {
+              sceneFps = manifest['fps'];
+            }
+            if (typeof manifest['transparentBackground'] === 'boolean') {
+              transparentBackground = manifest['transparentBackground'];
+            }
+            if (typeof manifest['entry'] === 'string' && manifest['entry'].trim().length > 0) {
+              const relEntry = manifest['entry'].trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
+              const candidate = resolve(resolvedSrc, relEntry);
+              if (!candidate.startsWith(resolvedPrefix)) {
+                throw new Error('scene.importAndPlace entry path escapes scene directory.');
+              }
+              if (existsSync(candidate)) {
+                assertRegularNonSymlink(candidate, 'entry');
+                entryHtmlPath = candidate;
+                entryRelPath = relEntry;
+              }
+            }
+          } catch (err) {
+            if (err instanceof Error && /escapes|symlink/iu.test(err.message)) throw err;
+            // Fall back to index.html if scene.json is malformed.
+          }
+        }
+        // Collect bounded relative .html/.css/.js sidecars inside resolvedSrc (strictly non-symlink).
+        const entries = readdirSync(resolvedSrc, { withFileTypes: true }).slice(0, 16);
+        for (const item of entries) {
+          if (item.isSymbolicLink() || !item.isFile()) continue;
+          if (!/\.(?:html?|css|m?js|json|svg)$/iu.test(item.name)) continue;
+          const full = resolve(resolvedSrc, item.name);
+          if (!full.startsWith(resolvedPrefix)) continue;
+          const st = lstatSync(full);
+          if (st.isSymbolicLink() || !st.isFile() || st.size > 512 * 1024) continue;
+          inlineFiles[item.name] = readFileSync(full, 'utf8');
+        }
+      } else if (srcStat.isFile() && /\.(?:html?|htm)$/iu.test(resolvedSrc)) {
+        entryHtmlPath = resolvedSrc;
+      }
+      if (entryHtmlPath === undefined) {
+        throw new Error(
+          `scene.importAndPlace requires an HTML scene file or openfilm-0.1 directory with index.html ("${resolvedSrc}").`,
+        );
+      }
+      assertRegularNonSymlink(entryHtmlPath, 'entry');
+      htmlContent = readFileSync(entryHtmlPath, 'utf8');
+      inlineFiles[entryRelPath] = htmlContent;
+      if (!sceneTitle) sceneTitle = basename(resolvedSrc);
+    } else if (htmlContent !== undefined) {
+      inlineFiles[entryRelPath] = htmlContent;
+    }
+
+    const tlTracks = Array.isArray(tlComp?.['tracks'])
+      ? (tlComp!['tracks'] as Array<Record<string, unknown>>)
+      : [];
+    const visTracks = Array.isArray(visComp?.['tracks'])
+      ? (visComp!['tracks'] as Array<Record<string, unknown>>)
+      : [];
+    const requestedTrackId =
+      typeof rawOp['trackId'] === 'string' && rawOp['trackId'].trim().length > 0
+        ? rawOp['trackId'].trim()
+        : undefined;
+    let targetTlTrack = requestedTrackId
+      ? tlTracks.find((t) => t['id'] === requestedTrackId)
+      : tlTracks.find((t) => !isAudioTrackRecord(t));
+    if (!targetTlTrack) {
+      const nextTrackId = requestedTrackId ?? `track-scene-${idPrefix}`;
+      const maxVisualOrder = tlTracks.reduce((max, t) => {
+        if (isAudioTrackRecord(t)) return max;
+        const ord =
+          typeof t['order'] === 'number' && Number.isSafeInteger(t['order']) ? t['order'] : -1;
+        return Math.max(max, ord);
+      }, -1);
+      targetTlTrack = {
+        id: nextTrackId,
+        kind: 'video',
+        family: 'visual',
+        name: `V${tlTracks.filter((t) => !isAudioTrackRecord(t)).length + 1}`,
+        order: maxVisualOrder + 1,
+        enabled: true,
+        locked: false,
+        clips: [],
+      };
+      tlTracks.push(targetTlTrack);
+      if (tlComp) tlComp['tracks'] = tlTracks;
+      if (visComp) {
+        visTracks.push({
+          ...targetTlTrack,
+          clips: [],
+        });
+        visComp['tracks'] = visTracks;
+      }
+    }
+    const targetTrackId = String(targetTlTrack['id']);
+    const targetVisTrack = visTracks.find((t) => t['id'] === targetTrackId);
+
+    const clipId = `clip-scene-${idPrefix}`;
+    const objectId = `obj-scene-${idPrefix}`;
+    const assetId = `scene-asset-${sceneId.replace(/[^A-Za-z0-9._-]/gu, '-')}`;
+    const resolvedTitle = sceneTitle ?? sceneId;
+    const nowIso = new Date().toISOString();
+    const visualObjects = ((visual['visualObjects'] as Record<string, unknown> | undefined) ??
+      {}) as Record<string, unknown>;
+    const assets = ((visual['assets'] as Record<string, unknown> | undefined) ?? {}) as Record<
+      string,
+      unknown
+    >;
+
+    const isPresetPlacement = rawKind === 'scene.placePreset' && rawPresetId !== undefined;
+    if (!isPresetPlacement && Object.keys(inlineFiles).length > 0) {
+      const agentHtmlScenes = ((visual['agentHtmlScenes'] as
+        | Record<string, Record<string, unknown>>
+        | undefined) ?? {}) as Record<string, Record<string, unknown>>;
+      const priorRev = Number(agentHtmlScenes[sceneId]?.['contentRevision'] ?? 0);
+      agentHtmlScenes[sceneId] = {
+        id: sceneId,
+        title: resolvedTitle,
+        runtime: 'openfilm-0.1',
+        entryPath: entryRelPath,
+        inlineFiles,
+        width: compWidth,
+        height: compHeight,
+        fps: sceneFps,
+        durationUs,
+        transparentBackground,
+        contentRevision: Number.isSafeInteger(priorRev) && priorRev > 0 ? priorRev + 1 : 1,
+        updatedAtIso: nowIso,
+      };
+      visual['agentHtmlScenes'] = agentHtmlScenes;
+    }
+
+    if (!Object.hasOwn(assets, assetId)) {
+      assets[assetId] = {
+        id: assetId,
+        kind: 'other',
+        displayName: resolvedTitle,
+        mimeType: 'text/html',
+        ...(htmlContent !== undefined
+          ? {
+              bytes: Buffer.byteLength(htmlContent, 'utf8'),
+              sha256: createHash('sha256').update(htmlContent, 'utf8').digest('hex'),
+            }
+          : {}),
+      };
+      visual['assets'] = assets;
+    }
+
+    // Schema-valid VisualObjectV1 (`kind: 'html-scene'`) with required agentSceneId or scenePackageId.
+    visualObjects[objectId] = {
+      id: objectId,
+      kind: 'html-scene',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      ...(isPresetPlacement ? { scenePackageId: rawPresetId } : { agentSceneId: sceneId }),
+    };
+    visual['visualObjects'] = visualObjects;
+
+    const tlClip = {
+      id: clipId,
+      kind: 'video',
+      assetId,
+      startUs,
+      durationUs,
+      sourceInUs: 0,
+    };
+    if (!Array.isArray(targetTlTrack['clips'])) targetTlTrack['clips'] = [];
+    (targetTlTrack['clips'] as unknown[]).push(tlClip);
+    if (targetVisTrack) {
+      if (!Array.isArray(targetVisTrack['clips'])) targetVisTrack['clips'] = [];
+      (targetVisTrack['clips'] as unknown[]).push({ ...tlClip });
+    }
+    const clipObjects = ensureClipObjects();
+    clipObjects[clipId] = objectId;
+    const elementKinds = ensureTimelineElementKinds();
+    elementKinds[clipId] = 'html-scene';
+    const items = ensureUniversalItems();
+    items.push({
+      id: clipId,
+      compositionId: compId,
+      trackId: targetTrackId,
+      elementKind: 'html-scene',
+      startUs,
+      durationUs,
+      source: { kind: 'object', id: objectId },
+      withinTrackOrder: items.filter((i) => i['trackId'] === targetTrackId).length,
+    });
+
+    const endUs = startUs + durationUs;
+    if (tlComp && (typeof tlComp['durationUs'] !== 'number' || tlComp['durationUs'] < endUs)) {
+      tlComp['durationUs'] = endUs;
+    }
+    if (visComp && (typeof visComp['durationUs'] !== 'number' || visComp['durationUs'] < endUs)) {
+      visComp['durationUs'] = endUs;
+    }
+    visual['updatedAt'] = nowIso;
+    return {
+      bundle,
+      operationKind: rawKind,
+      receiptExtras: {
+        compositionId: compId,
+        trackId: targetTrackId,
+        clipId,
+        objectId,
+        sceneId,
+        assetId,
+        startUs,
+        durationUs,
+      },
     };
   }
 
@@ -3885,15 +4382,124 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         if (lst.isSymbolicLink() || !lst.isFile()) {
           throw new Error('media.import rejects symlinks and non-regular files.');
         }
-        const ext = extname(resolvedFile).toLowerCase();
-        const inferredKind: 'video' | 'audio' | 'image' =
+        let importSourceFile = resolvedFile;
+        let ext = extname(importSourceFile).toLowerCase();
+        let tempTranscodePath: string | undefined;
+        let inferredKind: 'video' | 'audio' | 'image' =
           rawOp['mediaKind'] === 'audio' || /\.(?:wav|mp3|aac|flac|m4a|ogg|opus)$/i.test(ext)
             ? 'audio'
             : rawOp['mediaKind'] === 'image' || /\.(?:png|jpe?g|webp|gif)$/i.test(ext)
               ? 'image'
               : 'video';
+        // BUG-P13-JC-13: Chromium <video> cannot decode ProRes 4444 (.mov / yuva444p12le).
+        // Detect ProRes asynchronously via PATH-resolved ffprobe (plus fast 4CC header sniff
+        // fallback when ffprobe is absent) and transcode asynchronously to WebM VP9 alpha (or
+        // H.264 MP4) without blocking the Electron main thread.
+        if (inferredKind === 'video' && /\.(?:mov|mkv|avi|mxf)$/iu.test(ext)) {
+          let probedCodec = '';
+          let probedPixFmt = '';
+          const ffprobeBin = resolvePathToolExecutable('ffprobe');
+          if (ffprobeBin !== undefined) {
+            try {
+              const probeRes = await execFileAsync(
+                ffprobeBin,
+                [
+                  '-v',
+                  'error',
+                  '-select_streams',
+                  'v:0',
+                  '-show_entries',
+                  'stream=codec_name,pix_fmt',
+                  '-of',
+                  'csv=p=0',
+                  resolvedFile,
+                ],
+                { encoding: 'utf8', timeout: 8_000, windowsHide: true },
+              );
+              const [c, pf] = probeRes.stdout.trim().split(',');
+              probedCodec = (c ?? '').trim().toLowerCase();
+              probedPixFmt = (pf ?? '').trim().toLowerCase();
+            } catch {
+              // Fall through to 4CC sniff below.
+            }
+          }
+          if (!probedCodec && ext === '.mov' && sniffMovContainsProRes(resolvedFile)) {
+            probedCodec = 'prores';
+            probedPixFmt = 'yuva444p12le';
+          }
+          if (probedCodec.includes('prores')) {
+            const ffmpegBin = resolvePathToolExecutable('ffmpeg');
+            const hasAlpha = /(?:yuva|rgba|bgra|argb|abgr)/iu.test(probedPixFmt);
+            if (ffmpegBin === undefined) {
+              throw new Error(
+                `ProRes video "${basename(resolvedFile)}" (${probedPixFmt || 'prores'}) is not directly decodable by Chromium export preload and ffmpeg was not found on PATH. Re-encode to WebM VP9 alpha (-c:v libvpx-vp9 -pix_fmt yuva420p -auto-alt-ref 0) or H.264 MP4 before importing.`,
+              );
+            }
+            const targetExt = hasAlpha ? '.webm' : '.mp4';
+            const candidateOut = join(
+              tmpdir(),
+              `joy-prores-transcode-${randomBytes(8).toString('hex')}${targetExt}`,
+            );
+            try {
+              const ffArgs = hasAlpha
+                ? [
+                    '-y',
+                    '-v',
+                    'error',
+                    '-i',
+                    resolvedFile,
+                    '-c:v',
+                    'libvpx-vp9',
+                    '-pix_fmt',
+                    'yuva420p',
+                    '-auto-alt-ref',
+                    '0',
+                    '-crf',
+                    '18',
+                    '-b:v',
+                    '0',
+                    '-c:a',
+                    'libopus',
+                    candidateOut,
+                  ]
+                : [
+                    '-y',
+                    '-v',
+                    'error',
+                    '-i',
+                    resolvedFile,
+                    '-c:v',
+                    'libx264',
+                    '-pix_fmt',
+                    'yuv420p',
+                    '-crf',
+                    '18',
+                    '-c:a',
+                    'aac',
+                    candidateOut,
+                  ];
+              await execFileAsync(ffmpegBin, ffArgs, { timeout: 120_000, windowsHide: true });
+              importSourceFile = candidateOut;
+              tempTranscodePath = candidateOut;
+              ext = targetExt;
+            } catch {
+              try {
+                if (existsSync(candidateOut)) unlinkSync(candidateOut);
+              } catch {
+                // Ignore temp cleanup failure.
+              }
+              throw new Error(
+                `ProRes video "${basename(resolvedFile)}" (${probedPixFmt || 'prores'}) is not directly decodable by Chromium export preload. Re-encode to WebM VP9 alpha (-c:v libvpx-vp9 -pix_fmt yuva420p -auto-alt-ref 0) or H.264 MP4 before importing.`,
+              );
+            }
+          }
+        }
+        const effectiveSize =
+          importSourceFile === resolvedFile ? lst.size : lstatSync(importSourceFile).size;
         const mimeType = inferLiveMediaMimeType(inferredKind, ext);
         const displayName = sanitizeLiveMediaDisplayName(rawOp['displayName'], resolvedFile);
+        let stagedPath = importSourceFile;
+        try {
         const workingVisual = isPlainRecord(workingBundle['visual']) ? workingBundle['visual'] : {};
         const rawVisualAssets = workingVisual['assets'];
         const existingVisualAssets =
@@ -3912,7 +4518,6 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         let assetId: string | undefined;
         let sha256: string | undefined;
         let byteCount: number | undefined;
-        let stagedPath = resolvedFile;
 
         // P3-1: Fast same-size/same-kind candidate check so duplicate re-imports reuse existing assets
         // without re-invoking importLocalFile (and brand-new files still never read on the main thread).
@@ -3920,7 +4525,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) return false;
           const assetRec = rawAsset as Record<string, unknown>;
           return (
-            assetRec['bytes'] === lst.size &&
+            assetRec['bytes'] === effectiveSize &&
             assetRec['kind'] === inferredKind &&
             assetRec['originalIdentity'] === undefined
           );
@@ -3937,7 +4542,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           | undefined
         > => {
           if (!cachedBytesBuf) {
-            cachedBytesBuf = await fsp.readFile(resolvedFile);
+            cachedBytesBuf = await fsp.readFile(importSourceFile);
           }
           const sourceByteCount = cachedBytesBuf.byteLength;
           if (sourceByteCount < 1) {
@@ -3962,7 +4567,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
                   assetId: existingId,
                   sha256: digest,
                   bytes: sourceByteCount,
-                  stagedPath: folderAssetBinPath ?? resolvedFile,
+                  stagedPath: folderAssetBinPath ?? importSourceFile,
                 };
               }
             }
@@ -3982,7 +4587,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
 
         if (assetId === undefined && folderExists && folderRoot && deps.importLocalFile) {
           // Fast zero-blocking single-pass worker import (S4): no main-thread file read or base64 IPC.
-          if (lst.size < 1) {
+          if (effectiveSize < 1) {
             throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
           }
           const mintedId = mintFreshAssetId();
@@ -3993,7 +4598,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
             kind: inferredKind,
             displayName,
             mimeType,
-            filePath: resolvedFile,
+            filePath: importSourceFile,
             folderRoot,
           });
           if (
@@ -4014,7 +4619,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         }
 
         if (assetId === undefined || sha256 === undefined || byteCount === undefined) {
-          const bytesBuf = cachedBytesBuf ?? (await fsp.readFile(resolvedFile));
+          const bytesBuf = cachedBytesBuf ?? (await fsp.readFile(importSourceFile));
           const sourceByteCount = bytesBuf.byteLength;
           if (sourceByteCount < 1) {
             throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
@@ -4055,7 +4660,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
                 mimeType,
                 sha256,
                 bytes: sourceByteCount,
-                filePath: resolvedFile,
+                filePath: importSourceFile,
                 folderRoot,
               });
               if (!staged.ok) {
@@ -4067,7 +4672,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
             } else {
               stagedPath = stageFolderAssetDirectly({
                 folderRoot,
-                sourcePath: resolvedFile,
+                sourcePath: importSourceFile,
                 assetId,
                 kind: inferredKind,
                 displayName,
@@ -4105,6 +4710,19 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           ...(typeof rawOp['width'] === 'number' ? { width: Math.trunc(rawOp['width']) } : {}),
           ...(typeof rawOp['height'] === 'number' ? { height: Math.trunc(rawOp['height']) } : {}),
         };
+        } finally {
+          if (
+            tempTranscodePath !== undefined &&
+            existsSync(tempTranscodePath) &&
+            stagedPath !== tempTranscodePath
+          ) {
+            try {
+              unlinkSync(tempTranscodePath);
+            } catch {
+              // Ignore temp cleanup failure.
+            }
+          }
+        }
       };
 
       const seenOpIds = new Set<string>();

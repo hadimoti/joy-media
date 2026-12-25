@@ -23,7 +23,7 @@ import {
 } from '@joy-media/project-persistence';
 
 export const JOY_CODE_LOCAL_SESSION_INDEX_PREFIX = 'joy-media.joy-code-session-index.v1';
-const MAX_DRAFT_CHARS = 8_000;
+const MAX_DRAFT_CHARS = 64_000;
 
 export type JoyCodeLocalSessionProjectRead =
   | { readonly status: 'missing' }

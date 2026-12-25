@@ -843,7 +843,7 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
       Number.isSafeInteger(request.runEpoch) &&
       request.runEpoch > 0 &&
       typeof request.prompt === 'string' &&
-      request.prompt.length <= 8_000 &&
+      request.prompt.length <= 64_000 &&
       (request.taskKind === undefined ||
         (typeof request.taskKind === 'string' && TASK_KINDS.has(request.taskKind))) &&
       (request.baseRevision === undefined ||

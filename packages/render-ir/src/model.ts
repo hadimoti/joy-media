@@ -88,11 +88,12 @@ export interface TextSpan {
   readonly color: Rgba;
   /** Marks the emphasized (e.g. active-word) run for renderers with effects. */
   readonly emphasis?: boolean;
-  /** Optional per-run typography override from a native text document. */
+  /** Optional per-run typography & fill override from a native text document. */
   readonly fontFamily?: string;
   readonly fontSizePx?: number;
   readonly fontWeight?: number;
   readonly italic?: boolean;
+  readonly fill?: TextFillIR;
 }
 
 export type TextFillIR =
@@ -104,6 +105,8 @@ export type TextFillIR =
       /** Anchors in the text box (0 to 1 each way); with both set they replace the angle. */
       readonly start?: { readonly x: number; readonly y: number };
       readonly end?: { readonly x: number; readonly y: number };
+      /** Keyframeable cyclic gradient shimmer phase (`0..1`, wraps smoothly). */
+      readonly gradientPhase?: number;
     };
 
 export interface TextStrokeIR {

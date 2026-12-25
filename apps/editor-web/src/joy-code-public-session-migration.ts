@@ -51,6 +51,14 @@ function projectLegacyPart(part: JoyCodeSessionConversationPart): JoyCodePublicP
         startedAt: part.startedAt,
         endedAt: part.endedAt,
       };
+    case 'acp-activity':
+      return {
+        version,
+        kind: 'text',
+        text:
+          part.reasoning ??
+          (part.toolCount > 0 ? `Ran ${part.toolCount} tool actions.` : 'Completed tool turn.'),
+      };
   }
 }
 

@@ -11,7 +11,7 @@ describe('font catalog session', () => {
     expect(entries).toEqual(session.localEntries);
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(session.hasGoogleApiKey()).toBe(false);
-    expect(session.localEntries.filter((entry) => entry.bundled)).toHaveLength(4);
+    expect(session.localEntries.filter((entry) => entry.bundled)).toHaveLength(14);
     expect(session.localEntries.find((entry) => entry.family === 'system-ui')).toMatchObject({
       bundled: false,
       source: 'Operating system',

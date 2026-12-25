@@ -1,4 +1,5 @@
 import type { JoyCodeSessionCoordinator } from './session-coordinator.js';
+import type { JoyCodeMessagePart } from '../joy-code-history.js';
 import type {
   PublicTaskStepItem,
   PublicToolPartItem,
@@ -43,12 +44,14 @@ export interface AcpPendingCompletedDelivery {
   readonly projectId: string;
   readonly body: string;
   readonly outcome: 'completed' | 'failed' | 'cancelled';
+  readonly parts?: readonly JoyCodeMessagePart[] | undefined;
   readonly meta?: AcpCompletedTurnMeta | undefined;
 }
 
 export interface AcpLiveTurnStoreSnapshot {
   readonly activeByThread: Readonly<Record<string, AcpLiveTurnState>>;
   readonly pendingPermissionByThread: Readonly<Record<string, AcpPendingPermissionState>>;
+  readonly pendingPermissionCountByThread: Readonly<Record<string, number>>;
   readonly completedMetaByMessageId: Readonly<Record<string, AcpCompletedTurnMeta>>;
 }
 
@@ -66,7 +69,7 @@ type Listener = () => void;
  */
 class AcpLiveTurnStore {
   #activeByThread = new Map<string, AcpLiveTurnState>();
-  #pendingPermissionByThread = new Map<string, AcpPendingPermissionState>();
+  #pendingPermissionsByThread = new Map<string, AcpPendingPermissionState[]>();
   #completedMetaByMessageId = new Map<string, AcpCompletedTurnMeta>();
   #pendingDeliveries = new Map<string, AcpPendingCompletedDelivery>();
   #activeStopHandlers = new Map<
@@ -78,6 +81,7 @@ class AcpLiveTurnStore {
   #snapshot: AcpLiveTurnStoreSnapshot = {
     activeByThread: {},
     pendingPermissionByThread: {},
+    pendingPermissionCountByThread: {},
     completedMetaByMessageId: {},
   };
 
@@ -91,9 +95,18 @@ class AcpLiveTurnStore {
   getSnapshot = (): AcpLiveTurnStoreSnapshot => this.#snapshot;
 
   #emit(): void {
+    const pendingHeads: Record<string, AcpPendingPermissionState> = {};
+    const pendingCounts: Record<string, number> = {};
+    for (const [threadId, queue] of this.#pendingPermissionsByThread) {
+      if (queue.length > 0) {
+        pendingHeads[threadId] = queue[0]!;
+        pendingCounts[threadId] = queue.length;
+      }
+    }
     this.#snapshot = {
       activeByThread: Object.fromEntries(this.#activeByThread),
-      pendingPermissionByThread: Object.fromEntries(this.#pendingPermissionByThread),
+      pendingPermissionByThread: pendingHeads,
+      pendingPermissionCountByThread: pendingCounts,
       completedMetaByMessageId: Object.fromEntries(this.#completedMetaByMessageId),
     };
     for (const listener of this.#listeners) listener();
@@ -104,7 +117,13 @@ class AcpLiveTurnStore {
   }
 
   getPendingPermission(threadId: string | undefined): AcpPendingPermissionState | undefined {
-    return threadId === undefined ? undefined : this.#pendingPermissionByThread.get(threadId);
+    if (threadId === undefined) return undefined;
+    return this.#pendingPermissionsByThread.get(threadId)?.[0];
+  }
+
+  getPendingPermissions(threadId: string | undefined): readonly AcpPendingPermissionState[] {
+    if (threadId === undefined) return [];
+    return this.#pendingPermissionsByThread.get(threadId) ?? [];
   }
 
   setActiveTurn(
@@ -123,24 +142,32 @@ class AcpLiveTurnStore {
     if (existing?.reqId === reqId) {
       this.#activeByThread.delete(threadId);
     }
-    const perm = this.#pendingPermissionByThread.get(threadId);
-    if (perm?.requestId === reqId) {
-      this.#pendingPermissionByThread.delete(threadId);
+    const queue = this.#pendingPermissionsByThread.get(threadId);
+    if (queue !== undefined) {
+      const remaining = queue.filter((perm) => perm.requestId !== reqId);
+      if (remaining.length === 0) this.#pendingPermissionsByThread.delete(threadId);
+      else this.#pendingPermissionsByThread.set(threadId, remaining);
     }
     this.#activeStopHandlers.delete(reqId);
     this.#emit();
   }
 
   setPendingPermission(permission: AcpPendingPermissionState): void {
-    this.#pendingPermissionByThread.set(permission.conversationId, permission);
+    const existing = this.#pendingPermissionsByThread.get(permission.conversationId) ?? [];
+    if (existing.some((entry) => entry.permissionId === permission.permissionId)) {
+      return;
+    }
+    this.#pendingPermissionsByThread.set(permission.conversationId, [...existing, permission]);
     this.#emit();
   }
 
   clearPermissionById(permissionId: string): void {
     let changed = false;
-    for (const [threadId, perm] of this.#pendingPermissionByThread) {
-      if (perm.permissionId === permissionId) {
-        this.#pendingPermissionByThread.delete(threadId);
+    for (const [threadId, queue] of this.#pendingPermissionsByThread) {
+      const remaining = queue.filter((perm) => perm.permissionId !== permissionId);
+      if (remaining.length !== queue.length) {
+        if (remaining.length === 0) this.#pendingPermissionsByThread.delete(threadId);
+        else this.#pendingPermissionsByThread.set(threadId, remaining);
         changed = true;
       }
     }
@@ -148,7 +175,7 @@ class AcpLiveTurnStore {
   }
 
   clearPermissionsForThread(threadId: string): void {
-    if (this.#pendingPermissionByThread.delete(threadId)) {
+    if (this.#pendingPermissionsByThread.delete(threadId)) {
       this.#emit();
     }
   }
@@ -221,7 +248,7 @@ class AcpLiveTurnStore {
 
   resetForTest(): void {
     this.#activeByThread.clear();
-    this.#pendingPermissionByThread.clear();
+    this.#pendingPermissionsByThread.clear();
     this.#completedMetaByMessageId.clear();
     this.#pendingDeliveries.clear();
     this.#activeStopHandlers.clear();

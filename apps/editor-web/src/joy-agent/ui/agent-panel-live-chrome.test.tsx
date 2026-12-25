@@ -639,6 +639,13 @@ describe('AgentPanel live JoyCodeHeader (6D-01) and JoyComposer (6C-01) wiring',
     expect(picker).not.toBeNull();
     expect(onOpenSettings).not.toHaveBeenCalled();
 
+    // BUG-P13-JC-21: Thinking effort drawer stays hidden until hovering/focusing a model row.
+    expect(picker!.querySelector('[data-testid="joy-model-picker-efforts"]')).toBeNull();
+    const firstModelRow = picker!.querySelector<HTMLButtonElement>('.joy-model-picker-item');
+    await act(async () => {
+      firstModelRow?.focus();
+    });
+
     // Selecting "High" effort commits for next run cleanly.
     const highEffortBtn = Array.from(picker!.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === 'High',

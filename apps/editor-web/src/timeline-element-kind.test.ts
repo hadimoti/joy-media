@@ -147,6 +147,7 @@ describe('Timeline presentation kind', () => {
               name: 'V3',
               order: 1,
               enabled: true,
+              locked: false,
               clips: [textClip],
             },
           ],
@@ -157,6 +158,7 @@ describe('Timeline presentation kind', () => {
         [CLIP_OBJECTS_PLUGIN_KEY]: { [textClip.id]: textObj.id },
       },
       universalTimeline: {
+        schemaVersion: 1,
         items: [
           {
             id: textClip.id,
@@ -172,14 +174,16 @@ describe('Timeline presentation kind', () => {
       },
     };
     const timeline: SpikeProject = {
+      schemaVersion: 0,
       id: visual.id,
       rootCompositionId: compId,
       compositions: {
         [compId]: {
           id: compId,
+          name: 'Main',
           width: 1080,
           height: 1920,
-          fps: 30,
+          frameRate: { num: 30, den: 1 },
           durationUs: 24_000_000,
           tracks: [
             {
@@ -189,6 +193,7 @@ describe('Timeline presentation kind', () => {
               name: 'V3',
               order: 1,
               enabled: true,
+              locked: false,
               clips: [textClip],
             },
           ],

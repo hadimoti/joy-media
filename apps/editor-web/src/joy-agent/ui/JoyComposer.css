@@ -320,13 +320,39 @@
   opacity: 0.6;
 }
 
+.joy-composer-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .joy-composer-effort-tag {
+  flex: none;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--joy-text-faint);
   font-size: var(--joy-type-xs, 0.75rem);
   font-weight: 400;
+}
+
+.joy-composer-auto-approve-pill.is-off {
+  opacity: 0.72;
+  background: var(--joy-bg-control);
+  border-color: var(--joy-border-subtle, rgba(255, 255, 255, 0.12));
+  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+}
+
+.joy-composer-auto-approve-pill.is-off .joy-composer-auto-approve-dot {
+  background: var(--joy-text-faint, rgba(255, 255, 255, 0.4));
+  box-shadow: none;
+}
+
+.joy-composer-auto-approve-pill.is-off:hover {
+  opacity: 1;
+  border-color: var(--joy-border-hover, rgba(255, 255, 255, 0.24));
+  color: var(--joy-text, #f4f4f5);
 }
 
 .joy-composer-model-chevron {

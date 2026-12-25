@@ -50,6 +50,7 @@ import type {
   NodeRect,
   Rgba,
   RenderFrameIR,
+  TextFillIR,
   TextNode,
   TransitionNode,
   VideoFrameNode,
@@ -694,6 +695,84 @@ export async function createBrowserPixiRenderer(
     else text.anchor.set(0, 0);
   };
 
+  const textGradientCache = new WeakMap<
+    Text,
+    { readonly key: string; readonly gradient: FillGradient }
+  >();
+
+  const disposeTextGradient = (visual: Graphics | Sprite | BrowserTextVisual): void => {
+    if (visual instanceof Text) {
+      const cached = textGradientCache.get(visual);
+      if (cached !== undefined) {
+        cached.gradient.destroy();
+        textGradientCache.delete(visual);
+      }
+      return;
+    }
+    if ('spanTexts' in visual && Array.isArray(visual.spanTexts)) {
+      for (const spanText of visual.spanTexts) {
+        const cached = textGradientCache.get(spanText);
+        if (cached !== undefined) {
+          cached.gradient.destroy();
+          textGradientCache.delete(spanText);
+        }
+      }
+    }
+  };
+
+  const sampleLinearGradientRgba = (
+    stops: readonly { readonly offset: number; readonly color: Rgba }[],
+    t: number,
+  ): Rgba => {
+    const clamped = Math.max(0, Math.min(1, t));
+    if (stops.length === 0) return { r: 255, g: 255, b: 255, a: 255 };
+    if (clamped <= stops[0]!.offset) return stops[0]!.color;
+    const last = stops[stops.length - 1]!;
+    if (clamped >= last.offset) return last.color;
+    for (let i = 0; i < stops.length - 1; i += 1) {
+      const a = stops[i]!;
+      const b = stops[i + 1]!;
+      if (clamped >= a.offset && clamped <= b.offset) {
+        const span = b.offset - a.offset;
+        const frac = span <= 1e-6 ? 0 : (clamped - a.offset) / span;
+        return {
+          r: Math.round(a.color.r + (b.color.r - a.color.r) * frac),
+          g: Math.round(a.color.g + (b.color.g - a.color.g) * frac),
+          b: Math.round(a.color.b + (b.color.b - a.color.b) * frac),
+          a: Math.round(a.color.a + (b.color.a - a.color.a) * frac),
+        };
+      }
+    }
+    return last.color;
+  };
+
+  const buildPhasedGradientStops = (
+    stops: readonly { readonly offset: number; readonly color: Rgba }[],
+    phase: number | undefined,
+  ): Array<{ readonly offset: number; readonly color: string }> => {
+    if (phase === undefined || !Number.isFinite(phase) || Math.abs(phase) < 1e-6) {
+      return stops.map((stop) => ({
+        offset: stop.offset,
+        color: rgbaToHexString(stop.color),
+      }));
+    }
+    const sorted = [...stops].sort((a, b) => a.offset - b.offset);
+    const wrappedPhase = ((phase % 1) + 1) % 1;
+    // Seamless ping-pong cyclic wave across [0, 1] so animated gradient shimmer loops smoothly.
+    const samples = 9;
+    const out: Array<{ readonly offset: number; readonly color: string }> = [];
+    for (let i = 0; i < samples; i += 1) {
+      const pos = i / (samples - 1);
+      const shifted = (((pos - wrappedPhase) % 1) + 1) % 1;
+      const pingPong = shifted <= 0.5 ? shifted * 2 : (1 - shifted) * 2;
+      out.push({
+        offset: pos,
+        color: rgbaToHexString(sampleLinearGradientRgba(sorted, pingPong)),
+      });
+    }
+    return out;
+  };
+
   const updateTextVisual = (
     text: Text,
     node: TextNode,
@@ -729,16 +808,28 @@ export async function createBrowserPixiRenderer(
               const dy = Math.sin(radians) * 0.5;
               // Saved anchors win; without them the angle draws through the centre (older projects).
               const anchored = node.fill.start !== undefined && node.fill.end !== undefined;
-              return new FillGradient({
+              const start = anchored ? { ...node.fill.start! } : { x: 0.5 - dx, y: 0.5 - dy };
+              const end = anchored ? { ...node.fill.end! } : { x: 0.5 + dx, y: 0.5 + dy };
+              const quantizedPhase =
+                node.fill.gradientPhase !== undefined && Number.isFinite(node.fill.gradientPhase)
+                  ? Math.round(node.fill.gradientPhase * 1000) / 1000
+                  : undefined;
+              const colorStops = buildPhasedGradientStops(node.fill.stops, quantizedPhase);
+              const gradKey = JSON.stringify([start, end, colorStops]);
+              const cached = textGradientCache.get(text);
+              if (cached !== undefined && cached.key === gradKey) {
+                return cached.gradient;
+              }
+              cached?.gradient.destroy();
+              const gradient = new FillGradient({
                 type: 'linear',
-                start: anchored ? { ...node.fill.start! } : { x: 0.5 - dx, y: 0.5 - dy },
-                end: anchored ? { ...node.fill.end! } : { x: 0.5 + dx, y: 0.5 + dy },
+                start,
+                end,
                 textureSpace: 'local',
-                colorStops: node.fill.stops.map((stop) => ({
-                  offset: stop.offset,
-                  color: rgbaToHexString(stop.color),
-                })),
+                colorStops,
               });
+              textGradientCache.set(text, { key: gradKey, gradient });
+              return gradient;
             })()
           : node.fill?.kind === 'solid'
             ? rgbaToHexString(node.fill.color)
@@ -974,12 +1065,16 @@ export async function createBrowserPixiRenderer(
         text.visible = false;
         continue;
       }
+      const spanFill: TextFillIR =
+        'fill' in span && span.fill !== undefined
+          ? span.fill
+          : { kind: 'solid', color: span.color };
       const spanNode: TextNode = {
         ...baseNode,
         text: span.text,
         ...(span.direction === undefined ? {} : { direction: span.direction }),
         color: span.color,
-        fill: { kind: 'solid', color: span.color },
+        fill: spanFill,
         ...('fontFamily' in span && span.fontFamily !== undefined
           ? { fontFamily: span.fontFamily }
           : {}),
@@ -992,7 +1087,12 @@ export async function createBrowserPixiRenderer(
         ...('italic' in span && span.italic !== undefined ? { italic: span.italic } : {}),
         align: 'left',
       };
-      updateTextVisual(text, spanNode, textureGeneration, span.color);
+      updateTextVisual(
+        text,
+        spanNode,
+        textureGeneration,
+        spanFill.kind === 'linear-gradient' ? undefined : span.color,
+      );
       text.label = `text:${node.id}:span:${index}`;
       const resolvedX =
         span.lineSize === 1 && text.width > 0
@@ -1035,6 +1135,7 @@ export async function createBrowserPixiRenderer(
       ...(span.fontSizePx === undefined ? {} : { fontSizePx: span.fontSizePx }),
       ...(span.fontWeight === undefined ? {} : { fontWeight: span.fontWeight }),
       ...(span.italic === undefined ? {} : { italic: span.italic }),
+      ...(span.fill === undefined ? {} : { fill: span.fill }),
     };
     updateTextVisual(visual, spanNode, textureGeneration);
   };
@@ -1317,6 +1418,7 @@ export async function createBrowserPixiRenderer(
     visual: Graphics | Sprite | BrowserTextVisual,
   ): void => {
     clearTextBackground(layer);
+    disposeTextGradient(layer.visual);
     layer.visual.destroy();
     layer.mask = null;
     if (layer.cropMask !== undefined) {

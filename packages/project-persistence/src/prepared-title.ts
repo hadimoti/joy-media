@@ -7,6 +7,7 @@ import {
   textTemplateById,
   textTemplateStyleForCanvas,
   universalTimelineForProject,
+  type TextFillV1,
   type TextHighlightSpanV1,
   type TextShadowV1,
 } from '@joy-media/project-schema';
@@ -24,15 +25,65 @@ export interface TextInsertTemplateOperation {
   readonly fontFamily?: string;
   readonly fontWeight?: number;
   readonly fontSizePx?: number;
+  readonly italic?: boolean;
   readonly color?: string;
+  readonly fill?: TextFillV1;
   readonly maxWidthPx?: number;
   readonly shadow?: TextShadowV1;
   readonly accentWord?: string;
   readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
   readonly anchorY?: 'center' | 'top';
+}
+
+const HEX_COLOR_RE = /^#(?:[\da-f]{3}|[\da-f]{6})$/iu;
+
+function validatePreparedTextFill(fill: TextFillV1, fieldName: string): void {
+  if (fill.kind === 'solid') {
+    if (typeof fill.color !== 'string' || !HEX_COLOR_RE.test(fill.color)) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `${fieldName}.color must be #RGB or #RRGGBB.`,
+      );
+    }
+    return;
+  }
+  if (
+    fill.kind !== 'linear-gradient' ||
+    typeof fill.angleDeg !== 'number' ||
+    !Number.isFinite(fill.angleDeg) ||
+    Math.abs(fill.angleDeg) > 3600 ||
+    !Array.isArray(fill.stops) ||
+    fill.stops.length < 2 ||
+    fill.stops.length > 8
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      `${fieldName} must be a valid solid or linear-gradient fill with 2..8 stops.`,
+    );
+  }
+  for (const stop of fill.stops) {
+    if (
+      typeof stop.offset !== 'number' ||
+      !Number.isFinite(stop.offset) ||
+      stop.offset < 0 ||
+      stop.offset > 1 ||
+      typeof stop.color !== 'string' ||
+      !HEX_COLOR_RE.test(stop.color)
+    ) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `${fieldName}.stops entries require offset in 0..1 and #RGB/#RRGGBB color.`,
+      );
+    }
+  }
 }
 
 export function compileTitleInsertion(
@@ -204,8 +255,80 @@ export function compileTitleInsertion(
       'fontSizePx must be an integer between 8 and 512.',
     );
   }
-  if (operation.color !== undefined && !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(operation.color)) {
+  if (operation.color !== undefined && !HEX_COLOR_RE.test(operation.color)) {
     throw new PreparedEditError('EDIT_TEXT_STYLE_INVALID', 'color must be #RGB or #RRGGBB.');
+  }
+  if (operation.fill !== undefined) {
+    validatePreparedTextFill(operation.fill, 'fill');
+  }
+  if (operation.accentFill !== undefined) {
+    validatePreparedTextFill(operation.accentFill, 'accentFill');
+  }
+  let resolvedAccentFontFamily: string | undefined;
+  if (operation.accentFontFamily !== undefined) {
+    const canonicalFont = canonicalizeContentFontFamily(operation.accentFontFamily);
+    if (!isContentFontFamily(canonicalFont)) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `Unsupported accentFontFamily "${operation.accentFontFamily}". Use a bundled font family.`,
+      );
+    }
+    resolvedAccentFontFamily = canonicalFont;
+  }
+  if (
+    operation.accentFontWeight !== undefined &&
+    (!Number.isInteger(operation.accentFontWeight) ||
+      operation.accentFontWeight < 100 ||
+      operation.accentFontWeight > 900)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'accentFontWeight must be an integer between 100 and 900.',
+    );
+  }
+  if (
+    operation.accentFontSizePx !== undefined &&
+    (!Number.isInteger(operation.accentFontSizePx) ||
+      operation.accentFontSizePx < 8 ||
+      operation.accentFontSizePx > 512)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'accentFontSizePx must be an integer between 8 and 512.',
+    );
+  }
+  let normalizedHighlightSpans: readonly TextHighlightSpanV1[] | undefined;
+  if (operation.highlightSpans !== undefined) {
+    normalizedHighlightSpans = operation.highlightSpans.map((span) => {
+      if (span.fill !== undefined) validatePreparedTextFill(span.fill, 'highlightSpans[].fill');
+      if (
+        span.fontWeight !== undefined &&
+        (!Number.isInteger(span.fontWeight) || span.fontWeight < 100 || span.fontWeight > 900)
+      ) {
+        throw new PreparedEditError(
+          'EDIT_TEXT_STYLE_INVALID',
+          'highlightSpans[].fontWeight must be an integer between 100 and 900.',
+        );
+      }
+      if (
+        span.fontSizePx !== undefined &&
+        (!Number.isInteger(span.fontSizePx) || span.fontSizePx < 8 || span.fontSizePx > 512)
+      ) {
+        throw new PreparedEditError(
+          'EDIT_TEXT_STYLE_INVALID',
+          'highlightSpans[].fontSizePx must be an integer between 8 and 512.',
+        );
+      }
+      if (span.fontFamily === undefined) return span;
+      const canonical = canonicalizeContentFontFamily(span.fontFamily);
+      if (!isContentFontFamily(canonical)) {
+        throw new PreparedEditError(
+          'EDIT_TEXT_STYLE_INVALID',
+          `Unsupported highlight span fontFamily "${span.fontFamily}".`,
+        );
+      }
+      return { ...span, fontFamily: canonical };
+    });
   }
   if (
     operation.maxWidthPx !== undefined &&
@@ -243,9 +366,12 @@ export function compileTitleInsertion(
       : { fontFamily: canonicalizeContentFontFamily(operation.fontFamily) }),
     ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
     ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
-    ...(operation.color === undefined
-      ? {}
-      : { fill: { kind: 'solid' as const, color: operation.color } }),
+    ...(operation.italic === undefined ? {} : { italic: operation.italic }),
+    ...(operation.fill !== undefined
+      ? { fill: operation.fill }
+      : operation.color === undefined
+        ? {}
+        : { fill: { kind: 'solid' as const, color: operation.color } }),
     ...(operation.maxWidthPx === undefined ? {} : { maxWidth: operation.maxWidthPx }),
     ...(operation.shadow === undefined ? {} : { shadow: operation.shadow }),
   };
@@ -254,9 +380,20 @@ export function compileTitleInsertion(
     textDocument = buildTextDocumentWithHighlights(operation.content, `${objectId}-block`, {
       ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
       ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
-      ...(operation.highlightSpans === undefined
+      ...(resolvedAccentFontFamily === undefined
         ? {}
-        : { highlightSpans: operation.highlightSpans }),
+        : { accentFontFamily: resolvedAccentFontFamily }),
+      ...(operation.accentItalic === undefined ? {} : { accentItalic: operation.accentItalic }),
+      ...(operation.accentFontWeight === undefined
+        ? {}
+        : { accentFontWeight: operation.accentFontWeight }),
+      ...(operation.accentFontSizePx === undefined
+        ? {}
+        : { accentFontSizePx: operation.accentFontSizePx }),
+      ...(operation.accentFill === undefined ? {} : { accentFill: operation.accentFill }),
+      ...(normalizedHighlightSpans === undefined
+        ? {}
+        : { highlightSpans: normalizedHighlightSpans }),
     });
   } catch (error) {
     throw new PreparedEditError(

@@ -218,12 +218,14 @@ uniform float uHighlights;
 void main()
 {
     vec4 color = texture(uTexture, vTextureCoord);
-    float lum = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    if (color.a <= 0.00001) { finalColor = vec4(0.0); return; }
+    vec3 rgb = color.rgb / color.a;
+    float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     float sw = pow(1.0 - lum, 2.0);
     float hw = pow(lum, 2.0);
     float mw = clamp(1.0 - sw - hw, 0.0, 1.0);
     float delta = uShadows * sw + uMidtones * mw + uHighlights * hw;
-    finalColor = vec4(clamp(color.rgb + delta, 0.0, 1.0), color.a);
+    finalColor = vec4(clamp(rgb + delta, 0.0, 1.0) * color.a, color.a);
 }
 `;
 
@@ -449,7 +451,8 @@ vec3 sampleCube(vec3 rgb) {
 
 void main() {
   vec4 color = texture(uTexture, vTextureCoord);
-  vec3 rgb = color.rgb * pow(2.0, uExposure);
+  if (color.a <= 0.00001) { finalColor = vec4(0.0); return; }
+  vec3 rgb = (color.rgb / color.a) * pow(2.0, uExposure);
   rgb.r += uTemperature * 0.06 + uTint * 0.02;
   rgb.g += uTint * -0.03;
   rgb.b -= uTemperature * 0.06 + uTint * 0.02;
@@ -496,7 +499,7 @@ void main() {
   rgb=max(vec3(0.0),rgb);
   if (uSoftClip > 0.0) rgb = rgb / (vec3(1.0) + uSoftClip*max(vec3(0.0),rgb));
   if(uLegalRange>0.5) rgb=clamp(rgb,vec3(16.0/255.0),vec3(235.0/255.0));
-  finalColor = vec4(clamp(rgb, 0.0, 1.0), color.a);
+  finalColor = vec4(clamp(rgb, 0.0, 1.0) * color.a, color.a);
 }`;
 
 /** Build Pixi filters for a node's effect stack (enabled only). */

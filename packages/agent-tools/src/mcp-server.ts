@@ -1031,9 +1031,9 @@ export function validateJoyMcpOperation(
   if (schemaErr !== null) {
     const hint =
       candidate.kind === 'motion.setKeyframe'
-        ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg>", timeDomain: "composition" } and key: { kind: "scalar"|"angle"|"hue", timeUs: <int>=0, value: <number>, interpolation: "hold"|"linear"|"eased"|"bezier" }.'
+        ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg|text.gradientPhase|text.gradientAngleDeg>", timeDomain: "composition" } and key: { kind: "scalar"|"angle"|"hue", timeUs: <int>=0, value: <number>, interpolation: "hold"|"linear"|"eased"|"bezier" }.'
         : candidate.kind === 'motion.removeKeyframe'
-          ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg>", timeDomain: "composition" } and timeUs: <int>=0.'
+          ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg|text.gradientPhase|text.gradientAngleDeg>", timeDomain: "composition" } and timeUs: <int>=0.'
           : '';
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,

@@ -2,6 +2,7 @@ import { containsForbiddenPattern, deepCheckForbiddenPatterns } from './creative
 import {
   PROPERTY_OWNER_KINDS,
   PROPERTY_TIME_DOMAINS,
+  type TextFillV1,
   type TextHighlightSpanV1,
   type TextShadowV1,
 } from '@joy-media/project-schema';
@@ -175,12 +176,19 @@ export interface JoyCodeInsertTemplateOperationV1 extends JoyCodeOperationBase {
   readonly fontFamily?: string;
   readonly fontWeight?: number;
   readonly fontSizePx?: number;
+  readonly italic?: boolean;
   readonly color?: string;
+  readonly fill?: TextFillV1;
   readonly maxWidthPx?: number;
   readonly shadow?: TextShadowV1;
   readonly textShadow?: TextShadowV1;
   readonly accentWord?: string;
   readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
@@ -412,12 +420,19 @@ export interface JoyMcpSetTextStyleOperationV1 {
   readonly fontFamily?: string;
   readonly fontWeight?: number;
   readonly fontSizePx?: number;
+  readonly italic?: boolean;
   readonly color?: string;
+  readonly fill?: TextFillV1;
   readonly maxWidthPx?: number;
   readonly shadow?: TextShadowV1;
   readonly textShadow?: TextShadowV1;
   readonly accentWord?: string;
   readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
   readonly highlightSpans?: readonly TextHighlightSpanV1[];
   readonly xPx?: number;
   readonly yPx?: number;
@@ -881,15 +896,23 @@ function parseOperation(
         'fontFamily',
         'fontWeight',
         'fontSizePx',
+        'italic',
         'color',
+        'fill',
         'maxWidthPx',
         'shadow',
         'textShadow',
         'accentWord',
         'accentColor',
+        'accentFontFamily',
+        'accentItalic',
+        'accentFontWeight',
+        'accentFontSizePx',
+        'accentFill',
         'highlightSpans',
         'xPx',
         'yPx',
+        'anchorY',
       ],
       errors,
       path,

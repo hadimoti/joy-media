@@ -2,12 +2,15 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import {
   CONTENT_FONT_CATALOG,
   DEFAULT_TEXT_STYLE_V1,
+  canonicalBindingKey,
   declaredProjectFontFamilies,
   textDocumentToString,
   type JoyProjectV1,
+  type PropertyAnimationV2,
   type TextAlignV1,
   type TextDirectionV1,
   type TextDocumentV1,
+  type TextFillV1,
   type TextRunStyleV1,
   type TextRunV1,
   type TextStyleV1,
@@ -26,8 +29,52 @@ export interface InspectorTextReceiverProps {
   readonly isOpen: (section: InspectorAccordionSectionId) => boolean;
   readonly onToggleOpen: (section: InspectorAccordionSectionId, open: boolean) => void;
   readonly onCommitObject: (next: VisualObjectV1, label: string) => void;
+  readonly onCommitProject?: ((next: JoyProjectV1, label: string) => void) | undefined;
   readonly onImportProjectFont?: ((file: File, objectId: string) => Promise<void>) | undefined;
 }
+
+const INSPECTOR_SPAN_GRADIENT_PRESETS: readonly {
+  readonly id: string;
+  readonly label: string;
+  readonly stops: readonly { readonly offset: number; readonly color: string }[];
+}[] = [
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    stops: [
+      { offset: 0, color: '#059669' },
+      { offset: 0.5, color: '#34d399' },
+      { offset: 1, color: '#a7f3d0' },
+    ],
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson',
+    stops: [
+      { offset: 0, color: '#dc2626' },
+      { offset: 0.5, color: '#f87171' },
+      { offset: 1, color: '#fecaca' },
+    ],
+  },
+  {
+    id: 'cyan',
+    label: 'Cyan',
+    stops: [
+      { offset: 0, color: '#0284c7' },
+      { offset: 0.5, color: '#38bdf8' },
+      { offset: 1, color: '#bae6fd' },
+    ],
+  },
+  {
+    id: 'gold',
+    label: 'Gold',
+    stops: [
+      { offset: 0, color: '#d97706' },
+      { offset: 0.5, color: '#fbbf24' },
+      { offset: 1, color: '#fef08a' },
+    ],
+  },
+];
 
 const WEIGHT_OPTIONS: readonly { readonly value: number; readonly label: string }[] = [
   { value: 400, label: 'Regular (400)' },
@@ -174,6 +221,7 @@ export function InspectorTextReceiver({
   isOpen,
   onToggleOpen,
   onCommitObject,
+  onCommitProject,
   onImportProjectFont,
 }: InspectorTextReceiverProps) {
   const idPrefix = useId();
@@ -355,6 +403,68 @@ export function InspectorTextReceiver({
   };
 
   const selectedRunOverrideCount = Object.keys(selectedRun?.run.style ?? {}).length;
+  const hasAnyGradientFill =
+    fill.kind === 'linear-gradient' ||
+    textRuns.some((entry) => entry.run.style?.fill?.kind === 'linear-gradient');
+  const gradientPhaseBinding = useMemo(
+    () => ({
+      ownerKind: 'visual-object' as const,
+      ownerId: object.id,
+      propertyId: 'text.gradientPhase',
+      timeDomain: 'composition' as const,
+    }),
+    [object.id],
+  );
+  const gradientPhaseKey = canonicalBindingKey(gradientPhaseBinding);
+  const hasLivingGradientShimmer = project?.propertyAnimations?.[gradientPhaseKey] !== undefined;
+
+  const toggleLivingGradientShimmer = () => {
+    if (disabled || project === undefined || onCommitProject === undefined) return;
+    const currentAnimations = project.propertyAnimations ?? {};
+    if (hasLivingGradientShimmer) {
+      const nextAnimations: Record<string, PropertyAnimationV2> = { ...currentAnimations };
+      delete nextAnimations[gradientPhaseKey];
+      const nextProject: JoyProjectV1 = { ...project };
+      if (Object.keys(nextAnimations).length === 0) {
+        delete (nextProject as { propertyAnimations?: unknown }).propertyAnimations;
+      } else {
+        (nextProject as { propertyAnimations?: Readonly<Record<string, PropertyAnimationV2>> }).propertyAnimations =
+          nextAnimations;
+      }
+      onCommitProject(nextProject, 'Disable living text gradient shimmer');
+      return;
+    }
+    const boundItem = (project.universalTimeline?.items ?? []).find(
+      (item) => item.source.kind === 'object' && item.source.id === object.id,
+    );
+    const startUs = boundItem?.startUs ?? 0;
+    const endUs =
+      boundItem !== undefined && boundItem.durationUs > 0
+        ? boundItem.startUs + boundItem.durationUs
+        : 4_000_000;
+    const shimmerAnimation: PropertyAnimationV2 = {
+      binding: gradientPhaseBinding,
+      value: {
+        kind: 'scalar',
+        curve: {
+          keyframes: [
+            { timeUs: startUs, value: 0, interpolation: 'linear' },
+            { timeUs: endUs, value: 1, interpolation: 'linear' },
+          ],
+        },
+      },
+    };
+    onCommitProject(
+      {
+        ...project,
+        propertyAnimations: {
+          ...currentAnimations,
+          [gradientPhaseKey]: shimmerAnimation,
+        },
+      },
+      'Enable living text gradient shimmer',
+    );
+  };
 
   return (
     <div
@@ -647,7 +757,9 @@ export function InspectorTextReceiver({
           </div>
 
           <div className="inspector-receiver-row">
-            <span className="inspector-receiver-label">Fill color</span>
+            <span className="inspector-receiver-label">
+              {fill.kind === 'linear-gradient' ? 'Gradient start' : 'Fill color'}
+            </span>
             <ColorSwatchPicker
               label="Text fill color"
               value={solidColor}
@@ -667,6 +779,74 @@ export function InspectorTextReceiver({
               }
             />
           </div>
+
+          {fill.kind === 'linear-gradient' && (
+            <>
+              <div className="inspector-receiver-row">
+                <span className="inspector-receiver-label">Gradient end</span>
+                <ColorSwatchPicker
+                  label="Text gradient end color"
+                  value={gradientEndColor}
+                  onChange={(hex) =>
+                    commitStylePatch(
+                      {
+                        fill: {
+                          ...fill,
+                          stops: [
+                            ...fill.stops.slice(0, Math.max(1, fill.stops.length - 1)),
+                            { offset: 1, color: hex },
+                          ],
+                        },
+                      },
+                      'Set text gradient end color',
+                    )
+                  }
+                />
+              </div>
+              <div className="inspector-receiver-field">
+                <label htmlFor={`${idPrefix}-grad-angle`}>Gradient angle (°)</label>
+                <input
+                  id={`${idPrefix}-grad-angle`}
+                  type="number"
+                  data-testid="inspector-text-gradient-angle"
+                  min={0}
+                  max={360}
+                  step={5}
+                  disabled={disabled}
+                  value={Math.round(fill.angleDeg)}
+                  onChange={(event) => {
+                    const angleDeg = event.currentTarget.valueAsNumber;
+                    if (!Number.isFinite(angleDeg)) return;
+                    commitStylePatch(
+                      {
+                        fill: {
+                          ...fill,
+                          angleDeg,
+                        },
+                      },
+                      'Set text gradient angle',
+                    );
+                  }}
+                />
+              </div>
+            </>
+          )}
+
+          {hasAnyGradientFill && project !== undefined && onCommitProject !== undefined && (
+            <div className="inspector-receiver-row">
+              <span className="inspector-receiver-label">Shimmer</span>
+              <button
+                type="button"
+                className="inspector-receiver-chip"
+                data-testid="inspector-text-gradient-shimmer"
+                aria-pressed={hasLivingGradientShimmer}
+                disabled={disabled}
+                onClick={toggleLivingGradientShimmer}
+              >
+                {hasLivingGradientShimmer ? 'Living Shimmer On' : 'Animate Gradient'}
+              </button>
+            </div>
+          )}
 
           <div className="inspector-receiver-two-up">
             <div className="inspector-receiver-field">
@@ -901,6 +1081,40 @@ export function InspectorTextReceiver({
               </div>
             </div>
           )}
+          <div className="inspector-receiver-field">
+            <label htmlFor={`${idPrefix}-span-font`}>Span font</label>
+            <select
+              id={`${idPrefix}-span-font`}
+              data-testid="inspector-span-font-select"
+              aria-label="Selected span font"
+              disabled={disabled || selectedRun === undefined}
+              value={selectedRun?.run.style?.fontFamily ?? ''}
+              onChange={(event) => {
+                const nextFamily = event.currentTarget.value;
+                if (nextFamily === '') {
+                  updateSelectedRun((run) => {
+                    if (run.style === undefined) return run;
+                    const nextStyle = { ...run.style };
+                    delete nextStyle.fontFamily;
+                    if (Object.keys(nextStyle).length === 0) {
+                      const { style: _removed, ...clean } = run;
+                      return clean;
+                    }
+                    return { ...run, style: nextStyle };
+                  }, 'Clear span font override');
+                } else {
+                  updateSelectedRunStyle({ fontFamily: nextFamily }, 'Set span font override');
+                }
+              }}
+            >
+              <option value="">Use title font</option>
+              {fontChoices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="inspector-receiver-chip-group">
             <button
               type="button"
@@ -919,6 +1133,19 @@ export function InspectorTextReceiver({
               }
             >
               Bold override
+            </button>
+            <button
+              type="button"
+              className="inspector-receiver-chip"
+              data-testid="inspector-span-italic-toggle"
+              aria-pressed={Boolean(selectedRun?.run.style?.italic ?? style.italic)}
+              disabled={disabled || selectedRun === undefined}
+              onClick={() => {
+                const nextItalic = !(selectedRun?.run.style?.italic ?? style.italic);
+                updateSelectedRunStyle({ italic: nextItalic }, 'Toggle span italic override');
+              }}
+            >
+              Italic
             </button>
             <button
               type="button"
@@ -957,6 +1184,65 @@ export function InspectorTextReceiver({
             >
               Clear override
             </button>
+          </div>
+          <div className="inspector-receiver-row">
+            <span className="inspector-receiver-label">Span gradient</span>
+            <div className="inspector-receiver-chip-group" role="group" aria-label="Span gradient presets">
+              {INSPECTOR_SPAN_GRADIENT_PRESETS.map((preset) => {
+                const spanFill = selectedRun?.run.style?.fill;
+                const isActive =
+                  spanFill?.kind === 'linear-gradient' &&
+                  spanFill.stops[0]?.color === preset.stops[0]?.color;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="inspector-receiver-chip"
+                    data-testid={`inspector-span-gradient-preset-${preset.id}`}
+                    aria-pressed={isActive}
+                    disabled={disabled || selectedRun === undefined}
+                    onClick={() => {
+                      const gradientFill: TextFillV1 = {
+                        kind: 'linear-gradient',
+                        angleDeg: 90,
+                        stops: preset.stops.map((stop) => ({ ...stop })),
+                      };
+                      updateSelectedRunStyle(
+                        {
+                          highlightColor: preset.stops[0]?.color ?? '#34d399',
+                          fill: gradientFill,
+                        },
+                        `Set ${preset.label} span gradient`,
+                      );
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {selectedRun?.run.style?.fill?.kind === 'linear-gradient' && (
+                <button
+                  type="button"
+                  className="inspector-receiver-btn"
+                  data-testid="inspector-span-gradient-clear"
+                  disabled={disabled}
+                  onClick={() =>
+                    updateSelectedRun((run) => {
+                      if (run.style === undefined) return run;
+                      const nextStyle = { ...run.style };
+                      delete nextStyle.fill;
+                      if (Object.keys(nextStyle).length === 0) {
+                        const { style: _removed, ...clean } = run;
+                        return clean;
+                      }
+                      return { ...run, style: nextStyle };
+                    }, 'Clear span gradient')
+                  }
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </SectionAccordion>

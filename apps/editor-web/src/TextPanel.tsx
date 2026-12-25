@@ -55,6 +55,45 @@ const CATEGORIES: readonly TextCategory[] = [
   'Highlights',
   'Social',
 ];
+const SPAN_GRADIENT_PRESETS = [
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    stops: [
+      { offset: 0, color: '#059669' },
+      { offset: 0.5, color: '#34d399' },
+      { offset: 1, color: '#a7f3d0' },
+    ],
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson',
+    stops: [
+      { offset: 0, color: '#dc2626' },
+      { offset: 0.5, color: '#f87171' },
+      { offset: 1, color: '#fecaca' },
+    ],
+  },
+  {
+    id: 'cyan',
+    label: 'Cyan',
+    stops: [
+      { offset: 0, color: '#0284c7' },
+      { offset: 0.5, color: '#38bdf8' },
+      { offset: 1, color: '#bae6fd' },
+    ],
+  },
+  {
+    id: 'gold',
+    label: 'Gold',
+    stops: [
+      { offset: 0, color: '#d97706' },
+      { offset: 0.5, color: '#fbbf24' },
+      { offset: 1, color: '#fef08a' },
+    ],
+  },
+] as const;
+
 export function TextPanel({
   project,
   session,
@@ -668,21 +707,74 @@ export function TextEditor({
                 onChange={(hex) => updateSelectedRunStyle({ highlightColor: hex })}
               />
             </label>
-            <button
-              type="button"
-              className="text-inline-action"
-              aria-label="Toggle selected span accent"
-              aria-pressed={selectedRun.run.style?.highlightColor !== undefined}
-              onClick={() =>
-                selectedRun.run.style?.highlightColor === undefined
-                  ? updateSelectedRunStyle({ highlightColor: '#f6c453' })
-                  : clearSelectedRunStyle('highlightColor')
-              }
-            >
-              {selectedRun.run.style?.highlightColor === undefined
-                ? 'Emphasize selected span'
-                : 'Clear selected span accent'}
-            </button>
+            <div className="text-highlight-actions">
+              <button
+                type="button"
+                className="text-inline-action"
+                aria-label="Toggle selected span accent"
+                aria-pressed={selectedRun.run.style?.highlightColor !== undefined}
+                onClick={() =>
+                  selectedRun.run.style?.highlightColor === undefined
+                    ? updateSelectedRunStyle({ highlightColor: '#f6c453' })
+                    : clearSelectedRunStyle('highlightColor')
+                }
+              >
+                {selectedRun.run.style?.highlightColor === undefined
+                  ? 'Emphasize selected span'
+                  : 'Clear selected span accent'}
+              </button>
+              <button
+                type="button"
+                className="text-inline-action"
+                aria-label="Toggle selected span italic"
+                aria-pressed={Boolean(selectedRun.run.style?.italic)}
+                onClick={() =>
+                  selectedRun.run.style?.italic
+                    ? clearSelectedRunStyle('italic')
+                    : updateSelectedRunStyle({ italic: true })
+                }
+              >
+                {selectedRun.run.style?.italic ? 'Span italic: On' : 'Italic span'}
+              </button>
+            </div>
+            <div className="text-highlight-actions" role="group" aria-label="Selected span gradient">
+              {SPAN_GRADIENT_PRESETS.map((preset) => {
+                const isActive =
+                  selectedRun.run.style?.fill?.kind === 'linear-gradient' &&
+                  selectedRun.run.style.fill.stops[0]?.color === preset.stops[0].color;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="text-inline-action"
+                    aria-label={`Apply ${preset.label} gradient to selected span`}
+                    aria-pressed={isActive}
+                    onClick={() =>
+                      updateSelectedRunStyle({
+                        highlightColor: preset.stops[0].color,
+                        fill: {
+                          kind: 'linear-gradient',
+                          angleDeg: 90,
+                          stops: preset.stops.map((stop) => ({ ...stop })),
+                        },
+                      })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {selectedRun.run.style?.fill?.kind === 'linear-gradient' && (
+                <button
+                  type="button"
+                  className="text-inline-action"
+                  aria-label="Clear selected span gradient"
+                  onClick={() => clearSelectedRunStyle('fill')}
+                >
+                  Clear gradient
+                </button>
+              )}
+            </div>
           </>
         )}
       </section>

@@ -99,6 +99,7 @@ export interface EditorPanelContextValue {
   readonly missingReviewTargetAssetId: string | undefined;
   readonly onMissingReviewRequestHandled: () => void;
   readonly previewVideoFrame: DecodedPreviewFrame | undefined;
+  readonly previewVideoFrames?: readonly DecodedPreviewFrame[];
   readonly clipFrameCache: ReadonlyMap<string, ImageDataLike>;
   readonly clipFrameTick: number;
   readonly timelineProject: SpikeProject;

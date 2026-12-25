@@ -739,6 +739,10 @@ export function createJoyCodeSessionCoordinator(
           result = { ok: false, code: 'RECEIPT_LIMIT_REACHED' };
           throw new Error('JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED');
         }
+        if (isRecord(response) && response.status === 'invalid-record') {
+          result = { ok: false, code: 'INVALID_RECORD' };
+          throw new Error('JOY_CODE_SESSION_INVALID_RECORD');
+        }
         if (
           !isRecord(response) ||
           (response.status !== 'committed' && response.status !== 'replayed') ||
@@ -798,7 +802,9 @@ export function createJoyCodeSessionCoordinator(
           persistenceNotice =
             error instanceof Error && error.message === 'JOY_CODE_SESSION_RECEIPT_LIMIT_REACHED'
               ? 'Native session save reached the 256-receipt project limit. Prior receipts and your local session copy are preserved; further native writes are blocked.'
-              : 'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.';
+              : error instanceof Error && error.message === 'JOY_CODE_SESSION_INVALID_RECORD'
+                ? 'Native session save rejected an oversized or invalid record. Your current session stays open in memory.'
+                : 'Native session save conflicted or failed. Your local session copy is preserved; reload before retrying.';
           publish();
         }
         return result;
@@ -2568,8 +2574,11 @@ export function createJoyCodeSessionCoordinator(
         publish();
         void scheduleAutoCommit(next);
         return true;
-      } catch {
-        persistenceNotice = 'This session draft changed in another window or could not be saved.';
+      } catch (error) {
+        persistenceNotice =
+          error instanceof Error && /draft is too long/i.test(error.message)
+            ? 'Draft exceeds the 64,000-character limit and was not saved.'
+            : 'This session draft changed in another window or could not be saved.';
         publish();
         return false;
       }

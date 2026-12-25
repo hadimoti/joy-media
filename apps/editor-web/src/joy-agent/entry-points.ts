@@ -251,7 +251,7 @@ export async function runJoyAgentTask(input: RunJoyAgentTaskInput): Promise<JoyA
   const request: Omit<JoyAgentRunRequest, 'runEpoch'> = {
     runId,
     taskKind: input.taskKind,
-    prompt: input.prompt.trim().slice(0, 8_000),
+    prompt: input.prompt.trim().slice(0, 64_000),
     baseRevision: input.baseRevision,
     mode: planOnly ? 'plan-only' : 'tool-loop',
     ...(planOnly && input.context !== undefined ? { context: input.context } : {}),
