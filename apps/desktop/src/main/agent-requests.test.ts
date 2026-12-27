@@ -91,44 +91,98 @@ describe('AgentRequestRegistry', () => {
     expect(calls.cancelAcknowledged('attempt-255', scope).match).toBe('unknown');
   });
 
-  it.each(['did-start-loading', 'render-process-gone'])(
-    'ends every call in progress when the page emits %s',
-    (pageEvent) => {
-      const calls = new AgentRequestRegistry();
-      const webContents = new EventEmitter();
-      const browserWindow = Object.assign(new EventEmitter(), { webContents });
-      cancelWhenPageGoes(calls, browserWindow);
-      const call = calls.begin('call-1');
-      if (call === undefined) throw new Error('expected the call');
+  it.each([
+    [
+      'top-level main-frame did-start-navigation',
+      (webContents: EventEmitter) =>
+        webContents.emit(
+          'did-start-navigation',
+          {},
+          'joy-media-app://renderer/index.html',
+          false,
+          true,
+        ),
+    ],
+    ['render-process-gone', (webContents: EventEmitter) => webContents.emit('render-process-gone')],
+    ['destroyed', (webContents: EventEmitter) => webContents.emit('destroyed')],
+  ])('ends every call in progress when the page emits %s', (_label, trigger) => {
+    const calls = new AgentRequestRegistry();
+    const webContents = new EventEmitter();
+    const browserWindow = Object.assign(new EventEmitter(), { webContents });
+    cancelWhenPageGoes(calls, browserWindow);
+    const call = calls.begin('call-1');
+    if (call === undefined) throw new Error('expected the call');
 
-      webContents.emit(pageEvent);
+    trigger(webContents);
 
-      expect(call.signal.aborted).toBe(true);
-      expect(calls.cancel('call-1')).toBe(false);
-    },
-  );
+    expect(call.signal.aborted).toBe(true);
+    expect(calls.cancel('call-1')).toBe(false);
+  });
+
+  it('ignores subframe did-start-loading, subframe navigation, and in-place navigation while aborting real top-level main-frame navigation (P1-1)', () => {
+    const calls = new AgentRequestRegistry();
+    const webContents = new EventEmitter();
+    const browserWindow = Object.assign(new EventEmitter(), { webContents });
+    cancelWhenPageGoes(calls, browserWindow);
+    const call = calls.begin('call-subframe-safe');
+    if (call === undefined) throw new Error('expected the call');
+
+    // <iframe srcdoc> mounts emit raw did-start-loading + subframe did-start-navigation
+    webContents.emit('did-start-loading');
+    webContents.emit('did-start-navigation', {}, 'about:srcdoc', false, false);
+    // In-place hash/history navigation on main frame
+    webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html#scene',
+      true,
+      true,
+    );
+
+    expect(call.signal.aborted).toBe(false);
+
+    // Real top-level main-frame navigation MUST cancel the call
+    webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html',
+      false,
+      true,
+    );
+    expect(call.signal.aborted).toBe(true);
+  });
 
   it('ends every call in progress when the window closes and detaches only owned listeners', () => {
     const calls = new AgentRequestRegistry();
     const webContents = new EventEmitter();
     const browserWindow = Object.assign(new EventEmitter(), { webContents });
     const unrelatedClose = vi.fn();
-    const unrelatedLoad = vi.fn();
+    const unrelatedNav = vi.fn();
     const unrelatedGone = vi.fn();
+    const unrelatedDestroyed = vi.fn();
     browserWindow.on('closed', unrelatedClose);
-    webContents.on('did-start-loading', unrelatedLoad);
+    webContents.on('did-start-navigation', unrelatedNav);
     webContents.on('render-process-gone', unrelatedGone);
+    webContents.on('destroyed', unrelatedDestroyed);
 
     cancelWhenPageGoes(calls, browserWindow);
     expect(browserWindow.listenerCount('closed')).toBe(2);
-    expect(webContents.listenerCount('did-start-loading')).toBe(2);
+    expect(webContents.listenerCount('did-start-navigation')).toBe(2);
+    expect(webContents.listenerCount('did-start-loading')).toBe(0);
     expect(webContents.listenerCount('render-process-gone')).toBe(2);
+    expect(webContents.listenerCount('destroyed')).toBe(2);
 
     // Reload cancels active call but keeps listeners attached for subsequent reloads until close.
     const beforeReload = calls.begin('call-reload-1')!;
-    webContents.emit('did-start-loading');
+    webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html',
+      false,
+      true,
+    );
     expect(beforeReload.signal.aborted).toBe(true);
-    expect(unrelatedLoad).toHaveBeenCalledTimes(1);
+    expect(unrelatedNav).toHaveBeenCalledTimes(1);
     expect(browserWindow.listenerCount('closed')).toBe(2);
 
     const call = calls.begin('call-1');
@@ -140,8 +194,9 @@ describe('AgentRequestRegistry', () => {
     expect(unrelatedClose).toHaveBeenCalledTimes(1);
     // Owned listeners are detached on close while unrelated listeners remain intact.
     expect(browserWindow.listenerCount('closed')).toBe(1);
-    expect(webContents.listenerCount('did-start-loading')).toBe(1);
+    expect(webContents.listenerCount('did-start-navigation')).toBe(1);
     expect(webContents.listenerCount('render-process-gone')).toBe(1);
+    expect(webContents.listenerCount('destroyed')).toBe(1);
     webContents.emit('render-process-gone');
     expect(unrelatedGone).toHaveBeenCalledTimes(1);
   });
@@ -155,18 +210,26 @@ describe('AgentRequestRegistry', () => {
 
     const dispose = cancelWhenPageGoes(calls, browserWindow);
     expect(browserWindow.listenerCount('closed')).toBe(2);
-    expect(webContents.listenerCount('did-start-loading')).toBe(1);
+    expect(webContents.listenerCount('did-start-navigation')).toBe(1);
     expect(webContents.listenerCount('render-process-gone')).toBe(1);
+    expect(webContents.listenerCount('destroyed')).toBe(1);
 
     dispose();
     dispose(); // idempotent
 
     expect(browserWindow.listenerCount('closed')).toBe(1);
-    expect(webContents.listenerCount('did-start-loading')).toBe(0);
+    expect(webContents.listenerCount('did-start-navigation')).toBe(0);
     expect(webContents.listenerCount('render-process-gone')).toBe(0);
+    expect(webContents.listenerCount('destroyed')).toBe(0);
 
     const call = calls.begin('call-after-dispose')!;
-    webContents.emit('did-start-loading');
+    webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html',
+      false,
+      true,
+    );
     browserWindow.emit('closed');
     expect(call.signal.aborted).toBe(false);
     expect(unrelated).toHaveBeenCalledTimes(1);
@@ -189,8 +252,9 @@ describe('AgentRequestRegistry', () => {
     expect(() => browserWindow.emit('closed')).not.toThrow();
     expect(call.signal.aborted).toBe(true);
     expect(browserWindow.listenerCount('closed')).toBe(0);
-    expect(webContents.listenerCount('did-start-loading')).toBe(0);
+    expect(webContents.listenerCount('did-start-navigation')).toBe(0);
     expect(webContents.listenerCount('render-process-gone')).toBe(0);
+    expect(webContents.listenerCount('destroyed')).toBe(0);
   });
 
   it('fences attempts with monotonic generations and retires active attempts on cancel, reload, or account switch (6A-06)', () => {
@@ -430,7 +494,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
     ).toThrow(expect.objectContaining({ code: 'WORKSPACE_CONFLICT' }));
   });
 
-  it.each(['did-start-loading', 'render-process-gone', 'closed'] as const)(
+  it.each(['did-start-navigation', 'render-process-gone', 'destroyed', 'closed'] as const)(
     'aborts bound MCP operations and invalidates workspace when Desktop emits %s',
     async (lifecycleEvent) => {
       const coordinator = createDesktopSkillCoordinator();
@@ -472,6 +536,14 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       });
 
       if (lifecycleEvent === 'closed') browserWindow.emit('closed');
+      else if (lifecycleEvent === 'did-start-navigation')
+        webContents.emit(
+          'did-start-navigation',
+          {},
+          'joy-media-app://renderer/index.html',
+          false,
+          true,
+        );
       else webContents.emit(lifecycleEvent);
 
       await expect(pending).rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
@@ -487,10 +559,48 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
         }),
       ).toThrow(expect.objectContaining({ code: 'WINDOW_MISMATCH' }));
       expect(browserWindow.listenerCount('closed')).toBe(0);
-      expect(webContents.listenerCount('did-start-loading')).toBe(0);
+      expect(webContents.listenerCount('did-start-navigation')).toBe(0);
       expect(webContents.listenerCount('render-process-gone')).toBe(0);
+      expect(webContents.listenerCount('destroyed')).toBe(0);
     },
   );
+
+  it('keeps acpSkillCoordinator active across subframe did-start-loading and in-place navigations (P1-1)', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const webContents = new EventEmitter();
+    const browserWindow = Object.assign(new EventEmitter(), { webContents });
+    coordinator.bindWindow({
+      windowId: 78,
+      title: 'JOY Media Desktop',
+      projectId: 'proj-live',
+      workspaceState: 'Writable',
+      browserWindow,
+    });
+
+    webContents.emit('did-start-loading');
+    webContents.emit('did-start-navigation', {}, 'about:srcdoc', false, false);
+    webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html#preview',
+      true,
+      true,
+    );
+
+    expect(coordinator.getWindowBinding(78)).toMatchObject({
+      active: true,
+      workspaceState: 'Writable',
+    });
+    await expect(
+      coordinator.runWindowBoundOperation({
+        windowId: 78,
+        projectId: 'proj-live',
+        requestId: 'req-still-alive',
+        requireWritable: true,
+        run: async (signal) => ({ aborted: signal.aborted }),
+      }),
+    ).resolves.toEqual({ aborted: false });
+  });
 
   it('keeps listener counts constant across repeated rebinds/reloads, retires old requests exactly once, rejects stale bindings, and preserves unrelated listeners', async () => {
     const coordinator = createDesktopSkillCoordinator();
@@ -500,10 +610,10 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       isDestroyed: () => false,
     });
     const unrelatedClosed = vi.fn();
-    const unrelatedLoad = vi.fn();
+    const unrelatedNav = vi.fn();
     const unrelatedGone = vi.fn();
     browserWindow.on('closed', unrelatedClosed);
-    webContents.on('did-start-loading', unrelatedLoad);
+    webContents.on('did-start-navigation', unrelatedNav);
     webContents.on('render-process-gone', unrelatedGone);
 
     const warnings: Error[] = [];
@@ -518,7 +628,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
         browserWindow,
       });
       expect(browserWindow.listenerCount('closed')).toBe(2);
-      expect(webContents.listenerCount('did-start-loading')).toBe(2);
+      expect(webContents.listenerCount('did-start-navigation')).toBe(2);
       expect(webContents.listenerCount('render-process-gone')).toBe(2);
 
       // Start an in-flight operation on proj-0 and spy on its abort signal.
@@ -551,7 +661,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       await expect(inflightOld).rejects.toMatchObject({ code: 'PROJECT_SESSION_CLOSED' });
       expect(abortCount).toBe(1);
       expect(browserWindow.listenerCount('closed')).toBe(2);
-      expect(webContents.listenerCount('did-start-loading')).toBe(2);
+      expect(webContents.listenerCount('did-start-navigation')).toBe(2);
       expect(webContents.listenerCount('render-process-gone')).toBe(2);
 
       // Stale projectId is rejected while the latest binding works cleanly.
@@ -572,7 +682,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
         }),
       ).resolves.toEqual({ aborted: false, projectId: 'proj-25' });
 
-      // Simulate 6 reload cycles: each did-start-loading detaches owned listeners, rebind re-attaches exactly 1 each.
+      // Simulate 6 reload cycles: each top-level did-start-navigation detaches owned listeners, rebind re-attaches exactly 1 each.
       for (let r = 0; r < 6; r += 1) {
         let reloadAbortCount = 0;
         const reloadOp = coordinator.runWindowBoundOperation({
@@ -588,11 +698,17 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
               });
             }),
         });
-        webContents.emit('did-start-loading');
+        webContents.emit(
+          'did-start-navigation',
+          {},
+          'joy-media-app://renderer/index.html',
+          false,
+          true,
+        );
         await expect(reloadOp).rejects.toMatchObject({ code: 'PROJECT_SESSION_CLOSED' });
         expect(reloadAbortCount).toBe(1);
         expect(browserWindow.listenerCount('closed')).toBe(1);
-        expect(webContents.listenerCount('did-start-loading')).toBe(1);
+        expect(webContents.listenerCount('did-start-navigation')).toBe(1);
         expect(webContents.listenerCount('render-process-gone')).toBe(1);
 
         coordinator.bindWindow({
@@ -603,7 +719,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
           browserWindow,
         });
         expect(browserWindow.listenerCount('closed')).toBe(2);
-        expect(webContents.listenerCount('did-start-loading')).toBe(2);
+        expect(webContents.listenerCount('did-start-navigation')).toBe(2);
         expect(webContents.listenerCount('render-process-gone')).toBe(2);
       }
 
@@ -627,7 +743,7 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       expect(crashAbortCount).toBe(1);
       expect(coordinator.getWindowBinding(17)?.active).toBe(false);
       expect(browserWindow.listenerCount('closed')).toBe(1);
-      expect(webContents.listenerCount('did-start-loading')).toBe(1);
+      expect(webContents.listenerCount('did-start-navigation')).toBe(1);
       expect(webContents.listenerCount('render-process-gone')).toBe(1);
 
       // Rebind after recovery and then close the window: all owned listeners detach, unrelated ones remain and fire.
@@ -658,9 +774,9 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       expect(abortCount).toBe(1);
       expect(coordinator.getWindowBinding(17)?.active).toBe(false);
       expect(browserWindow.listenerCount('closed')).toBe(1);
-      expect(webContents.listenerCount('did-start-loading')).toBe(1);
+      expect(webContents.listenerCount('did-start-navigation')).toBe(1);
       expect(webContents.listenerCount('render-process-gone')).toBe(1);
-      expect(unrelatedLoad).toHaveBeenCalledTimes(6);
+      expect(unrelatedNav).toHaveBeenCalledTimes(6);
       expect(unrelatedGone).toHaveBeenCalledTimes(1);
       expect(unrelatedClosed).toHaveBeenCalledTimes(1);
       expect(warnings.filter((w) => w.name === 'MaxListenersExceededWarning')).toEqual([]);

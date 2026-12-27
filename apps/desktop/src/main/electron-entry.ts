@@ -445,7 +445,11 @@ if (invalidManagedProfile) {
   const verifiedRenderHolder: {
     current?: (
       input: LiveHeadlessRenderInput,
-      options?: { readonly skipAutoTelegramDelivery?: boolean },
+      options?: {
+        readonly skipAutoTelegramDelivery?: boolean;
+        readonly catalogProjectId?: string;
+        readonly timelineProjectId?: string;
+      },
     ) => Promise<{
       readonly result: Awaited<ReturnType<typeof executeNativeLiveHeadlessRender>>;
       readonly record: VerifiedExportRecord;
@@ -486,12 +490,19 @@ if (invalidManagedProfile) {
           profile: input.profile,
           signal: input.signal ?? new AbortController().signal,
         },
-        { skipAutoTelegramDelivery: true },
+        {
+          skipAutoTelegramDelivery: true,
+          catalogProjectId: input.catalogProjectId,
+          timelineProjectId: input.projectId,
+        },
       );
       return record;
     },
-    listVerifiedExports: () =>
-      verifiedExportRegistry.listRecentRecords(16).map((record) => ({
+    listVerifiedExports: (scope?: {
+      readonly catalogProjectId?: string | undefined;
+      readonly projectId?: string | undefined;
+    }) =>
+      verifiedExportRegistry.listRecentRecords(16, scope).map((record) => ({
         canonicalOutputPath: record.canonicalOutputPath,
         fileName: record.fileName,
       })),
@@ -1183,6 +1194,11 @@ if (invalidManagedProfile) {
       }),
       tempRoot: app.getPath('temp'),
     });
+    const activeTurnScope = acpBridgeHolder.current?.getActiveTurnScope?.(input.projectId);
+    const catalogProjectId =
+      renderOpts?.catalogProjectId ?? activeTurnScope?.catalogProjectId ?? input.projectId;
+    const timelineProjectId =
+      renderOpts?.timelineProjectId ?? activeTurnScope?.timelineProjectId ?? input.projectId;
     const { record, receipt } = verifiedExportRegistry.registerVerifiedExport({
       outputPath: result.outputPath,
       bytes: result.bytes,
@@ -1190,8 +1206,9 @@ if (invalidManagedProfile) {
       width: result.width,
       height: result.height,
       fps: result.fps,
+      catalogProjectId,
+      timelineProjectId,
     });
-    const activeTurnScope = acpBridgeHolder.current?.getActiveTurnScope?.();
     acpBridgeHolder.current?.emitExportCompleted?.(receipt, { projectId: input.projectId });
     if (renderOpts?.skipAutoTelegramDelivery !== true) {
       const deliverableGateway = telegramGateway as typeof telegramGateway & {
@@ -1207,8 +1224,8 @@ if (invalidManagedProfile) {
         void deliverableGateway
           .deliverVerifiedExport({
             profileId: telegramProfileId,
-            catalogProjectId: activeTurnScope?.catalogProjectId ?? input.projectId,
-            projectId: activeTurnScope?.timelineProjectId ?? input.projectId,
+            catalogProjectId,
+            projectId: timelineProjectId,
             ...(activeTurnScope?.sessionId ? { sessionId: activeTurnScope.sessionId } : {}),
             record,
           })

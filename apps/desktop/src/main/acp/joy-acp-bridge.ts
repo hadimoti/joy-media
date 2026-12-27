@@ -336,7 +336,7 @@ export interface JoyAcpBridge {
     exportReceipt: AcpExportReceipt,
     scope?: { readonly projectId?: string | undefined },
   ): boolean;
-  getActiveTurnScope?():
+  getActiveTurnScope?(targetProjectId?: string):
     | {
         readonly conversationId: string;
         readonly requestId: string;
@@ -3011,54 +3011,45 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       exportReceipt: AcpExportReceipt,
       scope?: { readonly projectId?: string | undefined },
     ): boolean {
-      const targetProjectId = scope?.projectId;
-      let targetEntry: ConversationSessionEntry | undefined;
+      const targetProjectId = scope?.projectId?.trim();
+      if (!targetProjectId) return false;
       for (const entry of conversations.values()) {
         if (!entry.inFlight || !entry.activeSink || entry.cancelled) continue;
+        if (!entry.activeBindingScope) continue;
         if (
-          targetProjectId &&
-          entry.activeBindingScope &&
           entry.activeBindingScope.catalogProjectId !== targetProjectId &&
           entry.activeBindingScope.timelineProjectId !== targetProjectId
         ) {
           continue;
         }
-        targetEntry = entry;
-        break;
+        emitUi(entry, {
+          kind: 'export-completed',
+          conversationId: entry.conversationId,
+          requestId: entry.activeRequestId ?? 'acp-req',
+          exportReceipt,
+        });
+        return true;
       }
-      if (!targetEntry) {
-        for (const entry of conversations.values()) {
-          if (entry.inFlight && entry.activeSink && !entry.cancelled) {
-            targetEntry = entry;
-            break;
-          }
-        }
-      }
-      if (!targetEntry) return false;
-      emitUi(targetEntry, {
-        kind: 'export-completed',
-        conversationId: targetEntry.conversationId,
-        requestId: targetEntry.activeRequestId ?? 'acp-req',
-        exportReceipt,
-      });
-      return true;
+      return false;
     },
 
-    getActiveTurnScope() {
+    getActiveTurnScope(targetProjectId?: string) {
+      const normalizedTarget = targetProjectId?.trim();
+      if (!normalizedTarget) return undefined;
       for (const entry of conversations.values()) {
-        if (!entry.inFlight || entry.cancelled) continue;
+        if (!entry.inFlight || entry.cancelled || !entry.activeBindingScope) continue;
+        if (
+          entry.activeBindingScope.catalogProjectId !== normalizedTarget &&
+          entry.activeBindingScope.timelineProjectId !== normalizedTarget
+        ) {
+          continue;
+        }
         return {
           conversationId: entry.conversationId,
           requestId: entry.activeRequestId ?? 'acp-req',
-          ...(entry.activeBindingScope?.catalogProjectId
-            ? { catalogProjectId: entry.activeBindingScope.catalogProjectId }
-            : {}),
-          ...(entry.activeBindingScope?.timelineProjectId
-            ? { timelineProjectId: entry.activeBindingScope.timelineProjectId }
-            : {}),
-          ...(entry.activeBindingScope?.sessionId
-            ? { sessionId: entry.activeBindingScope.sessionId }
-            : {}),
+          catalogProjectId: entry.activeBindingScope.catalogProjectId,
+          timelineProjectId: entry.activeBindingScope.timelineProjectId,
+          sessionId: entry.activeBindingScope.sessionId,
         };
       }
       return undefined;

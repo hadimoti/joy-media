@@ -3,7 +3,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findLeakedCredentials, type SecretStore } from '@joy-media/provider-sdk';
 import { TelegramBotError, type TelegramBotClient } from './bot-client.js';
-import { formatMarkdownToTelegramHtml, MAX_TELEGRAM_HTML_UTF16 } from './format.js';
+import {
+  escapeTelegramHtml,
+  formatMarkdownToTelegramHtml,
+  MAX_TELEGRAM_HTML_UTF16,
+} from './format.js';
 import type { TelegramInlineKeyboardButton, VerifiedExportPathRef } from './types.js';
 
 export type { VerifiedExportPathRef } from './types.js';
@@ -77,7 +81,7 @@ function isAbsoluteExportPath(candidate: string): boolean {
 export function sanitizeVerifiedExportPaths(
   rawText: string,
   verifiedExports?: readonly VerifiedExportPathRef[],
-  options?: { readonly wrapBackticks?: boolean },
+  options?: { readonly wrapBackticks?: boolean; readonly htmlMode?: boolean },
 ): string {
   if (
     typeof rawText !== 'string' ||
@@ -87,7 +91,8 @@ export function sanitizeVerifiedExportPaths(
   ) {
     return rawText;
   }
-  const wrapBackticks = options?.wrapBackticks !== false;
+  const htmlMode = options?.htmlMode === true;
+  const wrapBackticks = options?.wrapBackticks !== false && !htmlMode;
 
   interface PathReplacement {
     readonly variant: string;
@@ -102,26 +107,42 @@ export function sanitizeVerifiedExportPaths(
     if (typeof item.canonicalOutputPath !== 'string') continue;
     const rawPath = item.canonicalOutputPath.trim();
     if (!isAbsoluteExportPath(rawPath)) continue;
-    const baseName = sanitizeExportBasenameForDisplay(
+    const cleanBaseName = sanitizeExportBasenameForDisplay(
       item.fileName && item.fileName.trim().length > 0 ? item.fileName : path.basename(rawPath),
     );
+    const replacementBase = htmlMode ? escapeTelegramHtml(cleanBaseName) : cleanBaseName;
     const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(rawPath);
-    const variants: string[] = [rawPath];
+    const rawVariants: string[] = [rawPath];
     if (rawPath.includes('\\')) {
-      variants.push(rawPath.replaceAll('\\', '/'));
+      rawVariants.push(rawPath.replaceAll('\\', '/'));
     }
     if (rawPath.includes('/')) {
-      variants.push(rawPath.replaceAll('/', '\\'));
+      rawVariants.push(rawPath.replaceAll('/', '\\'));
     }
     try {
       const fileUrl = pathToFileURL(rawPath).href;
-      variants.push(fileUrl);
+      rawVariants.push(fileUrl);
       const decodedUrl = decodeURI(fileUrl);
       if (decodedUrl !== fileUrl) {
-        variants.push(decodedUrl);
+        rawVariants.push(decodedUrl);
       }
     } catch {
       // Ignore malformed file URL conversion.
+    }
+
+    const variants: string[] = [];
+    for (const v of rawVariants) {
+      variants.push(v);
+      if (htmlMode) {
+        const htmlEscaped = escapeTelegramHtml(v);
+        if (htmlEscaped !== v) {
+          variants.push(htmlEscaped);
+        }
+        const quoteEscaped = htmlEscaped.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+        if (quoteEscaped !== htmlEscaped) {
+          variants.push(quoteEscaped);
+        }
+      }
     }
 
     for (const variant of variants) {
@@ -131,7 +152,7 @@ export function sanitizeVerifiedExportPaths(
       seen.add(dedupeKey);
       replacements.push({
         variant,
-        baseName,
+        baseName: replacementBase,
         caseInsensitive: isWindowsDrive || variant.toLowerCase().startsWith('file://'),
       });
     }
@@ -141,7 +162,7 @@ export function sanitizeVerifiedExportPaths(
     return rawText;
   }
 
-  // Longest variants first so `file:///...` matches before the inner `E:/...` substring.
+  // Longest variants first so `file:///...` and HTML-escaped variants match before inner substrings.
   replacements.sort((a, b) => b.variant.length - a.variant.length);
 
   let result = rawText;
@@ -165,6 +186,55 @@ export function sanitizeVerifiedExportPaths(
     );
   }
   return result;
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value.replace(/&(amp|lt|gt|quot|#39|#x27);/gi, (match, entity: string) => {
+    switch (entity.toLowerCase()) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case '#39':
+      case '#x27':
+        return "'";
+      default:
+        return match;
+    }
+  });
+}
+
+function screenOutboundTelegramHtml(
+  rawHtml: string,
+  options: ScreenOutboundOptions,
+): { readonly safe: true; readonly html: string } | { readonly safe: false } {
+  if (typeof rawHtml !== 'string' || rawHtml.trim().length === 0) {
+    return { safe: false };
+  }
+  const candidateHtml = sanitizeVerifiedExportPaths(rawHtml.trim(), options.verifiedExports, {
+    wrapBackticks: false,
+    htmlMode: true,
+  });
+  if (candidateHtml.length === 0 || candidateHtml.length > MAX_TELEGRAM_HTML_UTF16) {
+    return { safe: false };
+  }
+  const screenOpts: ScreenOutboundOptions = {
+    ...(options.secretStore !== undefined ? { secretStore: options.secretStore } : {}),
+    ...(options.extraSecrets !== undefined ? { extraSecrets: options.extraSecrets } : {}),
+  };
+  const decodedWhole = decodeBasicHtmlEntities(candidateHtml);
+  if (!screenOutboundTelegramText(decodedWhole, screenOpts).safe) {
+    return { safe: false };
+  }
+  const strippedDecoded = decodeBasicHtmlEntities(candidateHtml.replace(/<[^>]+>/g, ' '));
+  if (!screenOutboundTelegramText(strippedDecoded, screenOpts).safe) {
+    return { safe: false };
+  }
+  return { safe: true, html: candidateHtml };
 }
 
 /**
@@ -609,25 +679,23 @@ export function createTelegramDeliveryService(
         return { ok: false, reason: 'Transfer policy blocks outbound Telegram messages.' };
       }
       const verifiedExports = mergeVerifiedExports(input.verifiedExports);
-      const screened = screenOutboundTelegramText(input.text, {
+      const screenOpts: ScreenOutboundOptions = {
         ...(options.secretStore !== undefined ? { secretStore: options.secretStore } : {}),
         extraSecrets: options.getExtraSecrets?.() ?? [],
         ...(verifiedExports !== undefined ? { verifiedExports } : {}),
-      });
-      const safeHtml =
-        input.html !== undefined
-          ? sanitizeVerifiedExportPaths(input.html, verifiedExports, { wrapBackticks: false })
-          : undefined;
+      };
+      const screened = screenOutboundTelegramText(input.text, screenOpts);
+      const screenedHtml =
+        screened.safe && input.html !== undefined
+          ? screenOutboundTelegramHtml(input.html, screenOpts)
+          : { safe: false as const };
+      const safeHtml = screenedHtml.safe ? screenedHtml.html : undefined;
       const hasInteractiveButtons =
         input.buttons !== undefined && input.buttons.some((row) => row.length > 0);
       // Fail closed: if outbound screening hid the message details, NEVER attach interactive buttons
       // (e.g. Approve once / Confirm Undo) to a redacted desktop-only fallback notice.
       const effectiveButtons = screened.safe ? input.buttons : undefined;
-      const canUseHtml =
-        screened.safe &&
-        safeHtml !== undefined &&
-        safeHtml.trim().length > 0 &&
-        safeHtml.length <= MAX_TELEGRAM_HTML_UTF16;
+      const canUseHtml = screened.safe && safeHtml !== undefined;
       const sendPlain = async () =>
         options.botClient.sendMessage({
           chatId: input.chatId,
@@ -687,23 +755,21 @@ export function createTelegramDeliveryService(
         return { ok: false, reason: 'Transfer policy blocks outbound Telegram messages.' };
       }
       const verifiedExports = mergeVerifiedExports(input.verifiedExports);
-      const screened = screenOutboundTelegramText(input.text, {
+      const screenOpts: ScreenOutboundOptions = {
         ...(options.secretStore !== undefined ? { secretStore: options.secretStore } : {}),
         extraSecrets: options.getExtraSecrets?.() ?? [],
         ...(verifiedExports !== undefined ? { verifiedExports } : {}),
-      });
-      const safeHtml =
-        input.html !== undefined
-          ? sanitizeVerifiedExportPaths(input.html, verifiedExports, { wrapBackticks: false })
-          : undefined;
+      };
+      const screened = screenOutboundTelegramText(input.text, screenOpts);
+      const screenedHtml =
+        screened.safe && input.html !== undefined
+          ? screenOutboundTelegramHtml(input.html, screenOpts)
+          : { safe: false as const };
+      const safeHtml = screenedHtml.safe ? screenedHtml.html : undefined;
       const hasInteractiveButtons =
         input.buttons !== undefined && input.buttons.some((row) => row.length > 0);
       const effectiveButtons = screened.safe ? input.buttons : undefined;
-      const canUseHtml =
-        screened.safe &&
-        safeHtml !== undefined &&
-        safeHtml.trim().length > 0 &&
-        safeHtml.length <= MAX_TELEGRAM_HTML_UTF16;
+      const canUseHtml = screened.safe && safeHtml !== undefined;
 
       if (input.messageId !== undefined && options.botClient.editMessageText !== undefined) {
         try {

@@ -907,10 +907,17 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       return { sent: false, reason: validated.reason };
     }
 
+    const captionScreenOpts = {
+      secretStore: options.secretStore,
+      extraSecrets: activeTokenForRedaction ? [activeTokenForRedaction] : [],
+    };
+    const screenedFileName = screenOutboundTelegramText(validated.safeFileName, captionScreenOpts);
+    const safeOutboundFileName = screenedFileName.safe ? validated.safeFileName : 'export.mp4';
+
     // Register this verified export for basename preservation in outbound replies.
     recordRecentVerifiedExport({
       canonicalOutputPath: validated.realPath,
-      fileName: validated.safeFileName,
+      fileName: safeOutboundFileName,
       catalogProjectId: matchedGrant.catalogProjectId,
       timelineProjectId: matchedGrant.timelineProjectId,
     });
@@ -952,24 +959,23 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
     if (validated.sizeBytes <= MAX_TELEGRAM_VIDEO_BYTES) {
       const rawCaption =
         metaParts.length > 0
-          ? `Export ready: ${validated.safeFileName} (${metaParts.join(' · ')})`
-          : `Export ready: ${validated.safeFileName}`;
-      const screenedCaption = screenOutboundTelegramText(rawCaption, {
-        secretStore: options.secretStore,
-        extraSecrets: activeTokenForRedaction ? [activeTokenForRedaction] : [],
-      });
+          ? `Export ready: ${safeOutboundFileName} (${metaParts.join(' · ')})`
+          : `Export ready: ${safeOutboundFileName}`;
+      const screenedCaption = screenOutboundTelegramText(rawCaption, captionScreenOpts);
+      const effectiveFileName = screenedCaption.safe ? safeOutboundFileName : 'export.mp4';
+      const effectiveCaption = screenedCaption.safe
+        ? screenedCaption.text
+        : 'Export ready: export.mp4';
       try {
         await activeBotClient.sendVideoStream({
           chatId: activePairing.chatId,
           filePath: validated.realPath,
-          fileName: validated.safeFileName,
+          fileName: effectiveFileName,
           width: input.record.width,
           height: input.record.height,
           durationSec: input.record.durationSec,
           supportsStreaming: true,
-          caption: screenedCaption.safe
-            ? screenedCaption.text
-            : `Export ready: ${validated.safeFileName}`,
+          caption: effectiveCaption,
         });
         return { sent: true, compressed: false };
       } catch (error) {
@@ -1019,26 +1025,29 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
             (part): part is string => part !== undefined,
           );
           const rawPreviewCaption = [
-            validated.safeFileName +
-              (previewMeta.length > 0 ? ` (${previewMeta.join(' · ')})` : ''),
+            safeOutboundFileName + (previewMeta.length > 0 ? ` (${previewMeta.join(' · ')})` : ''),
             `Telegram preview copy (full ${fullSizeLabel} master saved on desktop)`,
           ].join('\n');
-          const screenedPreviewCaption = screenOutboundTelegramText(rawPreviewCaption, {
-            secretStore: options.secretStore,
-            extraSecrets: activeTokenForRedaction ? [activeTokenForRedaction] : [],
-          });
+          const screenedPreviewCaption = screenOutboundTelegramText(
+            rawPreviewCaption,
+            captionScreenOpts,
+          );
+          const effectivePreviewFileName = screenedPreviewCaption.safe
+            ? safeOutboundFileName
+            : 'export.mp4';
+          const effectivePreviewCaption = screenedPreviewCaption.safe
+            ? screenedPreviewCaption.text
+            : `Export ready: export.mp4\nTelegram preview copy (full ${fullSizeLabel} master saved on desktop)`;
           try {
             await activeBotClient.sendVideoStream({
               chatId: activePairing.chatId,
               filePath: tempPreviewPath,
-              fileName: validated.safeFileName,
+              fileName: effectivePreviewFileName,
               width: input.record.width,
               height: input.record.height,
               durationSec: input.record.durationSec,
               supportsStreaming: true,
-              caption: screenedPreviewCaption.safe
-                ? screenedPreviewCaption.text
-                : `Telegram preview copy (full ${fullSizeLabel} master saved on desktop)`,
+              caption: effectivePreviewCaption,
             });
             return { sent: true, compressed: true };
           } catch (error) {
@@ -1070,13 +1079,10 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
         (part): part is string => part !== undefined,
       );
       const fallbackText =
-        `Export saved on desktop: ${validated.safeFileName}` +
+        `Export saved on desktop: ${safeOutboundFileName}` +
         (noticeParts.length > 0 ? ` (${noticeParts.join(' · ')})` : '') +
         `. Exceeds Telegram's 49 MB video limit and preview compression was unavailable.`;
-      const screenedNotice = screenOutboundTelegramText(fallbackText, {
-        secretStore: options.secretStore,
-        extraSecrets: activeTokenForRedaction ? [activeTokenForRedaction] : [],
-      });
+      const screenedNotice = screenOutboundTelegramText(fallbackText, captionScreenOpts);
       await activeBotClient
         .sendMessage({
           chatId: activePairing.chatId,

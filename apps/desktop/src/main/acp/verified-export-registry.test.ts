@@ -274,4 +274,61 @@ describe('verified-export-registry (opaque exportId + TOCTOU verification)', () 
       'exp_AbCdEfGhIjKlMnOpQrStUvWx',
     );
   });
+
+  it('enforces strict project-scoped filtering in listRecentRecords and fails closed without matching project IDs (P1-2)', () => {
+    const dir = makeTempDir();
+    const mp4A = join(dir, 'project-a.mp4');
+    const mp4B = join(dir, 'project-b.mp4');
+    const mp4Unscoped = join(dir, 'unscoped.mp4');
+    writeFileSync(mp4A, Buffer.from('mp4-a'));
+    writeFileSync(mp4B, Buffer.from('mp4-b'));
+    writeFileSync(mp4Unscoped, Buffer.from('mp4-unscoped'));
+
+    const registry = createVerifiedExportRegistry();
+    registry.registerVerifiedExport({
+      outputPath: mp4A,
+      durationSec: 10,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      catalogProjectId: 'cat-a',
+      timelineProjectId: 'tl-a',
+    });
+    registry.registerVerifiedExport({
+      outputPath: mp4B,
+      durationSec: 12,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      catalogProjectId: 'cat-b',
+      timelineProjectId: 'tl-b',
+    });
+    registry.registerVerifiedExport({
+      outputPath: mp4Unscoped,
+      durationSec: 8,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+    });
+
+    // Project A scope sees ONLY Project A (never Project B or unscoped)
+    expect(
+      registry.listRecentRecords(16, { catalogProjectId: 'cat-a' }).map((r) => r.fileName),
+    ).toEqual(['project-a.mp4']);
+    expect(registry.listRecentRecords(16, { projectId: 'tl-a' }).map((r) => r.fileName)).toEqual([
+      'project-a.mp4',
+    ]);
+
+    // Project B scope sees ONLY Project B
+    expect(
+      registry
+        .listRecentRecords(16, { catalogProjectId: 'cat-b', projectId: 'tl-b' })
+        .map((r) => r.fileName),
+    ).toEqual(['project-b.mp4']);
+
+    // Unrelated project, empty scope, or omitted scope MUST fail closed returning []
+    expect(registry.listRecentRecords(16, { catalogProjectId: 'cat-c' })).toEqual([]);
+    expect(registry.listRecentRecords(16, {})).toEqual([]);
+    expect(registry.listRecentRecords(16)).toEqual([]);
+  });
 });

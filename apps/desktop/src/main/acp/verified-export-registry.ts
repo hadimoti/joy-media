@@ -28,6 +28,13 @@ export interface VerifiedExportRecord {
   readonly ino: number;
   readonly mtimeMs: number;
   readonly createdAtMs: number;
+  readonly catalogProjectId?: string | undefined;
+  readonly timelineProjectId?: string | undefined;
+}
+
+export interface VerifiedExportListScope {
+  readonly catalogProjectId?: string | undefined;
+  readonly projectId?: string | undefined;
 }
 
 export interface RegisterVerifiedExportInput {
@@ -37,6 +44,8 @@ export interface RegisterVerifiedExportInput {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly catalogProjectId?: string | undefined;
+  readonly timelineProjectId?: string | undefined;
 }
 
 export type ResolveVerifiedExportPathResult =
@@ -62,7 +71,10 @@ export interface VerifiedExportRegistry {
   };
   resolveVerifiedPath(exportId: string): ResolveVerifiedExportPathResult;
   getRecord(exportId: string): VerifiedExportRecord | undefined;
-  listRecentRecords(limit?: number): readonly VerifiedExportRecord[];
+  listRecentRecords(
+    limit?: number,
+    scope?: VerifiedExportListScope,
+  ): readonly VerifiedExportRecord[];
   clear(): void;
 }
 
@@ -161,6 +173,15 @@ export function createVerifiedExportRegistry(
         throw new Error('Verified export canonical target is not a valid regular file.');
       }
 
+      const normalizedCatalogProjectId =
+        typeof input.catalogProjectId === 'string' && input.catalogProjectId.trim().length > 0
+          ? input.catalogProjectId.trim()
+          : undefined;
+      const normalizedTimelineProjectId =
+        typeof input.timelineProjectId === 'string' && input.timelineProjectId.trim().length > 0
+          ? input.timelineProjectId.trim()
+          : undefined;
+
       const exportId = `exp_${randomBytes(18).toString('base64url')}`;
       const record: VerifiedExportRecord = {
         exportId,
@@ -175,6 +196,8 @@ export function createVerifiedExportRegistry(
         ino: canonicalStat.ino,
         mtimeMs: canonicalStat.mtimeMs,
         createdAtMs: nowMs(),
+        ...(normalizedCatalogProjectId ? { catalogProjectId: normalizedCatalogProjectId } : {}),
+        ...(normalizedTimelineProjectId ? { timelineProjectId: normalizedTimelineProjectId } : {}),
       };
 
       records.set(exportId, record);
@@ -245,11 +268,32 @@ export function createVerifiedExportRegistry(
       return records.get(exportId);
     },
 
-    listRecentRecords(limit = 16): readonly VerifiedExportRecord[] {
+    listRecentRecords(
+      limit = 16,
+      scope?: VerifiedExportListScope,
+    ): readonly VerifiedExportRecord[] {
       const cap = Math.max(0, Math.floor(limit));
-      if (cap === 0) return [];
-      const all = [...records.values()];
-      return all.slice(-cap).reverse();
+      if (cap === 0 || !scope) return [];
+      const scopeIds = new Set<string>();
+      if (typeof scope.catalogProjectId === 'string' && scope.catalogProjectId.trim().length > 0) {
+        scopeIds.add(scope.catalogProjectId.trim());
+      }
+      if (typeof scope.projectId === 'string' && scope.projectId.trim().length > 0) {
+        scopeIds.add(scope.projectId.trim());
+      }
+      if (scopeIds.size === 0) return [];
+
+      const matched: VerifiedExportRecord[] = [];
+      for (const record of records.values()) {
+        const recordCatalog = record.catalogProjectId?.trim();
+        const recordTimeline = record.timelineProjectId?.trim();
+        const catalogMatch = Boolean(recordCatalog && scopeIds.has(recordCatalog));
+        const timelineMatch = Boolean(recordTimeline && scopeIds.has(recordTimeline));
+        if (catalogMatch || timelineMatch) {
+          matched.push(record);
+        }
+      }
+      return matched.slice(-cap).reverse();
     },
 
     clear(): void {

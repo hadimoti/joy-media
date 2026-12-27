@@ -449,8 +449,26 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       isAllowedLoadedPage: () => true,
     });
 
-    // Simulate win.loadURL(): Chromium emits did-start-loading (retiring pre-load binding) then did-finish-load.
+    // Simulate subframe <iframe srcdoc> mount: raw did-start-loading + subframe/in-place navigation must NOT unbind.
     win.webContents.emit('did-start-loading');
+    win.webContents.emit('did-start-navigation', {}, 'about:srcdoc', false, false);
+    win.webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html#scene',
+      true,
+      true,
+    );
+    expect(coordinator.getActiveWindowBinding()?.projectId).toBe('local-editor-project');
+
+    // Simulate win.loadURL(): top-level main-frame did-start-navigation retires pre-load binding, then did-finish-load re-binds.
+    win.webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html',
+      false,
+      true,
+    );
     expect(coordinator.getActiveWindowBinding()).toBeUndefined();
     win.webContents.emit('did-finish-load');
     expect(coordinator.getActiveWindowBinding()?.projectId).toBe('local-editor-project');
@@ -996,11 +1014,11 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     win.getTitle = () => 'JOY Media';
 
     const unrelatedClosed = vi.fn();
-    const unrelatedLoad = vi.fn();
+    const unrelatedNav = vi.fn();
     const unrelatedFinish = vi.fn();
     const unrelatedGone = vi.fn();
     win.on('closed', unrelatedClosed);
-    win.webContents.on('did-start-loading', unrelatedLoad);
+    win.webContents.on('did-start-navigation', unrelatedNav);
     win.webContents.on('did-finish-load', unrelatedFinish);
     win.webContents.on('render-process-gone', unrelatedGone);
 
@@ -1013,44 +1031,50 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
 
     const ownedCounts = () => ({
       close: win.listenerCount('closed') - 1,
-      load: win.webContents.listenerCount('did-start-loading') - 1,
+      nav: win.webContents.listenerCount('did-start-navigation') - 1,
       finish: win.webContents.listenerCount('did-finish-load') - 1,
       gone: win.webContents.listenerCount('render-process-gone') - 1,
       active: coordinator.getWindowBinding(17)?.active,
     });
 
-    expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+    expect(ownedCounts()).toEqual({ close: 2, nav: 1, finish: 1, gone: 1, active: true });
 
     for (let i = 0; i < 25; i += 1) {
       lifecycle.setActiveProjectId(`disposable-${i}`);
     }
-    expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+    expect(ownedCounts()).toEqual({ close: 2, nav: 1, finish: 1, gone: 1, active: true });
     expect(coordinator.getWindowBinding(17)?.projectId).toBe('disposable-24');
 
     for (let i = 0; i < 6; i += 1) {
-      win.webContents.emit('did-start-loading');
-      expect(ownedCounts()).toEqual({ close: 1, load: 0, finish: 1, gone: 0, active: false });
+      win.webContents.emit(
+        'did-start-navigation',
+        {},
+        'joy-media-app://renderer/index.html',
+        false,
+        true,
+      );
+      expect(ownedCounts()).toEqual({ close: 1, nav: 0, finish: 1, gone: 0, active: false });
       win.webContents.emit('did-finish-load');
-      expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+      expect(ownedCounts()).toEqual({ close: 2, nav: 1, finish: 1, gone: 1, active: true });
     }
 
     // Crash invalidates active binding and detaches coordinator listeners; reload re-binds cleanly.
     win.webContents.emit('render-process-gone');
-    expect(ownedCounts()).toEqual({ close: 1, load: 0, finish: 1, gone: 0, active: false });
+    expect(ownedCounts()).toEqual({ close: 1, nav: 0, finish: 1, gone: 0, active: false });
     win.webContents.emit('did-finish-load');
-    expect(ownedCounts()).toEqual({ close: 2, load: 1, finish: 1, gone: 1, active: true });
+    expect(ownedCounts()).toEqual({ close: 2, nav: 1, finish: 1, gone: 1, active: true });
 
     // Window close detaches ALL owned listeners and blocks any late rebind attempts.
     win.emit('closed');
-    expect(ownedCounts()).toEqual({ close: 0, load: 0, finish: 0, gone: 0, active: false });
+    expect(ownedCounts()).toEqual({ close: 0, nav: 0, finish: 0, gone: 0, active: false });
 
     lifecycle.setActiveProjectId('late-project-after-close');
     lifecycle.rebindIfAllowed();
     win.webContents.emit('did-finish-load');
-    expect(ownedCounts()).toEqual({ close: 0, load: 0, finish: 0, gone: 0, active: false });
+    expect(ownedCounts()).toEqual({ close: 0, nav: 0, finish: 0, gone: 0, active: false });
 
     // Unrelated listeners were never touched and fired normally.
-    expect(unrelatedLoad).toHaveBeenCalledTimes(6);
+    expect(unrelatedNav).toHaveBeenCalledTimes(6);
     expect(unrelatedFinish).toHaveBeenCalledTimes(8);
     expect(unrelatedGone).toHaveBeenCalledTimes(1);
     expect(unrelatedClosed).toHaveBeenCalledTimes(1);
@@ -1071,9 +1095,10 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     lifecycle2.dispose();
     lifecycle2.dispose();
     expect(win2.listenerCount('closed')).toBe(0);
-    expect(win2.webContents.listenerCount('did-start-loading')).toBe(0);
+    expect(win2.webContents.listenerCount('did-start-navigation')).toBe(0);
     expect(win2.webContents.listenerCount('did-finish-load')).toBe(0);
     expect(win2.webContents.listenerCount('render-process-gone')).toBe(0);
+    expect(win2.webContents.listenerCount('destroyed')).toBe(0);
     expect(coordinator.getWindowBinding(18)?.active).toBe(false);
   });
 
@@ -3429,7 +3454,12 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       const edit2 = await execRpc.applyEdit(
         {
           idempotencyKey: 'p14-add-a2',
-          operation: { kind: 'timeline.addTrack', trackId: 'track-a2', name: 'Audio 2', family: 'audio' },
+          operation: {
+            kind: 'timeline.addTrack',
+            trackId: 'track-a2',
+            name: 'Audio 2',
+            family: 'audio',
+          },
         },
         controller.signal,
       );
@@ -3456,13 +3486,16 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       expect(edit3['ok']).toBe(true);
       expect(edit3['removedObjectIds']).toEqual([sceneObjectId]);
       expect(
-        Object.hasOwn(currentHead.bundle.visual.visualObjects as Record<string, unknown>, sceneObjectId),
+        Object.hasOwn(
+          currentHead.bundle.visual.visualObjects as Record<string, unknown>,
+          sceneObjectId,
+        ),
       ).toBe(false);
       expect(
         Object.hasOwn(
-          ((currentHead.bundle.visual.pluginData as Record<string, Record<string, string>>)[
+          (currentHead.bundle.visual.pluginData as Record<string, Record<string, string>>)[
             'joy.clipObjects'
-          ] ?? {}),
+          ] ?? {},
           sceneClipId,
         ),
       ).toBe(false);
@@ -3472,17 +3505,25 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       const undo1 = await execRpc.undoEdit({}, controller.signal);
       expect(undo1['ok']).toBe(true);
       expect(
-        Object.hasOwn(currentHead.bundle.visual.visualObjects as Record<string, unknown>, sceneObjectId),
+        Object.hasOwn(
+          currentHead.bundle.visual.visualObjects as Record<string, unknown>,
+          sceneObjectId,
+        ),
       ).toBe(true);
       const undo2 = await execRpc.undoEdit({}, controller.signal);
       expect(undo2['ok']).toBe(true);
       expect(
-        currentHead.bundle.timeline.compositions['comp-main'].tracks.some((t) => t.id === 'track-a2'),
+        currentHead.bundle.timeline.compositions['comp-main'].tracks.some(
+          (t) => t.id === 'track-a2',
+        ),
       ).toBe(false);
       const undo3 = await execRpc.undoEdit({}, controller.signal);
       expect(undo3['ok']).toBe(true);
       expect(
-        Object.hasOwn(currentHead.bundle.visual.visualObjects as Record<string, unknown>, sceneObjectId),
+        Object.hasOwn(
+          currentHead.bundle.visual.visualObjects as Record<string, unknown>,
+          sceneObjectId,
+        ),
       ).toBe(false);
       const undo4 = await execRpc.undoEdit({}, controller.signal);
       expect(undo4).toMatchObject({ ok: false, code: 'NOTHING_TO_UNDO' });
@@ -3546,7 +3587,11 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
         const updatePayload = JSON.parse(
           (updateRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
         ) as Record<string, unknown>;
-        expect(updatePayload).toMatchObject({ ok: true, sceneId: 'hero-3d-scene', contentRevision: 2 });
+        expect(updatePayload).toMatchObject({
+          ok: true,
+          sceneId: 'hero-3d-scene',
+          contentRevision: 2,
+        });
         const scenesAfterUpdate = (currentHead.bundle.visual as Record<string, unknown>)[
           'agentHtmlScenes'
         ] as Record<string, { durationUs: number; fps: number; contentRevision: number }>;
@@ -3554,7 +3599,10 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
         expect(scenesAfterUpdate['hero-3d-scene']?.contentRevision).toBe(2);
 
         const htmlObjs = Object.values(
-          currentHead.bundle.visual.visualObjects as Record<string, { id: string; kind: string; agentSceneId?: string }>,
+          currentHead.bundle.visual.visualObjects as Record<
+            string,
+            { id: string; kind: string; agentSceneId?: string }
+          >,
         ).filter((o) => o.kind === 'html-scene' && o.agentSceneId === 'hero-3d-scene');
         expect(htmlObjs).toHaveLength(1);
 
@@ -3600,10 +3648,12 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
           (removeObjRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
         ) as Record<string, unknown>;
         expect(removeObjPayload).toMatchObject({ ok: true, operationKind: 'visualObject.remove' });
-        const utItems = (
-          (currentHead.bundle.visual.universalTimeline as { items?: Array<{ source?: { kind?: string; id?: string } }> })
-            ?.items ?? []
-        );
+        const utItems =
+          (
+            currentHead.bundle.visual.universalTimeline as {
+              items?: Array<{ source?: { kind?: string; id?: string } }>;
+            }
+          )?.items ?? [];
         expect(utItems.some((item) => item.source?.id === htmlObjs[0]!.id)).toBe(false);
         expect(Object.hasOwn(currentHead.bundle.visual.visualObjects, htmlObjs[0]!.id)).toBe(false);
       } finally {

@@ -7,11 +7,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JoyCodeStreamEvent } from '@joy-media/joy-agent-engine/desktop-stream';
+import { AgentRequestRegistry, cancelWhenPageGoes } from '../agent-requests.js';
+import { createDesktopSkillCoordinator } from '../agent-skill-session.js';
 import {
   attachTelegramEditorWindowLifecycle,
   createTrustedMainWindowDelivery,
 } from '../trusted-window-delivery.js';
 import { createAcpDailiesBroker } from './acp-dailies-broker.js';
+import { attachDesktopSkillWindowLifecycle } from './joy-live-mcp-bridge.js';
 import {
   buildAcpPerTurnSkillBlock,
   createJoyAcpBridge,
@@ -2213,5 +2216,213 @@ rl.on('line', (line) => {
     expect(agentStreamPage).not.toBe(initialPage);
     expect(bound.send('joy-desktop-agent-stream-v1-event', { late: true })).toBe(false);
     expect(sentMessages).toHaveLength(1);
+  });
+
+  it('wires attachDesktopSkillWindowLifecycle + cancelWhenPageGoes without retiring coordinator or aborting agentRequests on subframe/in-place navigations (P1-1)', () => {
+    const webContents = new EventEmitter();
+    const mockWin = Object.assign(new EventEmitter(), {
+      id: 42,
+      isDestroyed: () => false,
+      getTitle: () => 'JOY Media',
+      webContents: Object.assign(webContents, {
+        isDestroyed: () => false,
+      }),
+    });
+
+    const agentRequests = new AgentRequestRegistry();
+    const coordinator = createDesktopSkillCoordinator();
+    cancelWhenPageGoes(agentRequests, mockWin);
+    const skillLifecycle = attachDesktopSkillWindowLifecycle({
+      coordinator,
+      windowId: 42,
+      browserWindow: mockWin,
+      initialProjectId: 'proj-live-p1',
+      isAllowedLoadedPage: () => true,
+    });
+
+    const activeReq = agentRequests.begin('req-subframe-live')!;
+    expect(coordinator.getActiveWindowBinding()?.projectId).toBe('proj-live-p1');
+
+    // <iframe srcdoc> mounts emit did-start-loading + subframe did-start-navigation; hash edits emit in-place nav
+    mockWin.webContents.emit('did-start-loading');
+    mockWin.webContents.emit('did-start-navigation', {}, 'about:srcdoc', false, false);
+    mockWin.webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html#panel',
+      true,
+      true,
+    );
+
+    expect(activeReq.signal.aborted).toBe(false);
+    expect(coordinator.getActiveWindowBinding()?.active).toBe(true);
+    expect(coordinator.getActiveWindowBinding()?.projectId).toBe('proj-live-p1');
+
+    // Real top-level main-frame navigation MUST retire both agentRequests and acpSkillCoordinator
+    mockWin.webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html',
+      false,
+      true,
+    );
+    expect(activeReq.signal.aborted).toBe(true);
+    expect(coordinator.getActiveWindowBinding()).toBeUndefined();
+
+    // did-finish-load re-binds coordinator cleanly after real reload
+    mockWin.webContents.emit('did-finish-load');
+    expect(coordinator.getActiveWindowBinding()?.projectId).toBe('proj-live-p1');
+    skillLifecycle.dispose();
+  });
+
+  it('isolates getActiveTurnScope and emitExportCompleted strictly by projectId with zero cross-project fallback (P1-2)', async () => {
+    const dir = makeTempDir();
+    const holdScript = join(dir, 'mock-hold-turn.mjs');
+    writeFileSync(
+      holdScript,
+      `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-proj-b' } });
+  } else if (msg.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'sess-proj-b',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-hold-1',
+          title: 'Working in Project B',
+          kind: 'read',
+          status: 'in_progress',
+        },
+      },
+    });
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'sess-proj-b',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Done Project B' },
+          },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, 80);
+  }
+});
+`,
+      'utf8',
+    );
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [holdScript] }),
+    });
+    bridges.push(bridge);
+
+    const projectBUiEvents: AcpBridgeUiEvent[] = [];
+    let observedScopeA: ReturnType<NonNullable<JoyAcpBridge['getActiveTurnScope']>>;
+    let observedScopeMissing: ReturnType<NonNullable<JoyAcpBridge['getActiveTurnScope']>>;
+    let observedScopeB: ReturnType<NonNullable<JoyAcpBridge['getActiveTurnScope']>>;
+    let foreignEmitResult: boolean | undefined;
+    let missingEmitResult: boolean | undefined;
+    let matchingEmitResult: boolean | undefined;
+
+    await bridge.prompt(
+      {
+        requestId: 'req-proj-b',
+        conversationId: 'conv-proj-b',
+        agentId: 'grok',
+        promptText: 'edit project b',
+        bindingScope: {
+          catalogProjectId: 'proj-cat-b',
+          timelineProjectId: 'proj-tl-b',
+          sessionId: 'sess-b',
+        },
+      },
+      {
+        publishStreamEvent: () => {},
+        publishUiEvent: (ev) => {
+          projectBUiEvents.push(ev);
+          if (ev.kind === 'tool-call') {
+            observedScopeA = bridge.getActiveTurnScope?.('proj-cat-a');
+            observedScopeMissing = bridge.getActiveTurnScope?.();
+            observedScopeB = bridge.getActiveTurnScope?.('proj-cat-b');
+
+            // Exporting Project A while Project B has an active turn MUST NOT leak into Project B's chat
+            foreignEmitResult = bridge.emitExportCompleted?.(
+              {
+                exportId: 'exp_ForeignProjectAExport001',
+                fileName: 'project-a.mp4',
+                bytes: 50_000,
+                durationSec: 6,
+                width: 1080,
+                height: 1920,
+                fps: 30,
+              },
+              { projectId: 'proj-cat-a' },
+            );
+            missingEmitResult = bridge.emitExportCompleted?.({
+              exportId: 'exp_UnscopedExport0000000001',
+              fileName: 'unscoped.mp4',
+              bytes: 50_000,
+              durationSec: 6,
+              width: 1080,
+              height: 1920,
+              fps: 30,
+            });
+            // Matching Project B export MUST emit into Project B's chat
+            matchingEmitResult = bridge.emitExportCompleted?.(
+              {
+                exportId: 'exp_MatchingProjectBExport01',
+                fileName: 'project-b.mp4',
+                bytes: 75_000,
+                durationSec: 8,
+                width: 1080,
+                height: 1920,
+                fps: 30,
+              },
+              { projectId: 'proj-tl-b' },
+            );
+          }
+        },
+      },
+    );
+
+    expect(observedScopeA).toBeUndefined();
+    expect(observedScopeMissing).toBeUndefined();
+    expect(observedScopeB).toEqual({
+      conversationId: 'conv-proj-b',
+      requestId: 'req-proj-b',
+      catalogProjectId: 'proj-cat-b',
+      timelineProjectId: 'proj-tl-b',
+      sessionId: 'sess-b',
+    });
+    expect(foreignEmitResult).toBe(false);
+    expect(missingEmitResult).toBe(false);
+    expect(matchingEmitResult).toBe(true);
+
+    const emittedExports = projectBUiEvents.filter((e) => e.kind === 'export-completed');
+    expect(emittedExports).toHaveLength(1);
+    expect(emittedExports[0]).toMatchObject({
+      kind: 'export-completed',
+      conversationId: 'conv-proj-b',
+      exportReceipt: {
+        exportId: 'exp_MatchingProjectBExport01',
+        fileName: 'project-b.mp4',
+      },
+    });
   });
 });

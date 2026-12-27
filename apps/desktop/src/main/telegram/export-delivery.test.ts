@@ -362,6 +362,7 @@ async function createExportHarness(options?: {
     dir,
     gateway,
     stateStore,
+    secretStore,
     sentMessages,
     sentUploads,
     multipartTransport,
@@ -876,6 +877,75 @@ describe('Telegram /rc automatic export delivery & /export command', () => {
       expect(replyText).not.toContain('E:\\Exports');
     } finally {
       await hScoped.cleanup();
+    }
+  });
+
+  it('P2-1b: scrubs secret tokens (pattern & secretStore) appearing in export filenames to export.mp4 in both caption and multipart filename (<= 49 MiB and > 49 MiB)', async () => {
+    const leakedSecret = 'sk-proj-abcdef0123456789abcdef012345';
+    const storedSecret = 'joyCustomSecretToken_9988776655443322';
+
+    // Subcase A: <= 49 MiB direct upload with secret from secretStore in filename
+    const hSmall = await createExportHarness();
+    try {
+      await hSmall.secretStore.set('provider.test.secret', storedSecret);
+      const exportsDir = path.join(hSmall.dir, 'exports');
+      mkdirSync(exportsDir, { recursive: true });
+      const secretMp4 = path.join(exportsDir, `reel-${storedSecret}.mp4`);
+      writeFileSync(secretMp4, Buffer.from('DIRECT_SECRET_FILENAME_MP4'));
+
+      const res = await hSmall.gateway.deliverVerifiedExport({
+        profileId: 'profile_1',
+        catalogProjectId: 'cat_proj_1',
+        projectId: 'tl_proj_1',
+        sessionId: 'sess_1',
+        record: makeDeliverableFromFile(secretMp4),
+      });
+      expect(res).toEqual({ sent: true, compressed: false });
+      expect(hSmall.sentUploads).toHaveLength(1);
+      const upload = hSmall.sentUploads[0]!;
+      expect(upload.req.file.fileName).toBe('export.mp4');
+      const fields = new Map(upload.req.fields.map((f) => [f.name, f.value]));
+      const caption = fields.get('caption') ?? '';
+      expect(caption).toContain('export.mp4');
+      expect(caption).not.toContain(storedSecret);
+      expect(upload.payload.toString('utf8')).not.toContain(storedSecret);
+    } finally {
+      await hSmall.cleanup();
+    }
+
+    // Subcase B: > 49 MiB compressed preview upload with secret in filename
+    const hLarge = await createExportHarness({
+      compressVideoForTelegram: async (input) => {
+        writeFileSync(input.outputPath, Buffer.from('COMPRESSED_SECRET_FILENAME_PREVIEW'));
+        return { ok: true };
+      },
+    });
+    try {
+      const exportsDir = path.join(hLarge.dir, 'exports');
+      mkdirSync(exportsDir, { recursive: true });
+      const bigSecretMp4 = path.join(exportsDir, `master-${leakedSecret}.mp4`);
+      writeFileSync(bigSecretMp4, Buffer.alloc(0));
+      truncateSync(bigSecretMp4, MAX_TELEGRAM_VIDEO_BYTES + 2 * 1024 * 1024);
+
+      const res = await hLarge.gateway.deliverVerifiedExport({
+        profileId: 'profile_1',
+        catalogProjectId: 'cat_proj_1',
+        projectId: 'tl_proj_1',
+        sessionId: 'sess_1',
+        record: makeDeliverableFromFile(bigSecretMp4),
+      });
+      expect(res).toEqual({ sent: true, compressed: true });
+      expect(hLarge.sentUploads).toHaveLength(1);
+      const upload = hLarge.sentUploads[0]!;
+      expect(upload.req.file.fileName).toBe('export.mp4');
+      const fields = new Map(upload.req.fields.map((f) => [f.name, f.value]));
+      const caption = fields.get('caption') ?? '';
+      expect(caption).toContain('export.mp4');
+      expect(caption).toContain('Telegram preview copy (full 51.0 MB master saved on desktop)');
+      expect(caption).not.toContain(leakedSecret);
+      expect(upload.payload.toString('utf8')).not.toContain(leakedSecret);
+    } finally {
+      await hLarge.cleanup();
     }
   });
 });
