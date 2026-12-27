@@ -643,8 +643,7 @@ export function SpeechGenerationPanel({
             </div>
             {selectedEngine === 'chatterbox-fa' && (
               <p className="speech-license-notice">
-                Chatterbox Persian Expressive by Ramin Mahmoodi - CC-BY-NC-4.0 - for non-commercial
-                use only
+                Chatterbox Persian Expressive by Ramin Mahmoodi - MIT License (commercial-eligible)
               </p>
             )}
             {selectedEngineStatus?.state !== 'preflight-ready' && (

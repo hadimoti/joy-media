@@ -237,7 +237,8 @@ describe('SpeechGenerationPanel', () => {
     expect(options.join(' ')).not.toContain('Kokoro 82M');
     expect(options.join(' ')).not.toContain('Chatterbox English');
     expect(view.textContent).toContain('Chatterbox Persian Expressive by Ramin Mahmoodi');
-    expect(view.textContent).toContain('CC-BY-NC-4.0 - for non-commercial use only');
+    expect(view.textContent).toContain('MIT License (commercial-eligible)');
+    expect(view.textContent).not.toContain('CC-BY-NC-4.0');
     expect(view.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
     expect(view.querySelector<HTMLTextAreaElement>('textarea')?.dir).toBe('rtl');
   });

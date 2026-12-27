@@ -110,6 +110,8 @@ import {
  * "not available" result. They are not silently routed to a remote host.
  */
 
+const CHATTERBOX_PRESET_VOICE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+
 export type MediaResult = {
   readonly ok: boolean;
   readonly data?: unknown;
@@ -1481,10 +1483,28 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (!engineReady || presence?.capabilities.includes(capability) !== true) {
       return { ok: false, error: 'SETUP_REQUIRED' };
     }
+    const isChatterboxModel =
+      jobType === 'speech.synthesize' &&
+      (parsed.modelId === 'chatterbox-fa' || parsed.modelId === 'chatterbox-en');
+    const requestedVoiceId =
+      jobType === 'speech.synthesize' && 'voiceId' in parsed ? parsed.voiceId : undefined;
+    const isValidPresetVoiceId =
+      isChatterboxModel &&
+      requestedVoiceId !== undefined &&
+      CHATTERBOX_PRESET_VOICE_ID.test(requestedVoiceId);
+    if (
+      jobType === 'speech.synthesize' &&
+      sourceAsset === undefined &&
+      requestedVoiceId !== undefined &&
+      !isValidPresetVoiceId
+    ) {
+      return { ok: false, error: 'Invalid media request' };
+    }
     if (
       jobType === 'speech.synthesize' &&
       parsed.modelId === 'chatterbox-fa' &&
-      sourceAsset === undefined
+      sourceAsset === undefined &&
+      !isValidPresetVoiceId
     ) {
       return { ok: false, error: 'SOURCE_UNAVAILABLE' };
     }
@@ -1509,11 +1529,11 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         return { ok: false, error: 'CONSENT_DENIED' };
       }
       const purpose = consentPurpose;
-      if ('voiceId' in parsed && parsed.voiceId !== undefined) {
+      if (sourceAsset !== undefined && requestedVoiceId !== undefined) {
         return { ok: false, error: 'CONSENT_DENIED' };
       }
 
-      let voiceId: string | undefined;
+      let voiceId: string | undefined = isValidPresetVoiceId ? requestedVoiceId : undefined;
       if (sourceAsset !== undefined) {
         const userId = 'desktop-local';
         const voice = await voiceConsent.enrollVoice({

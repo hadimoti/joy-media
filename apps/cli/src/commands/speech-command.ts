@@ -61,6 +61,7 @@ import { bindSpeechSource, SpeechSourceError } from './speech-source.js';
 import { runWithSpeechSourceGuards } from './speech-source-guard.js';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
+const CHATTERBOX_PRESET_VOICE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const DEFAULT_DEADLINE_MS = 300_000;
 let activeCancellation:
   { cancel: (signal: NodeJS.Signals) => void; requested: boolean } | undefined;
@@ -291,6 +292,7 @@ export async function handleSpeechCommand(
           : 'faster-whisper-large-v3-turbo');
 
     let consent: SpeechConsentRequest | undefined;
+    let localPresetVoiceId: string | undefined;
     if (synthesis) {
       const purpose = flags.purpose ?? 'general';
       if (flags.consent !== true || (purpose !== 'general' && purpose !== 'personal-noncommercial'))
@@ -303,10 +305,30 @@ export async function handleSpeechCommand(
         usage('Synthesis requires --text-file and does not accept a source time range.');
       if (modelId === 'kokoro-82m' && flags.asset !== undefined)
         usage('Kokoro uses its built-in voice and does not accept a reference asset.');
-      if (modelId === 'chatterbox-fa' && !hasConfiguredApi && flags.asset === undefined)
+      if (!hasConfiguredApi && flags.name !== undefined) {
+        if (modelId === 'kokoro-82m')
+          usage('Kokoro uses its built-in voice and does not accept a preset voice --name.');
+        if (flags.asset !== undefined)
+          usage('Local synthesis cannot combine a reference --asset with a preset voice --name.');
+        if (
+          (modelId !== 'chatterbox-fa' && modelId !== 'chatterbox-en') ||
+          !CHATTERBOX_PRESET_VOICE_ID.test(flags.name)
+        ) {
+          usage(
+            'Local Chatterbox preset --name must be a lowercase slug matching ^[a-z0-9][a-z0-9-]{0,63}$.',
+          );
+        }
+        localPresetVoiceId = flags.name;
+      }
+      if (
+        modelId === 'chatterbox-fa' &&
+        !hasConfiguredApi &&
+        flags.asset === undefined &&
+        localPresetVoiceId === undefined
+      )
         throw new SpeechCommandError(
           'SOURCE_UNAVAILABLE',
-          'Persian synthesis requires an eligible project reference asset.',
+          'Persian synthesis requires an eligible project reference asset or a valid local preset --name.',
         );
     } else {
       if (
@@ -497,6 +519,7 @@ export async function handleSpeechCommand(
           modelId,
           text: speechText,
           purpose: consent!.purpose,
+          ...(localPresetVoiceId === undefined ? {} : { voiceId: localPresetVoiceId }),
         })
       : parseSpeechTranscribeV1({
           schemaVersion: 1,
@@ -634,6 +657,7 @@ export async function handleSpeechCommand(
       operation: action,
       route: 'local-process',
       modelId: payload.modelId,
+      ...(localPresetVoiceId === undefined ? {} : { voiceId: localPresetVoiceId }),
       language: payload.language,
       ...projectInfo,
       ...(binding === undefined

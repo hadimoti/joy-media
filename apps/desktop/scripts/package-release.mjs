@@ -200,9 +200,13 @@ async function assembleUnpacked() {
     const destinationSkillDir = resolve(unpackedDir, 'skills', shippedSkill);
     await mkdir(destinationSkillDir, { recursive: true });
     for (const entry of await readdir(sourceSkillDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith('.md') && !/\.test\./iu.test(entry.name)) {
-        await cp(resolve(sourceSkillDir, entry.name), resolve(destinationSkillDir, entry.name));
+      if (!entry.name.endsWith('.md') || /\.test\./iu.test(entry.name)) continue;
+      const entryPath = resolve(sourceSkillDir, entry.name);
+      const entryStat = await lstat(entryPath);
+      if (entry.isSymbolicLink() || entryStat.isSymbolicLink() || !entryStat.isFile()) {
+        throw new Error(`Shipped skill file ${entryPath} must be a regular file (no symlinks).`);
       }
+      await cp(entryPath, resolve(destinationSkillDir, entry.name));
     }
     for (const [subDirName, ext] of shippedSkillCompanionSubdirs) {
       const sourceSubDir = resolve(sourceSkillDir, subDirName);
@@ -215,10 +219,17 @@ async function assembleUnpacked() {
       }
       const destSubDir = resolve(destinationSkillDir, subDirName);
       for (const entry of await readdir(sourceSubDir, { withFileTypes: true })) {
-        if (entry.isFile() && entry.name.endsWith(ext) && !/\.test\./iu.test(entry.name)) {
-          await mkdir(destSubDir, { recursive: true });
-          await cp(resolve(sourceSubDir, entry.name), resolve(destSubDir, entry.name));
+        const entryPath = resolve(sourceSubDir, entry.name);
+        const entryStat = await lstat(entryPath);
+        if (entry.isSymbolicLink() || entryStat.isSymbolicLink()) {
+          throw new Error(`Symlink refused inside shipped skill subdirectory ${entryPath}.`);
         }
+        if (!entry.name.endsWith(ext) || /\.test\./iu.test(entry.name)) continue;
+        if (!entryStat.isFile()) {
+          throw new Error(`Shipped skill file ${entryPath} must be a regular file (no symlinks).`);
+        }
+        await mkdir(destSubDir, { recursive: true });
+        await cp(entryPath, resolve(destSubDir, entry.name));
       }
     }
   }

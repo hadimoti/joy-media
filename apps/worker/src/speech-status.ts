@@ -21,6 +21,7 @@ export interface SpeechStatusModelV1 {
     SpeechSetupReasonCode | 'LOCAL_PREREQUISITES_NOT_CONFIRMED' | 'LOCAL_RUNNER_SCRIPT_UNAVAILABLE';
   readonly licenseReview: 'required-not-checked';
   readonly persianModelReady?: boolean;
+  readonly persianOnly?: boolean;
   readonly checkpointProvenance?: PersianCheckpointProvenance;
   readonly checkpointLicense?: 'MIT';
   readonly historicalLicense?: 'CC-BY-NC-4.0';
@@ -221,7 +222,10 @@ function buildSpeechStatusV1(
           : {}),
       licenseReview: 'required-not-checked',
       ...(modelId === 'faster-whisper-large-v3-turbo' && availability.transcribeFa !== undefined
-        ? { persianModelReady: true }
+        ? {
+            persianModelReady: true,
+            ...(availability.transcribe === undefined ? { persianOnly: true } : {}),
+          }
         : {}),
       ...(modelId === 'chatterbox-fa'
         ? {
@@ -262,7 +266,7 @@ export function speechStatusSummaryLines(status: SpeechStatusV1): readonly strin
     'Route: local Worker (reachability not probed; no job dispatched)',
     'Preflight checks whether local runner scripts, model files and runtime dependencies are discoverable; it does not run inference or load model weights.',
     'Other model and dependency licenses are not checked; review their terms before use or distribution.',
-    `Persian checkpoint: ${status.models.find((model) => model.modelId === 'chatterbox-fa')?.checkpointProvenance ?? 'not-checked'}${status.models.find((model) => model.modelId === 'chatterbox-fa')?.checkpointLicense === 'MIT' ? ' (MIT applies only to the exact pinned checkpoint bytes)' : ''}. JOY Media use remains consent-gated personal non-commercial.`,
+    `Persian checkpoint: ${status.models.find((model) => model.modelId === 'chatterbox-fa')?.checkpointProvenance ?? 'not-checked'}${status.models.find((model) => model.modelId === 'chatterbox-fa')?.checkpointLicense === 'MIT' ? ' (MIT applies only to the exact pinned checkpoint bytes)' : ''}. JOY Media allows consent-gated general and commercial use for the MIT checkpoint.`,
     ...status.models.map((model) => {
       const reason = model.reasonCode === undefined ? '' : ` (${model.reasonCode})`;
       const probe =
@@ -272,7 +276,11 @@ export function speechStatusSummaryLines(status: SpeechStatusV1): readonly strin
           ? '; configure JOY_MEDIA_SPEECH_SCRIPT_DIR with local JOY runner scripts'
           : '';
       const persianNote =
-        model.persianModelReady === true ? '; Persian fine-tuned model ready' : '';
+        model.persianModelReady === true
+          ? model.persianOnly === true
+            ? '; Persian-only (Persian fine-tuned model ready)'
+            : '; Persian fine-tuned model ready'
+          : '';
       return `${model.modelId}: ${model.state}${reason}${probe}${persianNote}${guidance}`;
     }),
   ];

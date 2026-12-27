@@ -53,6 +53,6 @@ Confirm flags with `joy-media <command> --help`. Key CLI surfaces beside the cor
 - `joy-media assets list|import|inspect` + [joy-media-assets](../joy-media-assets/SKILL.md) (`_index/find-assets.mjs`) for local offline discovery across all 37,134 categorized assets before cloud stock.
 - `joy-media agent chat|run|probe|config|provider|model|slot|models` drives the built-in Joy Agent (`run` mutates only with `--apply`; never put API keys on the command line).
 - `joy-media stock auth|search|pull` uses Pexels, Pixabay, Unsplash, and Coverr (`--key-stdin`; project placement needs `--expected-revision` and `--idempotency-key`).
-- `joy-media worker status|speech|upscale|denoise` runs local GPU tasks (`--consent` for speech; `--purpose personal-noncommercial` for Persian; outputs must be new files).
+- `joy-media worker status|speech|upscale|denoise` runs local GPU tasks (`--consent` for speech; MIT Persian supports general/commercial use with `--asset` or preset `--name`; outputs must be new files).
 - `joy-media render cover|gif|sequence|storyboard|bus` sits beside `workprint`, `master`, `headless`, and `encode` (GIF/sequence capped at 60 s, non-overwriting; storyboard writes 1–12 moments to PDF/PPTX).
 - `joy-media catalog list|show`, `joy-media job start|list|show|wait|cancel`, `joy-media qc <file>`, `joy-media doctor`, `joy-media workflow list|inspect`, and `joy-media graph inspect`.

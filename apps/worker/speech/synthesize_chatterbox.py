@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import wave
@@ -282,14 +283,42 @@ def _generate_audio(
     return _as_mono_samples(audio), sample_rate
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction) and is_junction():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
 def _resolve_preset_reference(model_dir: Path, model_id: str, voice_id: Any) -> Path | None:
-    if not isinstance(voice_id, str):
+    if model_id not in MODEL_LANGUAGE or not isinstance(voice_id, str):
         return None
-    slug = voice_id.strip()
-    if not re.match(r"^[a-z0-9][a-z0-9-]{0,63}$", slug):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", voice_id):
         return None
-    candidate = model_dir.parent / "presets" / model_id / slug / "reference_24k.wav"
-    return candidate if _nonempty_file(candidate) else None
+    presets_root = model_dir.parent / "presets"
+    model_presets = presets_root / model_id
+    preset_dir = model_presets / voice_id
+    candidate = preset_dir / "reference_24k.wav"
+    for segment in (presets_root, model_presets, preset_dir, candidate):
+        if _is_symlink_or_junction(segment):
+            return None
+    if not _nonempty_file(candidate):
+        return None
+    try:
+        resolved_root = presets_root.resolve(strict=True)
+        resolved_candidate = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved_candidate.is_relative_to(resolved_root):
+        return None
+    return candidate
 
 
 def synthesize(request: dict[str, Any], output_dir: Path) -> None:

@@ -365,6 +365,8 @@ window.film = { duration: 1, frame(t) { sampleBeatReaction(t, [0.5]); } };`,
         fps: 30,
         durationUs: 1_000_000,
         transparentBackground: false,
+        contentRevision: 1,
+        updatedAtIso: '2026-12-27T13:00:00.000Z',
       }),
       'utf8',
     );
@@ -376,6 +378,185 @@ window.film = { duration: 1, frame(t) { sampleBeatReaction(t, [0.5]); } };`,
     };
     expect(dirRecordEscapeJson.valid).toBe(false);
     expect(dirRecordEscapeJson.issues.map((i) => i.code)).toContain('SCENE_PATH_TRAVERSAL');
+  });
+
+  it('rejects traversal entryPath and invalid metadata in non-manifest scene.json without falling back to index.html', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-validate-dir-record-'));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, 'index.html'), VALID_OPENFILM_HTML, 'utf8');
+
+    const baseValidRecord = {
+      id: 'scene-dir-record-1',
+      title: 'Directory Record Scene',
+      runtime: 'openfilm-0.1',
+      entryPath: 'index.html',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      durationUs: 2_000_000,
+      transparentBackground: false,
+      contentRevision: 1,
+      updatedAtIso: '2026-12-27T13:00:00.000Z',
+    };
+
+    // Valid AgentHtmlSceneRecordV1 scene.json + index.html passes.
+    writeFileSync(join(dir, 'scene.json'), JSON.stringify(baseValidRecord), 'utf8');
+    const validRes = runValidator([dir, '--json']);
+    expect(validRes.status, validRes.stderr).toBe(0);
+    expect(JSON.parse(validRes.stdout)).toMatchObject({ valid: true, kind: 'scene-directory' });
+
+    // Unsafe traversal entryPath must emit SCENE_PATH_TRAVERSAL instead of silently falling back to index.html.
+    for (const unsafeEntry of ['../escape.html', '..\\escape.html']) {
+      writeFileSync(
+        join(dir, 'scene.json'),
+        JSON.stringify({ ...baseValidRecord, entryPath: unsafeEntry }),
+        'utf8',
+      );
+      const traversalRes = runValidator([dir, '--json']);
+      expect(traversalRes.status).toBe(1);
+      const traversalJson = JSON.parse(traversalRes.stdout) as {
+        valid: boolean;
+        issues: Array<{ code: string; path?: string }>;
+      };
+      expect(traversalJson.valid).toBe(false);
+      expect(
+        traversalJson.issues.some(
+          (item) => item.code === 'SCENE_PATH_TRAVERSAL' && item.path === 'entryPath',
+        ),
+      ).toBe(true);
+    }
+
+    // Invalid AgentHtmlSceneRecordV1 metadata in scene.json must fail schema validation even with valid index.html.
+    writeFileSync(
+      join(dir, 'scene.json'),
+      JSON.stringify({
+        ...baseValidRecord,
+        runtime: 'wrong-runtime',
+        width: 99999,
+        fps: 0,
+        durationUs: 0,
+        unknownEvilProp: 123,
+      }),
+      'utf8',
+    );
+    const badMetaRes = runValidator([dir, '--json']);
+    expect(badMetaRes.status).toBe(1);
+    const badMetaJson = JSON.parse(badMetaRes.stdout) as {
+      valid: boolean;
+      issues: Array<{ code: string; path?: string }>;
+    };
+    expect(badMetaJson.valid).toBe(false);
+    const schemaPaths = badMetaJson.issues
+      .filter((item) => item.code === 'SCENE_PAYLOAD_SCHEMA')
+      .map((item) => item.path);
+    expect(schemaPaths).toEqual(
+      expect.arrayContaining(['runtime', 'width', 'fps', 'durationUs', 'unknownEvilProp']),
+    );
+  });
+
+  it('strictly enforces AgentHtmlSceneRecordV1 schema and inlineFiles entry presence', () => {
+    // Exact repro: unknown property + missing required contentRevision/updatedAtIso + inlineFiles missing entryPath.
+    const reproRes = runValidator(
+      ['-', '--json'],
+      JSON.stringify({
+        id: 's1',
+        title: 'T',
+        runtime: 'openfilm-0.1',
+        entryPath: 'index.html',
+        inlineFiles: { 'other.js': 'const x = 1;' },
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationUs: 1_000_000,
+        transparentBackground: false,
+        unknownEvilProp: 123,
+      }),
+    );
+    expect(reproRes.status).toBe(1);
+    const reproJson = JSON.parse(reproRes.stdout) as {
+      valid: boolean;
+      kind: string;
+      issues: Array<{ code: string; path?: string }>;
+    };
+    expect(reproJson.valid).toBe(false);
+    expect(reproJson.kind).toBe('agent-html-scene-record');
+    expect(
+      reproJson.issues.some(
+        (item) => item.code === 'SCENE_PAYLOAD_SCHEMA' && item.path === 'unknownEvilProp',
+      ),
+    ).toBe(true);
+    expect(
+      reproJson.issues.some(
+        (item) => item.code === 'SCENE_PAYLOAD_SCHEMA' && item.path === 'contentRevision',
+      ),
+    ).toBe(true);
+    expect(
+      reproJson.issues.some(
+        (item) => item.code === 'SCENE_PAYLOAD_SCHEMA' && item.path === 'updatedAtIso',
+      ),
+    ).toBe(true);
+    expect(
+      reproJson.issues.some(
+        (item) => item.code === 'SCENE_MISSING_LOCAL_ASSET' && item.path === 'index.html',
+      ),
+    ).toBe(true);
+
+    // Valid required fields except inlineFiles omits entryPath -> must still fail with SCENE_MISSING_LOCAL_ASSET.
+    const missingEntryRes = runValidator(
+      ['-', '--json'],
+      JSON.stringify({
+        id: 's2',
+        title: 'Missing Inline Entry',
+        runtime: 'openfilm-0.1',
+        entryPath: 'index.html',
+        inlineFiles: { 'other.js': 'const x = 1;' },
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationUs: 1_000_000,
+        transparentBackground: false,
+        contentRevision: 1,
+        updatedAtIso: '2026-12-27T13:00:00.000Z',
+      }),
+    );
+    expect(missingEntryRes.status).toBe(1);
+    const missingEntryJson = JSON.parse(missingEntryRes.stdout) as {
+      valid: boolean;
+      issues: Array<{ code: string; path?: string }>;
+    };
+    expect(missingEntryJson.valid).toBe(false);
+    expect(missingEntryJson.issues).toEqual([
+      expect.objectContaining({ code: 'SCENE_MISSING_LOCAL_ASSET', path: 'index.html' }),
+    ]);
+
+    // Valid inlineFiles + valid required fields + extra unknown property -> rejected by additionalProperties: false.
+    const extraPropRes = runValidator(
+      ['-', '--json'],
+      JSON.stringify({
+        id: 's3',
+        title: 'Unknown Prop',
+        runtime: 'openfilm-0.1',
+        entryPath: 'index.html',
+        inlineFiles: { 'index.html': VALID_OPENFILM_HTML },
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        durationUs: 1_000_000,
+        transparentBackground: false,
+        contentRevision: 1,
+        updatedAtIso: '2026-12-27T13:00:00.000Z',
+        unknownEvilProp: 123,
+      }),
+    );
+    expect(extraPropRes.status).toBe(1);
+    const extraPropJson = JSON.parse(extraPropRes.stdout) as {
+      valid: boolean;
+      issues: Array<{ code: string; path?: string }>;
+    };
+    expect(extraPropJson.valid).toBe(false);
+    expect(extraPropJson.issues).toEqual([
+      expect.objectContaining({ code: 'SCENE_PAYLOAD_SCHEMA', path: 'unknownEvilProp' }),
+    ]);
   });
 
   it('exits 2 on missing or unreadable input path', () => {

@@ -79,6 +79,6 @@ Confirm flags with `joy-media <command> --help`. Additional v1.2.x surfaces:
 
 - `joy-media assets list|import|inspect` + [joy-media-assets](../joy-media-assets/SKILL.md) (`_index/find-assets.mjs`) for local offline search across 37,134 categorized assets before cloud stock.
 - `joy-media agent chat|run|probe|config|provider|model|slot|models` drives the built-in Joy Agent (`run` mutates only with `--apply`; never pass API keys on the command line).
-- `joy-media worker status|speech|upscale|denoise` runs local GPU work (`--consent` for speech; `--purpose personal-noncommercial` for Persian; outputs must be new files).
+- `joy-media worker status|speech|upscale|denoise` runs local GPU work (`--consent` for speech; MIT Persian supports general/commercial use with `--asset` or preset `--name`; outputs must be new files).
 - `joy-media render cover|gif|sequence|storyboard|bus` sits beside `workprint`, `master`, `headless`, and `encode`.
 - `joy-media catalog list|show`, `joy-media job start|list|show|wait|cancel`, `joy-media qc <file>`, `joy-media doctor` / `doctor-local`, `joy-media workflow list|inspect`, and `joy-media graph inspect`.

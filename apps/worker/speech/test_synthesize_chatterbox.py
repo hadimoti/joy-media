@@ -2,6 +2,8 @@ import importlib.metadata
 import importlib
 from contextlib import nullcontext
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -180,6 +182,58 @@ class ChatterboxRunnerTests(unittest.TestCase):
             runner.synthesize(self.request, self.output)
         self.assertEqual(engine.args[1], str(preset_ref))
         self.assertIsNone(runner._resolve_preset_reference(self.model, "chatterbox-fa", "../escape"))
+        self.assertIsNone(runner._resolve_preset_reference(self.model, "chatterbox-fa", "hadi-persian\n"))
+        self.assertIsNone(runner._resolve_preset_reference(self.model, "../chatterbox-fa", "hadi-persian"))
+
+    def test_local_preset_rejects_symlinks_junctions_and_root_escape(self):
+        outside = self.root / "outside"
+        outside_wav = outside / "reference_24k.wav"
+        touch(outside_wav, b"outside-secret")
+        presets_model_dir = self.root / "presets" / "chatterbox-fa"
+        presets_model_dir.mkdir(parents=True, exist_ok=True)
+
+        # Real filesystem link (NTFS junction on Windows without admin rights; symlink on POSIX)
+        linked_dir = presets_model_dir / "linked-preset"
+        if sys.platform == "win32":
+            completed = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(linked_dir), str(outside)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+        else:
+            os.symlink(outside, linked_dir, target_is_directory=True)
+        self.assertIsNone(runner._resolve_preset_reference(self.model, "chatterbox-fa", "linked-preset"))
+
+        # Candidate file symlink and resolve-outside-presets_root escape both fail closed
+        valid_dir = presets_model_dir / "hadi-persian"
+        valid_wav = valid_dir / "reference_24k.wav"
+        touch(valid_wav, b"preset-wav")
+        self.assertEqual(
+            runner._resolve_preset_reference(self.model, "chatterbox-fa", "hadi-persian"),
+            valid_wav,
+        )
+
+        real_is_symlink = Path.is_symlink
+
+        def fake_is_symlink(path_obj: Path) -> bool:
+            if path_obj == valid_wav:
+                return True
+            return real_is_symlink(path_obj)
+
+        with patch.object(Path, "is_symlink", fake_is_symlink):
+            self.assertIsNone(runner._resolve_preset_reference(self.model, "chatterbox-fa", "hadi-persian"))
+
+        real_resolve = Path.resolve
+
+        def fake_resolve(path_obj: Path, strict: bool = False) -> Path:
+            if path_obj == valid_wav:
+                return real_resolve(outside_wav, strict=strict)
+            return real_resolve(path_obj, strict=strict)
+
+        with patch.object(Path, "resolve", fake_resolve):
+            self.assertIsNone(runner._resolve_preset_reference(self.model, "chatterbox-fa", "hadi-persian"))
 
 
 if __name__ == "__main__":

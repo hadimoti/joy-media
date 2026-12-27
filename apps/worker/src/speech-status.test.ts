@@ -144,7 +144,31 @@ describe('standalone speech status descriptor', () => {
       state: 'preflight-ready',
       persianModelReady: true,
     });
+    expect(status.models[0]?.persianOnly).toBeUndefined();
     expect(JSON.stringify(status)).not.toContain('C:/private');
-    expect(speechStatusSummaryLines(status).join('\n')).toContain('Persian fine-tuned model ready');
+    const summary = speechStatusSummaryLines(status).join('\n');
+    expect(summary).toContain('Persian fine-tuned model ready');
+    expect(summary).not.toContain('Persian-only');
+    expect(summary).toContain('general and commercial use for the MIT checkpoint');
+    expect(summary).not.toContain('remains consent-gated personal non-commercial');
+  });
+
+  it('notes Persian-only STT when only the Persian fine-tuned runner is configured', () => {
+    const availability: SpeechAvailability = {
+      transcribeFa: fakeRunner,
+      synthesis: {},
+    };
+
+    const status = createSpeechStatusV1(availability);
+
+    expect(status.models[0]).toMatchObject({
+      modelId: 'faster-whisper-large-v3-turbo',
+      state: 'preflight-ready',
+      persianModelReady: true,
+      persianOnly: true,
+    });
+    const summary = speechStatusSummaryLines(status).join('\n');
+    expect(summary).toContain('Persian-only');
+    expect(summary).toContain('Persian fine-tuned model ready');
   });
 });

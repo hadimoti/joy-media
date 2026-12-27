@@ -63,6 +63,21 @@ const MCP_WRITE_HTML_KEYS = new Set([
   'transparentBackground',
 ]);
 
+const AGENT_HTML_SCENE_RECORD_KEYS = new Set([
+  'id',
+  'title',
+  'runtime',
+  'entryPath',
+  'inlineFiles',
+  'width',
+  'height',
+  'fps',
+  'durationUs',
+  'transparentBackground',
+  'contentRevision',
+  'updatedAtIso',
+]);
+
 const USAGE_TEXT = [
   'Usage:',
   '  node validate-scene.mjs <path/to/scene.html | path/to/payload.json | path/to/scene-dir | -> [--json]',
@@ -793,8 +808,20 @@ function validateMcpWriteHtmlPayload(obj, issues, warnings) {
  * @param {Record<string, unknown>} obj
  * @param {ValidationIssue[]} issues
  * @param {ValidationIssue[]} warnings
+ * @param {string | undefined} [sceneRootDir]
  */
-function validateAgentHtmlSceneRecord(obj, issues, warnings) {
+function validateAgentHtmlSceneRecord(obj, issues, warnings, sceneRootDir) {
+  for (const key of Object.keys(obj)) {
+    if (!AGENT_HTML_SCENE_RECORD_KEYS.has(key)) {
+      pushIssue(
+        issues,
+        'SCENE_PAYLOAD_SCHEMA',
+        `Unknown property "${key}" is not allowed in AgentHtmlSceneRecordV1.`,
+        key,
+      );
+    }
+  }
+
   assertNonEmptyString(obj.id, 'id', issues, 256);
   assertNonEmptyString(obj.title, 'title', issues, 200);
   if (obj.runtime !== 'openfilm-0.1') {
@@ -805,14 +832,29 @@ function validateAgentHtmlSceneRecord(obj, issues, warnings) {
       'runtime',
     );
   }
-  if (typeof obj.entryPath !== 'string' || !isSafeRelativePosixPath(obj.entryPath)) {
+
+  const validEntryPath =
+    typeof obj.entryPath === 'string' && isSafeRelativePosixPath(obj.entryPath);
+  if (
+    typeof obj.entryPath !== 'string' ||
+    obj.entryPath.length === 0 ||
+    obj.entryPath.length > 256
+  ) {
     pushIssue(
       issues,
       'SCENE_PAYLOAD_SCHEMA',
       'Field "entryPath" must be a safe relative POSIX path.',
       'entryPath',
     );
+  } else if (!validEntryPath) {
+    pushIssue(
+      issues,
+      'SCENE_PATH_TRAVERSAL',
+      `Field "entryPath" ("${obj.entryPath}") must be a safe relative POSIX path without "..", "\\", or leading "/".`,
+      'entryPath',
+    );
   }
+
   assertIntRange(obj.width, 'width', 2, 7680, issues);
   assertIntRange(obj.height, 'height', 2, 7680, issues);
   assertFps(obj.fps, 'fps', issues);
@@ -826,10 +868,9 @@ function validateAgentHtmlSceneRecord(obj, issues, warnings) {
     );
   }
   if (
-    obj.contentRevision !== undefined &&
-    (typeof obj.contentRevision !== 'number' ||
-      !Number.isInteger(obj.contentRevision) ||
-      obj.contentRevision < 0)
+    typeof obj.contentRevision !== 'number' ||
+    !Number.isInteger(obj.contentRevision) ||
+    obj.contentRevision < 0
   ) {
     pushIssue(
       issues,
@@ -838,33 +879,99 @@ function validateAgentHtmlSceneRecord(obj, issues, warnings) {
       'contentRevision',
     );
   }
+  assertNonEmptyString(obj.updatedAtIso, 'updatedAtIso', issues, 64);
 
-  const safeEntry =
-    typeof obj.entryPath === 'string' && isSafeRelativePosixPath(obj.entryPath)
-      ? obj.entryPath
-      : 'index.html';
-  const inlineFiles = parseVirtualFileMap(obj.inlineFiles, 'inlineFiles', issues);
-  const entryHtml = inlineFiles.get(normalizeInlineFileKey(safeEntry));
-  if (entryHtml !== undefined) {
-    const htmlSummary = validateOpenFilmHtmlDocument({
-      html: entryHtml,
-      entryLabel: safeEntry,
-      entryPosixPath: safeEntry,
-      virtualFiles: inlineFiles,
-      issues,
-      warnings,
-    });
+  if (obj.inlineFiles !== undefined) {
+    const isPlainInlineMap =
+      obj.inlineFiles !== null &&
+      typeof obj.inlineFiles === 'object' &&
+      !Array.isArray(obj.inlineFiles);
+    const inlineFiles = parseVirtualFileMap(obj.inlineFiles, 'inlineFiles', issues);
+    if (!validEntryPath) {
+      return {
+        id: obj.id,
+        entryPath: typeof obj.entryPath === 'string' ? obj.entryPath : null,
+        fileCount: inlineFiles.size,
+        hasFilmContract: false,
+      };
+    }
+    const safeEntry = /** @type {string} */ (obj.entryPath);
+    const entryHtml = inlineFiles.get(normalizeInlineFileKey(safeEntry));
+    if (entryHtml !== undefined) {
+      const htmlSummary = validateOpenFilmHtmlDocument({
+        html: entryHtml,
+        entryLabel: safeEntry,
+        entryPosixPath: safeEntry,
+        virtualFiles: inlineFiles,
+        issues,
+        warnings,
+      });
+      return {
+        id: obj.id,
+        entryPath: safeEntry,
+        fileCount: inlineFiles.size,
+        ...htmlSummary,
+      };
+    }
+    if (isPlainInlineMap) {
+      pushIssue(
+        issues,
+        'SCENE_MISSING_LOCAL_ASSET',
+        `Entry HTML "${safeEntry}" is missing from inlineFiles.`,
+        safeEntry,
+      );
+      const foundVirtualAssets = new Set();
+      for (const [relPath, content] of inlineFiles.entries()) {
+        if (/\.(?:m?js|css|html?|svg)$/iu.test(relPath)) {
+          checkExternalUrlsAndVirtualAssets(content, relPath, issues, foundVirtualAssets);
+        }
+        if (/\.(?:m?js)$/iu.test(relPath)) {
+          checkForbiddenRuntimeApis(content, relPath, issues);
+        }
+      }
+    }
     return {
       id: obj.id,
       entryPath: safeEntry,
       fileCount: inlineFiles.size,
-      ...htmlSummary,
+      hasFilmContract: false,
     };
   }
+
+  if (sceneRootDir !== undefined) {
+    if (!validEntryPath) {
+      return {
+        dirPath: sceneRootDir,
+        id: obj.id,
+        entryPath: typeof obj.entryPath === 'string' ? obj.entryPath : null,
+      };
+    }
+    const safeEntry = /** @type {string} */ (obj.entryPath);
+    const entryFull = resolveConfinedRegularFile(
+      sceneRootDir,
+      safeEntry,
+      issues,
+      `Entry HTML "${safeEntry}" not found in scene directory.`,
+    );
+    if (entryFull === null) {
+      return { dirPath: sceneRootDir, id: obj.id, entryPath: safeEntry };
+    }
+    const html = readFileSync(entryFull, 'utf8');
+    const htmlSummary = validateOpenFilmHtmlDocument({
+      html,
+      entryLabel: safeEntry,
+      entryPosixPath: safeEntry,
+      sceneRootDir,
+      issues,
+      warnings,
+    });
+    return { id: obj.id, entryPath: safeEntry, ...htmlSummary };
+  }
+
   return {
     id: obj.id,
-    entryPath: safeEntry,
-    fileCount: inlineFiles.size,
+    entryPath: validEntryPath ? obj.entryPath : null,
+    fileCount: 0,
     hasFilmContract: null,
   };
 }
@@ -1070,29 +1177,7 @@ function validateSceneDirectory(dirPath, issues, warnings) {
     if (obj.formatVersion === 1) {
       return validateSceneManifestV1(obj, dirPath, issues, warnings);
     }
-    const entryPath =
-      typeof obj.entryPath === 'string' && isSafeRelativePosixPath(obj.entryPath)
-        ? obj.entryPath
-        : 'index.html';
-    const entryFull = resolveConfinedRegularFile(
-      dirPath,
-      entryPath,
-      issues,
-      `Entry HTML "${entryPath}" not found in scene directory.`,
-    );
-    if (entryFull === null) {
-      return { dirPath, entryPath };
-    }
-    const html = readFileSync(entryFull, 'utf8');
-    const htmlSummary = validateOpenFilmHtmlDocument({
-      html,
-      entryLabel: entryPath,
-      entryPosixPath: entryPath,
-      sceneRootDir: dirPath,
-      issues,
-      warnings,
-    });
-    return { entryPath, ...htmlSummary };
+    return validateAgentHtmlSceneRecord(obj, issues, warnings, dirPath);
   }
 
   const indexPath = resolveConfinedRegularFile(
