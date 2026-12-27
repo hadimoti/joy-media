@@ -347,7 +347,8 @@ describe('MonitorAgentStage', () => {
     );
 
     const dims = container.querySelector('[data-testid="monitor-stage-dimensions"]');
-    expect(dims?.textContent).toBe('1920×1080 ⚠');
+    expect(dims?.textContent).toBe('1920×1080');
+    expect(dims?.querySelector('[data-testid="monitor-stage-aspect-warning-icon"]')).not.toBeNull();
     expect(dims?.getAttribute('data-aspect-mismatch')).toBe('true');
     expect(dims?.className).toContain('is-warning');
   });

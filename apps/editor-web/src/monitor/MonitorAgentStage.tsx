@@ -160,6 +160,28 @@ function EyeIcon({ closed }: { readonly closed?: boolean }) {
   );
 }
 
+function WarningIcon() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      data-testid="monitor-stage-aspect-warning-icon"
+    >
+      <path d="M8 2.25 14.25 13.25H1.75L8 2.25Z" />
+      <path d="M8 6.25V9.5" />
+      <path d="M8 11.5v.01" />
+    </svg>
+  );
+}
+
 function readShowAgentStagePreference(storage: UiPreferenceStorage | undefined): boolean {
   if (storage === undefined) return true;
   return loadEditorUiPreferences(storage).monitorPreview?.showAgentStage !== false;
@@ -602,8 +624,10 @@ export function MonitorAgentStage({
               data-aspect-mismatch={aspectMismatch ? 'true' : 'false'}
               title={aspectMismatch ? 'Frame aspect ratio differs from project canvas' : undefined}
             >
-              {activeFrame.width}×{activeFrame.height}
-              {aspectMismatch ? ' ⚠' : ''}
+              <span>
+                {activeFrame.width}×{activeFrame.height}
+              </span>
+              {aspectMismatch && <WarningIcon />}
             </span>
           )}
 

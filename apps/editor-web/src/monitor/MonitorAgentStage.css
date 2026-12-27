@@ -149,7 +149,7 @@
   border-radius: 999px;
   background: rgba(10, 10, 12, 0.88);
   color: var(--joy-text, #e4e4e6);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.2;
   letter-spacing: 0.02em;
@@ -207,7 +207,7 @@
 }
 
 .monitor-stage-pill-btn.is-blackout-restore:hover,
-.monitor-stage-pill-btn.is-blackout-restore:focus-visible {
+.monitor-stage-pill-btn.is-blackout-restore:focus-visible:not([data-joy-pointer-focus]) {
   opacity: 1;
 }
 
@@ -333,7 +333,7 @@
   border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(18, 18, 22, 0.78);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--joy-text-faint, #9d9da1);
   max-width: 180px;
 }
@@ -356,7 +356,7 @@
 
 .monitor-stage-plan-glyph {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
 }
 
@@ -377,7 +377,7 @@
 
 .monitor-stage-counters {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--joy-text-faint, #9d9da1);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
@@ -403,7 +403,7 @@
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.11);
   background: rgba(18, 18, 22, 0.88);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--joy-text-secondary, #b7b7bb);
 }
 
@@ -414,9 +414,10 @@
   background: rgba(255, 255, 255, 0.08);
   color: var(--joy-accent, #ffd568);
   font-family: var(--joy-font-mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .monitor-stage-chip-name {
@@ -424,7 +425,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--joy-font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 /* ── Mode 2: Live Studio Dailies Image Stage ─────────────────────────── */
@@ -525,7 +526,7 @@
   background: rgba(0, 0, 0, 0.84);
   color: var(--joy-ok, #6fcf97);
   font-family: var(--joy-font-mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -542,7 +543,7 @@
   background: rgba(34, 29, 14, 0.94);
   color: var(--joy-accent, #ffd568);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -559,7 +560,7 @@
   justify-content: space-between;
   gap: 10px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .monitor-stage-dock-whisper {
@@ -587,7 +588,7 @@
   }
 
   .monitor-stage-pill {
-    font-size: 10px;
+    font-size: 12px;
     padding: 0 7px;
     min-height: 22px;
   }
@@ -669,7 +670,7 @@
 .timeline-agent-whisper-glyph {
   flex-shrink: 0;
   color: var(--joy-accent, #ffd568);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .timeline-agent-whisper-text {

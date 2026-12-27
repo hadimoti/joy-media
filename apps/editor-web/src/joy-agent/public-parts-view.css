@@ -799,7 +799,7 @@
 
 .joy-public-export-meta {
   color: var(--joy-text-faint, #90909a);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
@@ -814,7 +814,7 @@
   background: var(--joy-bg-elevated, #1e1e22);
   color: var(--joy-text, #f4f4f5);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -835,6 +835,6 @@
 
 .joy-public-export-error {
   color: #fca5a5;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   line-height: 1.35;
 }
