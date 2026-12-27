@@ -1,15 +1,19 @@
-import { useCallback, useRef } from 'react';
-import {
-  formatRulerLabel,
-  formatFrameLabel,
-  pixelToTime,
-  type RulerTick,
-  type TimelineViewport,
-} from '@joy-media/timeline-engine';
-
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { pixelToTime, type RulerTick, type TimelineViewport } from '@joy-media/timeline-engine';
 import { frameIndexAtUs, frameStartUs, type Rational } from '@joy-media/project-schema';
+import { formatMonitorTimecode } from './monitor/monitor-timecode.js';
+import {
+  formatPrecisionRulerLabel,
+  readDevicePixelRatio,
+  type PrecisionRulerTick,
+} from './timeline-ruler-scale.js';
+import './TimelineRuler.css';
 
 const SEEK_SNAP_US = 100_000;
+const DETAIL_KEYBOARD_STEP_PPS = 120;
+const END_LABEL_THRESHOLD_PX = 48;
+
+export type TimelineRulerTick = RulerTick | PrecisionRulerTick;
 
 export interface TimelineRulerProps {
   readonly durationUs: number;
@@ -17,14 +21,73 @@ export interface TimelineRulerProps {
   readonly viewport: TimelineViewport;
   readonly widthPx: number;
   readonly frameRate?: Rational;
-  readonly ticks: readonly RulerTick[];
+  readonly ticks: readonly TimelineRulerTick[];
   readonly onSeek: (timeUs: number) => void;
   readonly onContextMenu?: (timeUs: number, clientX: number, clientY: number) => void;
+}
+
+/** Subscribe to window DPR changes so moving between 1x and HiDPI displays re-snaps ticks. */
+export function useDevicePixelRatio(): number {
+  const [dpr, setDpr] = useState<number>(() => readDevicePixelRatio());
+
+  useEffect(() => {
+    const current = readDevicePixelRatio();
+    if (current !== dpr) {
+      setDpr(current);
+      return;
+    }
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+
+    let mediaQuery: MediaQueryList;
+    try {
+      mediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    } catch {
+      return;
+    }
+
+    const handleChange = () => {
+      const next = readDevicePixelRatio();
+      setDpr((prev) => (prev === next ? prev : next));
+    };
+
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange, { once: true });
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
+    if (typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(handleChange);
+      return () => mediaQuery.removeListener(handleChange);
+    }
+    return;
+  }, [dpr]);
+
+  return dpr;
 }
 
 function snapSeek(timeUs: number, durationUs: number): number {
   const snapped = Math.round(timeUs / SEEK_SNAP_US) * SEEK_SNAP_US;
   return Math.min(durationUs, Math.max(0, snapped));
+}
+
+function resolveMajorTickPresentation(
+  tick: TimelineRulerTick,
+  frameRate: Rational | undefined,
+): { readonly label: string; readonly subSecond: boolean } {
+  const precision = tick as PrecisionRulerTick;
+  if (precision.label !== undefined) {
+    return {
+      label: precision.label,
+      subSecond: precision.subSecondMajor === true,
+    };
+  }
+  const label = formatPrecisionRulerLabel(tick.timeUs, frameRate, precision.frameIndex);
+  const subSecond =
+    precision.subSecondMajor !== undefined
+      ? precision.subSecondMajor
+      : frameRate !== undefined
+        ? label.endsWith('f')
+        : tick.timeUs % 1_000_000 !== 0;
+  return { label, subSecond };
 }
 
 /** NLE scrub ruler — major/minor ticks + pointer seek (role=slider). */
@@ -71,7 +134,9 @@ export function TimelineRuler({
       aria-valuemax={durationUs}
       aria-valuenow={playheadUs}
       aria-valuetext={
-        frameRate ? formatFrameLabel(playheadUs, frameRate) : formatRulerLabel(playheadUs)
+        frameRate
+          ? formatMonitorTimecode(playheadUs, frameRate)
+          : formatPrecisionRulerLabel(playheadUs)
       }
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Home End"
       onPointerDown={(event) => {
@@ -94,7 +159,7 @@ export function TimelineRuler({
           // Keep the editor's second / tenth-second transport at overview scale.
           // Frame stepping belongs to the detail scale, where frame labels are visible.
           if (
-            viewport.pixelsPerSecond < 192 &&
+            viewport.pixelsPerSecond < DETAIL_KEYBOARD_STEP_PPS &&
             (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
           ) {
             event.preventDefault();
@@ -142,30 +207,36 @@ export function TimelineRuler({
         }
       }}
     >
-      {ticks.map((tick) => (
-        <span
-          key={`${tick.timeUs}-${tick.major ? 'M' : 'm'}`}
-          className={
-            tick.major
-              ? `timeline-ruler-tick major${tick.timeUs === 0 ? ' timeline-ruler-tick--origin' : tick.xPx >= widthPx - 40 ? ' timeline-ruler-tick--end' : ''}`
-              : 'timeline-ruler-tick'
-          }
-          style={{ left: `${tick.xPx}px` }}
-          aria-hidden="true"
-        >
-          {tick.major
-            ? frameRate && viewport.pixelsPerSecond >= 192
-              ? formatFrameLabel(tick.timeUs, frameRate)
-              : formatRulerLabel(tick.timeUs) +
-                (tick.timeUs % 1_000_000 === 0
-                  ? ''
-                  : '.' +
-                    String(tick.timeUs % 1_000_000)
-                      .padStart(6, '0')
-                      .replace(/0+$/, ''))
-            : null}
-        </span>
-      ))}
+      {ticks.map((tick) => {
+        if (!tick.major) {
+          return (
+            <span
+              key={`${tick.timeUs}-m`}
+              className="timeline-ruler-tick"
+              style={{ left: `${tick.xPx}px` }}
+              aria-hidden="true"
+            />
+          );
+        }
+        const { label, subSecond } = resolveMajorTickPresentation(tick, frameRate);
+        const edgeClass =
+          tick.timeUs === 0
+            ? ' timeline-ruler-tick--origin'
+            : tick.xPx >= widthPx - END_LABEL_THRESHOLD_PX
+              ? ' timeline-ruler-tick--end'
+              : '';
+        const subSecondClass = subSecond ? ' timeline-ruler-tick--subsecond' : '';
+        return (
+          <span
+            key={`${tick.timeUs}-M`}
+            className={`timeline-ruler-tick major${subSecondClass}${edgeClass}`}
+            style={{ left: `${tick.xPx}px` }}
+            aria-hidden="true"
+          >
+            <span className="timeline-ruler-tick-label">{label}</span>
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -174,18 +245,23 @@ export function TimelineTracksGrid({
   ticks,
   widthPx,
 }: {
-  readonly ticks: readonly RulerTick[];
+  readonly ticks: readonly TimelineRulerTick[];
   readonly widthPx: number;
 }) {
   return (
     <div className="timeline-tracks-grid" style={{ width: widthPx }} aria-hidden="true">
-      {ticks.map((tick) => (
-        <span
-          key={`${tick.timeUs}-${tick.major ? 'M' : 'm'}`}
-          className={tick.major ? 'timeline-grid-line major' : 'timeline-grid-line'}
-          style={{ left: `${tick.xPx}px` }}
-        />
-      ))}
+      {ticks.map((tick) => {
+        if (!tick.major && (tick as PrecisionRulerTick).showGridLine === false) {
+          return null;
+        }
+        return (
+          <span
+            key={`${tick.timeUs}-${tick.major ? 'M' : 'm'}`}
+            className={tick.major ? 'timeline-grid-line major' : 'timeline-grid-line'}
+            style={{ left: `${tick.xPx}px` }}
+          />
+        );
+      })}
     </div>
   );
 }

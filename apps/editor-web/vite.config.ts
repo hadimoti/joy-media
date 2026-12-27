@@ -48,7 +48,13 @@ function editorChunk(id: string): string | undefined {
   // The timeline is a self-contained Dockview panel with its own interaction
   // and editing-command surface. Keeping it independently cacheable avoids
   // making every editor-shell release invalidate the main entry chunk.
-  if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
+  if (
+    moduleId.includes('/apps/editor-web/src/TimelinePanel') ||
+    /\/apps\/editor-web\/src\/(TimelineRuler\.(?:tsx|css)|TimelineCanvas\.tsx|timeline-ruler-scale\.ts)(?:\?|$)/.test(
+      moduleId,
+    )
+  )
+    return 'joy-timeline';
   // The shell and lazy overlay share presence state and geometry. Keep this
   // dependency one-way so the registry never pulls panel code into the entry.
   if (

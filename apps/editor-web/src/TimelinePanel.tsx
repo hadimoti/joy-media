@@ -21,7 +21,6 @@ import { readVideoMaskSourceMap } from './masking.js';
 import { monitorCropBridge } from './monitor/monitor-crop-bridge.js';
 import { canTrimStill, hasStaticTiming, staticTrimCommands } from './timeline-static-trim.js';
 import {
-  buildRulerTicks,
   applyFrameTrim,
   clipRateLabel,
   createCompoundCommand,
@@ -29,8 +28,6 @@ import {
   duplicateClipCommand,
   fitPixelsPerSecond,
   freezeFrameCommand,
-  frameZoomLimit,
-  MIN_PIXELS_PER_SECOND,
   pixelToTime,
   timeToPixel,
   toggleTrackFlag,
@@ -38,6 +35,19 @@ import {
   trimCommand,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
+import {
+  buildPrecisionRulerTicks,
+  computeAnchoredZoomScrollLeft,
+  computeTimelineZoomBounds,
+  computeZoomRunwayPaddingPx,
+  normalizeWheelDeltaY,
+  pixelsPerSecondToSlider,
+  resolveAdaptiveRulerConfig,
+  sliderToPixelsPerSecond,
+  snapPixelToDeviceGrid,
+  stepZoomPixelsPerSecond,
+  wheelDeltaToZoomFactor,
+} from './timeline-ruler-scale.js';
 import { CommandError, type CommandTransaction } from '@joy-media/commands';
 import {
   atMediaLimit,
@@ -123,7 +133,7 @@ import {
 import { ActionOverflowMenu, type ActionOverflowMenuItem } from './ActionOverflowMenu.js';
 import { DroppedImportProgress, type DroppedImportProgressState } from './DroppedImportProgress.js';
 import { TimelineTrackVisibilityButton } from './TimelineTrackVisibilityButton.js';
-import { TimelineRuler, TimelineTracksGrid } from './TimelineRuler.js';
+import { TimelineRuler, TimelineTracksGrid, useDevicePixelRatio } from './TimelineRuler.js';
 import { type TimelineTrackKind } from './timeline-track-kind.js';
 import {
   canPlaceTimelineElement,
@@ -2362,7 +2372,10 @@ export function TimelinePanel({
           pixelsPerSecond: viewport.pixelsPerSecond,
         }),
     });
-    if (Math.abs(next - root.scrollLeft) >= 1) root.scrollLeft = next;
+    if (Math.abs(next - root.scrollLeft) >= 1) {
+      root.scrollLeft = next;
+      root.style.setProperty('--timeline-scroll-left', `${root.scrollLeft}px`);
+    }
   }, [
     autoFit,
     playing,
@@ -3904,12 +3917,28 @@ export function TimelinePanel({
     {
       id: 'zoom-out',
       label: 'Zoom out',
-      onSelect: () => applyZoom(viewport.pixelsPerSecond / 1.25),
+      onSelect: () =>
+        applyZoom(
+          stepZoomPixelsPerSecond(
+            viewport.pixelsPerSecond,
+            'out',
+            zoomBounds.minPps,
+            zoomBounds.maxPps,
+          ),
+        ),
     },
     {
       id: 'zoom-in',
       label: 'Zoom in',
-      onSelect: () => applyZoom(viewport.pixelsPerSecond * 1.25),
+      onSelect: () =>
+        applyZoom(
+          stepZoomPixelsPerSecond(
+            viewport.pixelsPerSecond,
+            'in',
+            zoomBounds.minPps,
+            zoomBounds.maxPps,
+          ),
+        ),
     },
     {
       id: 'flow',
@@ -4033,33 +4062,88 @@ export function TimelinePanel({
     });
   };
 
-  const laneWidthPx = Math.max(
-    64,
-    timeToPixel(timelineDurationUs, { ...viewport, originUs: 0 }) + TIMELINE_END_PADDING_PX,
-  );
-  const playheadLanePx = timeToPixel(playheadUs, { ...viewport, originUs: 0 });
-  // The track titles are sticky on the left. A playhead scrolled behind them is hidden
-  // rather than drawn across the titles.
-  const playheadUnderTitles = playheadLanePx < tracksScrollLeft;
+  const dpr = useDevicePixelRatio();
+  const previousMajorUnitsRef = useRef<number | undefined>(undefined);
+  const previousRateKeyRef = useRef<string | undefined>(undefined);
+  const pendingZoomScrollRef = useRef<{
+    readonly targetPps: number;
+    readonly scrollLeft: number;
+  } | null>(null);
 
-  const maxZoom = frameZoomLimit(composition.frameRate, timelineDurationUs);
+  const laneViewportWidthPx = timelineContentWidthPx(tracksViewportWidthPx, trackGutterWidthPx);
+  const zoomBounds = useMemo(
+    () =>
+      computeTimelineZoomBounds({
+        timelineDurationUs,
+        fitContentDurationUs,
+        laneViewportWidthPx,
+        frameRate: composition.frameRate,
+        currentPixelsPerSecond: viewport.pixelsPerSecond,
+      }),
+    [
+      timelineDurationUs,
+      fitContentDurationUs,
+      laneViewportWidthPx,
+      composition.frameRate,
+      viewport.pixelsPerSecond,
+    ],
+  );
+  const maxZoom = zoomBounds.maxPps;
   useEffect(() => {
     if (viewport.pixelsPerSecond > maxZoom)
       onViewportChange({ ...viewport, pixelsPerSecond: maxZoom });
   }, [maxZoom, viewport, onViewportChange]);
+
+  const contentWidthPx = timeToPixel(timelineDurationUs, { ...viewport, originUs: 0 });
+  const endPaddingPx = computeZoomRunwayPaddingPx({
+    autoFit,
+    laneViewportWidthPx,
+    pixelsPerSecond: viewport.pixelsPerSecond,
+    minPps: zoomBounds.minPps,
+    maxPps: zoomBounds.maxPps,
+    contentWidthPx,
+    basePaddingPx: TIMELINE_END_PADDING_PX,
+  });
+  const laneWidthPx = Math.max(64, contentWidthPx + endPaddingPx);
+  const playheadLanePx = snapPixelToDeviceGrid(
+    timeToPixel(playheadUs, { ...viewport, originUs: 0 }),
+    dpr,
+  );
+  // The track titles are sticky on the left. A playhead scrolled behind them is hidden
+  // rather than drawn across the titles.
+  const playheadUnderTitles = playheadLanePx < tracksScrollLeft;
+
+  const frameRateKey = `${composition.frameRate.num}/${composition.frameRate.den}`;
+  const rulerConfig = useMemo(() => {
+    const previousMajorUnits =
+      previousRateKeyRef.current === frameRateKey ? previousMajorUnitsRef.current : undefined;
+    return resolveAdaptiveRulerConfig({
+      pixelsPerSecond: viewport.pixelsPerSecond,
+      frameRate: composition.frameRate,
+      ...(previousMajorUnits === undefined ? {} : { previousMajorUnits }),
+    });
+  }, [viewport.pixelsPerSecond, composition.frameRate, frameRateKey]);
+  useLayoutEffect(() => {
+    previousRateKeyRef.current = frameRateKey;
+    previousMajorUnitsRef.current = rulerConfig.majorUnits;
+  }, [frameRateKey, rulerConfig.majorUnits]);
+
   const rulerTicks = useMemo(
     () =>
-      buildRulerTicks({
+      buildPrecisionRulerTicks({
         durationUs: timelineDurationUs,
         pixelsPerSecond: viewport.pixelsPerSecond,
         frameRate: composition.frameRate,
-        minMajorPx: 96,
+        config: rulerConfig,
+        devicePixelRatio: dpr,
         visiblePx: { left: tracksScrollLeft, width: tracksViewportWidthPx || 1920 },
       }),
     [
       timelineDurationUs,
       viewport.pixelsPerSecond,
       composition.frameRate,
+      rulerConfig,
+      dpr,
       tracksScrollLeft,
       tracksViewportWidthPx,
     ],
@@ -4083,24 +4167,28 @@ export function TimelinePanel({
 
   const applyZoom = (nextPps: number, anchorClientX?: number) => {
     onAutoFitChange(false);
-    const scrollClientW = scrollRef.current?.clientWidth ?? 0;
-    const laneW = laneMeasureRef.current?.clientWidth ?? 0;
-    const fitWidth =
-      timelineContentWidthPx(scrollClientW, trackGutterWidthPx) || laneW || scrollClientW;
-    const fitFloor =
-      fitWidth > 0
-        ? fitPixelsPerSecond(timelineDurationUs, fitWidth)
-        : Math.min(MIN_PIXELS_PER_SECOND, viewport.pixelsPerSecond);
-    const clamped = Math.min(maxZoom, Math.max(fitFloor, nextPps));
     const scroller = scrollRef.current;
-    if (scroller !== null && scroller.clientWidth > trackGutterWidthPx) {
+    const scrollClientW = scroller?.clientWidth ?? 0;
+    const laneW = laneMeasureRef.current?.clientWidth ?? 0;
+    const effectiveLaneW =
+      timelineContentWidthPx(scrollClientW, trackGutterWidthPx) || laneW || scrollClientW;
+    const bounds = computeTimelineZoomBounds({
+      timelineDurationUs,
+      fitContentDurationUs,
+      laneViewportWidthPx: effectiveLaneW,
+      frameRate: composition.frameRate,
+      currentPixelsPerSecond: viewport.pixelsPerSecond,
+    });
+    const clamped = Math.min(bounds.maxPps, Math.max(bounds.minPps, nextPps));
+    if (
+      scroller !== null &&
+      scroller.clientWidth > trackGutterWidthPx &&
+      Math.abs(clamped - viewport.pixelsPerSecond) > 1e-9
+    ) {
       const laneWidth = scroller.clientWidth - trackGutterWidthPx;
-      const playheadX = playheadLanePx - scroller.scrollLeft;
-      const anchor =
+      const anchorLaneX =
         anchorClientX === undefined
-          ? playheadX >= 0 && playheadX <= laneWidth
-            ? playheadX
-            : laneWidth / 2
+          ? undefined
           : Math.max(
               0,
               Math.min(
@@ -4108,18 +4196,73 @@ export function TimelinePanel({
                 anchorClientX - scroller.getBoundingClientRect().left - trackGutterWidthPx,
               ),
             );
-      const scrollLeft = Math.max(
-        0,
-        ((scroller.scrollLeft + anchor) * clamped) / viewport.pixelsPerSecond - anchor,
-      );
-      requestAnimationFrame(() => {
-        if (scrollRef.current) scrollRef.current.scrollLeft = scrollLeft;
+      const scrollLeft = computeAnchoredZoomScrollLeft({
+        currentScrollLeft: scroller.scrollLeft,
+        currentPps: viewport.pixelsPerSecond,
+        nextPps: clamped,
+        laneViewportWidthPx: laneWidth,
+        playheadUs,
+        ...(anchorLaneX === undefined ? {} : { anchorLaneX }),
       });
+      pendingZoomScrollRef.current = { targetPps: clamped, scrollLeft };
+    } else {
+      pendingZoomScrollRef.current = null;
     }
     onViewportChange({ ...viewport, pixelsPerSecond: clamped });
   };
 
+  useLayoutEffect(() => {
+    const pending = pendingZoomScrollRef.current;
+    if (pending === null) return;
+    if (Math.abs(viewport.pixelsPerSecond - pending.targetPps) > 1e-6) return;
+    pendingZoomScrollRef.current = null;
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    scroller.scrollLeft = pending.scrollLeft;
+    scroller.style.setProperty('--timeline-scroll-left', `${scroller.scrollLeft}px`);
+    setTracksScrollLeft(scroller.scrollLeft);
+  }, [viewport.pixelsPerSecond]);
+
+  const applyZoomRef = useRef(applyZoom);
+  applyZoomRef.current = applyZoom;
+  const viewportPpsRef = useRef(viewport.pixelsPerSecond);
+  viewportPpsRef.current = viewport.pixelsPerSecond;
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    let pendingDeltaY = 0;
+    let latestClientX = 0;
+    let rafId: number | undefined;
+
+    const flush = () => {
+      rafId = undefined;
+      const deltaY = pendingDeltaY;
+      pendingDeltaY = 0;
+      const factor = wheelDeltaToZoomFactor(deltaY, 0);
+      if (Math.abs(factor - 1) <= 1e-9) return;
+      applyZoomRef.current(viewportPpsRef.current * factor, latestClientX);
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      pendingDeltaY += normalizeWheelDeltaY(event.deltaY, event.deltaMode);
+      latestClientX = event.clientX;
+      if (rafId === undefined) {
+        rafId = requestAnimationFrame(flush);
+      }
+    };
+
+    scroller.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+    };
+  }, []);
+
   const fitToWidth = () => {
+    pendingZoomScrollRef.current = null;
     onAutoFitChange(true);
     const scrollClientW = scrollRef.current?.clientWidth ?? 0;
     const laneW = laneMeasureRef.current?.clientWidth ?? 0;
@@ -4131,7 +4274,11 @@ export function TimelinePanel({
         pixelsPerSecond: fitPixelsPerSecond(fitContentDurationUs, width),
       });
     }
-    if (scrollRef.current !== null) scrollRef.current.scrollLeft = 0;
+    if (scrollRef.current !== null) {
+      scrollRef.current.scrollLeft = 0;
+      scrollRef.current.style.setProperty('--timeline-scroll-left', '0px');
+      setTracksScrollLeft(0);
+    }
   };
 
   const openClipMenu = (trackId: string, clip: Clip, clientX: number, clientY: number) => {
@@ -5288,8 +5435,24 @@ export function TimelinePanel({
     'marker.add': () => onAddMarker?.(playheadUs, nextTimelineMarkerLabel(markers)),
     'track.addVisual': () => addTrack('visual'),
     'track.addAudio': () => addTrack('audio'),
-    'zoom.in': () => applyZoom(viewport.pixelsPerSecond * 1.25),
-    'zoom.out': () => applyZoom(viewport.pixelsPerSecond / 1.25),
+    'zoom.in': () =>
+      applyZoom(
+        stepZoomPixelsPerSecond(
+          viewport.pixelsPerSecond,
+          'in',
+          zoomBounds.minPps,
+          zoomBounds.maxPps,
+        ),
+      ),
+    'zoom.out': () =>
+      applyZoom(
+        stepZoomPixelsPerSecond(
+          viewport.pixelsPerSecond,
+          'out',
+          zoomBounds.minPps,
+          zoomBounds.maxPps,
+        ),
+      ),
     'zoom.fit': fitToWidth,
     'clip.freeze': () => {
       const picked = selectedClipEntry();
@@ -5809,7 +5972,16 @@ export function TimelinePanel({
             className="icon-button"
             aria-label="Zoom out"
             title="Zoom out (-)"
-            onClick={() => applyZoom(viewport.pixelsPerSecond / 1.25)}
+            onClick={() =>
+              applyZoom(
+                stepZoomPixelsPerSecond(
+                  viewport.pixelsPerSecond,
+                  'out',
+                  zoomBounds.minPps,
+                  zoomBounds.maxPps,
+                ),
+              )
+            }
           >
             <ZoomOutIcon />
           </button>
@@ -5817,18 +5989,39 @@ export function TimelinePanel({
             aria-label="Timeline zoom"
             className="timeline-zoom-slider"
             type="range"
-            min={Math.min(MIN_PIXELS_PER_SECOND, viewport.pixelsPerSecond)}
-            max={maxZoom}
-            step={viewport.pixelsPerSecond < MIN_PIXELS_PER_SECOND ? 0.01 : 1}
-            value={viewport.pixelsPerSecond}
-            onChange={(event) => applyZoom(event.currentTarget.valueAsNumber)}
+            min={0}
+            max={1}
+            step={0.001}
+            value={pixelsPerSecondToSlider(
+              viewport.pixelsPerSecond,
+              zoomBounds.minPps,
+              zoomBounds.maxPps,
+            )}
+            onChange={(event) =>
+              applyZoom(
+                sliderToPixelsPerSecond(
+                  event.currentTarget.valueAsNumber,
+                  zoomBounds.minPps,
+                  zoomBounds.maxPps,
+                ),
+              )
+            }
           />
           <button
             type="button"
             className="icon-button"
             aria-label="Zoom in"
             title="Zoom in (=)"
-            onClick={() => applyZoom(viewport.pixelsPerSecond * 1.25)}
+            onClick={() =>
+              applyZoom(
+                stepZoomPixelsPerSecond(
+                  viewport.pixelsPerSecond,
+                  'in',
+                  zoomBounds.minPps,
+                  zoomBounds.maxPps,
+                ),
+              )
+            }
           >
             <ZoomInIcon />
           </button>
@@ -5915,12 +6108,13 @@ export function TimelinePanel({
               }
             }}
             onDrop={handleBlankTimelineFilesDrop}
-            onScroll={(event) => setTracksScrollLeft(event.currentTarget.scrollLeft)}
-            onWheel={(event) => {
-              if (!(event.ctrlKey || event.metaKey)) return;
-              event.preventDefault();
-              const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
-              applyZoom(viewport.pixelsPerSecond * factor, event.clientX);
+            onScroll={(event) => {
+              const nextScrollLeft = event.currentTarget.scrollLeft;
+              event.currentTarget.style.setProperty(
+                '--timeline-scroll-left',
+                `${nextScrollLeft}px`,
+              );
+              setTracksScrollLeft(nextScrollLeft);
             }}
           >
             <div

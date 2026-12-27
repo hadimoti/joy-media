@@ -4,15 +4,32 @@
  * geometry so zoom/fit and clip widths stay one source of truth.
  */
 
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  buildRulerTicks,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import {
   fitPixelsPerSecond,
   pixelToTime,
   timeToPixel,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
-import { TimelineRuler, TimelineTracksGrid } from './TimelineRuler.js';
+import { TimelineRuler, TimelineTracksGrid, useDevicePixelRatio } from './TimelineRuler.js';
+import {
+  buildPrecisionRulerTicks,
+  computeAnchoredZoomScrollLeft,
+  computeTimelineZoomBounds,
+  computeZoomRunwayPaddingPx,
+  normalizeWheelDeltaY,
+  resolveAdaptiveRulerConfig,
+  snapPixelToDeviceGrid,
+  wheelDeltaToZoomFactor,
+} from './timeline-ruler-scale.js';
 import { formatTime } from './format-time.js';
 import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
 import {
@@ -29,6 +46,7 @@ import {
 } from './icons.js';
 import {
   TIMELINE_END_PADDING_PX,
+  TIMELINE_TRACK_GUTTER_WIDTH_PX,
   timelineContentWidthPx,
   timelineMinWidthStyle,
   timelineOriginStyle,
@@ -103,6 +121,8 @@ export interface TimelineCanvasProps {
   readonly markers?: readonly TimelineCanvasMarker[];
   readonly onRemoveMarker?: (id: string) => void;
   readonly transitions?: readonly TransitionV1[];
+  /** Optional anchored wheel-zoom handler so parent surfaces keep zoom bounds & scroll anchor unified. */
+  readonly onWheelZoom?: (factor: number, anchorClientX: number) => void;
   /** Files dropped from the desktop or a folder: on a lane (that track) or below the tracks (a new track). */
   readonly onFilesDrop?: (
     files: readonly File[],
@@ -346,6 +366,7 @@ export function TimelineCanvas({
   markers = [],
   onRemoveMarker,
   transitions = [],
+  onWheelZoom,
   onFilesDrop,
 }: TimelineCanvasProps) {
   const panelContext = useContext(EditorPanelContext);
@@ -362,23 +383,165 @@ export function TimelineCanvas({
     panelContext?.timelineProject?.compositions[
       panelContext.activeTimelineCompositionId ?? panelContext.timelineProject.rootCompositionId
     ]?.frameRate;
+  const dpr = useDevicePixelRatio();
+  const previousMajorUnitsRef = useRef<number | undefined>(undefined);
+  const previousRateKeyRef = useRef<string | undefined>(undefined);
+  const pendingZoomScrollRef = useRef<{
+    readonly targetPps: number;
+    readonly scrollLeft: number;
+  } | null>(null);
 
-  const laneWidthPx = Math.max(
-    64,
-    timeToPixel(safeDurationUs, { ...viewport, originUs: 0 }) + TIMELINE_END_PADDING_PX,
+  const laneViewportWidthPx = timelineContentWidthPx(visiblePx.width);
+  const zoomBounds = useMemo(
+    () =>
+      computeTimelineZoomBounds({
+        timelineDurationUs: safeDurationUs,
+        laneViewportWidthPx,
+        ...(activeRate ? { frameRate: activeRate } : {}),
+        currentPixelsPerSecond: viewport.pixelsPerSecond,
+      }),
+    [safeDurationUs, laneViewportWidthPx, activeRate, viewport.pixelsPerSecond],
   );
+  const contentWidthPx = timeToPixel(safeDurationUs, { ...viewport, originUs: 0 });
+  const endPaddingPx = computeZoomRunwayPaddingPx({
+    autoFit,
+    laneViewportWidthPx,
+    pixelsPerSecond: viewport.pixelsPerSecond,
+    minPps: zoomBounds.minPps,
+    maxPps: zoomBounds.maxPps,
+    contentWidthPx,
+    basePaddingPx: TIMELINE_END_PADDING_PX,
+  });
+  const laneWidthPx = Math.max(64, contentWidthPx + endPaddingPx);
+
+  const frameRateKey = activeRate ? `${activeRate.num}/${activeRate.den}` : 'none';
+  const rulerConfig = useMemo(() => {
+    const previousMajorUnits =
+      previousRateKeyRef.current === frameRateKey ? previousMajorUnitsRef.current : undefined;
+    return resolveAdaptiveRulerConfig({
+      pixelsPerSecond: viewport.pixelsPerSecond,
+      ...(activeRate ? { frameRate: activeRate } : {}),
+      ...(previousMajorUnits === undefined ? {} : { previousMajorUnits }),
+    });
+  }, [viewport.pixelsPerSecond, activeRate, frameRateKey]);
+  useLayoutEffect(() => {
+    previousRateKeyRef.current = frameRateKey;
+    previousMajorUnitsRef.current = rulerConfig.majorUnits;
+  }, [frameRateKey, rulerConfig.majorUnits]);
+
   const rulerTicks = useMemo(
     () =>
-      buildRulerTicks({
+      buildPrecisionRulerTicks({
         durationUs: safeDurationUs,
         visiblePx,
-        minMajorPx: 96,
         ...(activeRate ? { frameRate: activeRate } : {}),
         pixelsPerSecond: viewport.pixelsPerSecond,
         originUs: 0,
+        config: rulerConfig,
+        devicePixelRatio: dpr,
       }),
-    [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate],
+    [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate, rulerConfig, dpr],
   );
+
+  useLayoutEffect(() => {
+    const pending = pendingZoomScrollRef.current;
+    if (pending === null) return;
+    if (Math.abs(viewport.pixelsPerSecond - pending.targetPps) > 1e-6) return;
+    pendingZoomScrollRef.current = null;
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    scroller.scrollLeft = pending.scrollLeft;
+    scroller.style.setProperty('--timeline-scroll-left', `${scroller.scrollLeft}px`);
+    setVisiblePx((current) =>
+      current.left === scroller.scrollLeft ? current : { ...current, left: scroller.scrollLeft },
+    );
+  }, [viewport.pixelsPerSecond]);
+
+  const wheelZoomStateRef = useRef({
+    onWheelZoom,
+    onViewportChange,
+    viewport,
+    safeDurationUs,
+    activeRate,
+    playheadUs,
+  });
+  wheelZoomStateRef.current = {
+    onWheelZoom,
+    onViewportChange,
+    viewport,
+    safeDurationUs,
+    activeRate,
+    playheadUs,
+  };
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    let pendingDeltaY = 0;
+    let latestClientX = 0;
+    let rafId: number | undefined;
+
+    const flush = () => {
+      rafId = undefined;
+      const deltaY = pendingDeltaY;
+      pendingDeltaY = 0;
+      const factor = wheelDeltaToZoomFactor(deltaY, 0);
+      if (Math.abs(factor - 1) <= 1e-9) return;
+      const state = wheelZoomStateRef.current;
+      if (state.onWheelZoom !== undefined) {
+        state.onWheelZoom(factor, latestClientX);
+        return;
+      }
+      const laneWidth = Math.max(0, scroller.clientWidth - TIMELINE_TRACK_GUTTER_WIDTH_PX);
+      const bounds = computeTimelineZoomBounds({
+        timelineDurationUs: state.safeDurationUs,
+        laneViewportWidthPx: laneWidth,
+        ...(state.activeRate ? { frameRate: state.activeRate } : {}),
+        currentPixelsPerSecond: state.viewport.pixelsPerSecond,
+      });
+      const clamped = Math.min(
+        bounds.maxPps,
+        Math.max(bounds.minPps, state.viewport.pixelsPerSecond * factor),
+      );
+      if (laneWidth > 0 && Math.abs(clamped - state.viewport.pixelsPerSecond) > 1e-9) {
+        const anchorLaneX = Math.max(
+          0,
+          Math.min(
+            laneWidth,
+            latestClientX - scroller.getBoundingClientRect().left - TIMELINE_TRACK_GUTTER_WIDTH_PX,
+          ),
+        );
+        const scrollLeft = computeAnchoredZoomScrollLeft({
+          currentScrollLeft: scroller.scrollLeft,
+          currentPps: state.viewport.pixelsPerSecond,
+          nextPps: clamped,
+          laneViewportWidthPx: laneWidth,
+          playheadUs: state.playheadUs,
+          anchorLaneX,
+        });
+        pendingZoomScrollRef.current = { targetPps: clamped, scrollLeft };
+      } else {
+        pendingZoomScrollRef.current = null;
+      }
+      state.onViewportChange({ ...state.viewport, pixelsPerSecond: clamped });
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      pendingDeltaY += normalizeWheelDeltaY(event.deltaY, event.deltaMode);
+      latestClientX = event.clientX;
+      if (rafId === undefined) {
+        rafId = requestAnimationFrame(flush);
+      }
+    };
+
+    scroller.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   useEffect(() => {
     const root = scrollRef.current;
@@ -403,18 +566,25 @@ export function TimelineCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer
   }, [autoFit, safeDurationUs, onViewportChange]);
 
-  const playheadLeft = timelineOriginStyle(timeToPixel(playheadUs, { ...viewport, originUs: 0 }));
+  const playheadLanePx = snapPixelToDeviceGrid(
+    timeToPixel(playheadUs, { ...viewport, originUs: 0 }),
+    dpr,
+  );
+  const playheadLeft = timelineOriginStyle(playheadLanePx);
 
   return (
     <div
       className={['timeline-tracks', className].filter(Boolean).join(' ')}
       ref={scrollRef}
-      onScroll={(event) =>
+      style={{ '--timeline-scroll-left': `${visiblePx.left}px` } as CSSProperties}
+      onScroll={(event) => {
+        const left = event.currentTarget.scrollLeft;
+        event.currentTarget.style.setProperty('--timeline-scroll-left', `${left}px`);
         setVisiblePx({
-          left: event.currentTarget.scrollLeft,
+          left,
           width: event.currentTarget.clientWidth,
-        })
-      }
+        });
+      }}
       {...(onFilesDrop === undefined
         ? {}
         : {

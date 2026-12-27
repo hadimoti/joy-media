@@ -1,0 +1,134 @@
+/* Precision timeline ruler & adaptive background grid (3-gray studio palette). */
+
+.timeline-panel,
+.dual-time {
+  --timeline-ruler-height: 24px;
+  --timeline-ruler-border: rgba(255, 255, 255, 0.08);
+  --timeline-ruler-label-color: rgba(255, 255, 255, 0.72);
+  --timeline-ruler-label-subsecond: rgba(255, 255, 255, 0.46);
+  --timeline-ruler-tick-major: rgba(255, 255, 255, 0.28);
+  --timeline-ruler-tick-subsecond: rgba(255, 255, 255, 0.2);
+  --timeline-ruler-tick-minor: rgba(255, 255, 255, 0.13);
+  --timeline-grid-major: rgba(255, 255, 255, 0.055);
+  --timeline-grid-minor: rgba(255, 255, 255, 0.024);
+}
+
+.timeline-ruler {
+  position: relative;
+  flex: none;
+  height: var(--timeline-ruler-height, 24px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: inherit;
+  overflow: hidden;
+  cursor: ew-resize;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-ruler:focus-visible:not([data-joy-pointer-focus]) {
+  box-shadow: inset 0 0 0 1px var(--joy-accent);
+}
+
+.timeline-ruler-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  transform: none;
+  background: transparent;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.timeline-ruler-tick::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 4px;
+  background: var(--timeline-ruler-tick-minor, rgba(255, 255, 255, 0.13));
+  pointer-events: none;
+}
+
+.timeline-ruler-tick.major::before {
+  height: 8px;
+  background: var(--timeline-ruler-tick-major, rgba(255, 255, 255, 0.28));
+}
+
+.timeline-ruler-tick.major.timeline-ruler-tick--subsecond::before {
+  height: 6px;
+  background: var(--timeline-ruler-tick-subsecond, rgba(255, 255, 255, 0.2));
+}
+
+.timeline-ruler-tick-label {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  color: var(--timeline-ruler-label-color, rgba(255, 255, 255, 0.72));
+  font-family: var(--joy-font-mono);
+  font-size: var(--joy-type-xs);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.timeline-ruler-tick--subsecond .timeline-ruler-tick-label {
+  color: var(--timeline-ruler-label-subsecond, rgba(255, 255, 255, 0.46));
+}
+
+/* At t=0 the playhead begins on the same tick. Give the origin label a
+   deliberate clearance so the playhead cap never obscures its timecode. */
+.timeline-ruler-tick--origin .timeline-ruler-tick-label {
+  left: 10px;
+}
+
+/* Right-align the final ruler label so it stays readable instead of clipping
+   at the edge while the 1px tick tooth stays locked at tick.xPx. */
+.timeline-ruler-tick--end .timeline-ruler-tick-label {
+  left: auto;
+  right: 4px;
+}
+
+.timeline-tracks-grid {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--timeline-track-gutter-width);
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent;
+}
+
+/* Keep background grid lines clipped cleanly behind the sticky track headers. */
+.timeline-panel .timeline-tracks-grid,
+.dual-time .timeline-tracks-grid {
+  clip-path: inset(0 0 0 var(--timeline-scroll-left, 0px));
+}
+
+.timeline-grid-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin: 0;
+  padding: 0;
+  transform: none;
+  background: var(--timeline-grid-minor, rgba(255, 255, 255, 0.024));
+  pointer-events: none;
+}
+
+.timeline-grid-line.major {
+  background: var(--timeline-grid-major, rgba(255, 255, 255, 0.055));
+}

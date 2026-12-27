@@ -208,3 +208,32 @@ No new third-party runtime dependencies or bundled assets were introduced in JOY
 ## Release note (`v1.2.2`)
 
 JOY Media `v1.2.2` adds the MIT-licensed Hermes Agent pattern adaptations documented under **Adapted Hermes Agent patterns** above. No new third-party runtime dependencies or bundled font/media licenses were introduced; all licenses and attributions above continue to apply.
+
+## Timeline ruler and zoom mathematical reference (OpenCut)
+
+Adaptive timeline ruler interval selection, compact `MM:SS` / `Nf` frame label
+hierarchy, device-pixel tick snapping, and logarithmic zoom slider / wheel
+scaling curves in `apps/editor-web/src/timeline-ruler-scale.ts` and
+`apps/editor-web/src/TimelineRuler.tsx` were re-authored for JOY Media's
+rational microsecond (`TimeUs`) engine using mathematical patterns from:
+
+- Project: [opencut-app/opencut](https://github.com/opencut-app/opencut) (commits `fdb4dff755faff2ee48efb673410438c55214046` and `e668010778568641babef2cc40be4703ae6916d6`)
+- License: MIT (`Copyright 2025-2026 OpenCut`)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -3896,16 +3896,16 @@ label {
 .timeline-scrub-row {
   display: flex;
   flex: none;
-  align-items: center;
+  align-items: stretch;
   position: sticky;
   top: 0;
   z-index: 2;
-  min-height: 1.25rem;
-  padding-block: 0.2rem;
+  min-height: var(--timeline-ruler-height, 24px);
+  padding-block: 0;
   /* The sticky ruler must be an opaque chrome surface.  Otherwise the tracks
      grid shows through while scrolling, which makes the time scale unreadable. */
   background: var(--joy-bg-panel);
-  border-bottom: 1px solid var(--joy-border);
+  border-bottom: 1px solid var(--timeline-ruler-border, rgba(255, 255, 255, 0.08));
 }
 .timeline-scrub-gutter {
   position: sticky;
@@ -3933,83 +3933,6 @@ label {
   margin: 0;
   box-sizing: border-box;
   min-width: 0;
-}
-.timeline-ruler {
-  position: relative;
-  flex: none;
-  height: 1.35rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid var(--joy-border);
-  background: inherit;
-  overflow: hidden;
-  cursor: ew-resize;
-  outline: none;
-  touch-action: none;
-  user-select: none;
-}
-.timeline-ruler:focus-visible:not([data-joy-pointer-focus]) {
-  box-shadow: inset 0 0 0 1px var(--joy-accent);
-}
-.timeline-ruler-tick {
-  position: absolute;
-  bottom: 0;
-  transform: translateX(-0.5px);
-  width: auto;
-  min-width: 0;
-  height: 0.4rem;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-inline-start: 1px solid var(--joy-border-strong);
-  background: transparent;
-  color: var(--joy-text-faint);
-  font-size: var(--joy-type-xs);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  pointer-events: none;
-  box-sizing: border-box;
-}
-.timeline-ruler-tick.major {
-  height: 100%;
-  border-inline-start-color: var(--joy-text-faint);
-  padding: 1px 0 0 3px;
-  white-space: nowrap;
-}
-/* At t=0 the playhead begins on the same tick. Give the origin label a
-   deliberate clearance so the playhead rail never obscures its timecode. */
-.timeline-ruler-tick.major.timeline-ruler-tick--origin {
-  padding-inline-start: 0.85rem;
-}
-/* Right-align the final ruler label so it stays readable instead of clipping at the edge. */
-.timeline-ruler-tick.major.timeline-ruler-tick--end {
-  transform: translateX(-100%);
-  border-inline-start: 0;
-  border-inline-end: 1px solid var(--joy-text-faint);
-  padding: 1px 4px 0 0;
-}
-.timeline-tracks-grid {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: var(--timeline-track-gutter-width);
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-  background: transparent;
-}
-.timeline-grid-line {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-  margin: 0;
-  padding: 0;
-  background: color-mix(in srgb, var(--joy-border) 65%, transparent);
-}
-.timeline-grid-line.major {
-  background: color-mix(in srgb, var(--joy-border-strong) 90%, transparent);
 }
 .timeline-track {
   position: relative;
