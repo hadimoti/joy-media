@@ -20,7 +20,7 @@
   border: 1px solid var(--joy-border-strong);
   background: var(--joy-bg-panel);
   color: var(--joy-text);
-  box-shadow: var(--joy-card-shadow, var(--joy-shadow-lg));
+  box-shadow: var(--joy-shadow-lg);
 }
 
 .joy-ext-catalog-header {

@@ -153,6 +153,7 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
 
     const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(['Edit', 'Color']);
+    expect(tabs.every((t) => t.querySelector('.inspector-mode-pill-icon svg') !== null)).toBe(true);
 
     // All accordions start closed by default in contextual shell mode.
     const transformToggle = container.querySelector<HTMLButtonElement>(

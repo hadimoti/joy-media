@@ -69,8 +69,10 @@ import {
   InterpHoldIcon,
   GripIcon,
   InterpLinearIcon,
+  PaletteIcon,
   SlidersIcon,
   TrashIcon,
+  TuningIcon,
 } from './icons.js';
 import {
   effectRegistry,
@@ -1469,6 +1471,9 @@ export function InspectorPanel({
         aria-selected={activeShellMode === 'edit'}
         onClick={() => setShellMode('edit')}
       >
+        <span className="inspector-mode-pill-icon" aria-hidden="true">
+          <TuningIcon />
+        </span>
         Edit
       </button>
       <button
@@ -1478,6 +1483,9 @@ export function InspectorPanel({
         aria-selected={activeShellMode === 'color'}
         onClick={() => setShellMode('color')}
       >
+        <span className="inspector-mode-pill-icon" aria-hidden="true">
+          <PaletteIcon />
+        </span>
         Color
       </button>
     </div>

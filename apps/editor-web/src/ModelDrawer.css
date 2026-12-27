@@ -1,6 +1,6 @@
 /* Centered Models & Connections modal matching Joy Code Settings geometry,
- * neutral graphite surfaces, Black-Box Law inputs (#000000), warm subtle yellow
- * (--joy-accent) accents, and --joy-card-shadow elevation. */
+ * neutral graphite surfaces, Black-Box Law inputs (#000000), and warm subtle
+ * yellow (--joy-accent) accents. */
 
 .model-drawer-backdrop {
   position: fixed;
@@ -184,7 +184,6 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  box-shadow: var(--joy-card-shadow);
 }
 
 .model-drawer-add-card h3 {
@@ -329,14 +328,11 @@
   border: 1px solid var(--joy-border);
   border-radius: 10px;
   overflow: hidden;
-  box-shadow: var(--joy-card-shadow);
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+  transition: border-color 0.15s;
 }
 
 .model-drawer-provider-card:hover {
-  box-shadow: var(--joy-card-shadow-hover);
+  border-color: var(--joy-border-strong);
 }
 
 .model-drawer-provider-card.is-active {
