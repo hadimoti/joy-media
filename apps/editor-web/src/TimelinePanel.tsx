@@ -243,7 +243,7 @@ import {
 } from './timeline-element-kind.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
-import { TimelineTrackColorMenu, dominantTrackClipColor } from './TimelineTrackColorMenu.js';
+import { TimelineTrackColorMenu } from './TimelineTrackColorMenu.js';
 import { createTimelineEdgeAutoScrollLoop } from './timeline-edge-autoscroll.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { TimelineTrackLabelColor } from '@joy-media/project-schema';
@@ -6035,11 +6035,6 @@ export function TimelinePanel({
           >
             <FitWidthIcon />
           </button>
-          {!autoFit && (
-            <span className="timeline-zoom-state" aria-label="Follow mode">
-              Follow
-            </span>
-          )}
         </div>
 
         <span className="timeline-toolbar-sep" aria-hidden="true" />
@@ -6219,22 +6214,6 @@ export function TimelinePanel({
                 if (source === undefined) return null;
                 // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
                 const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
-                const trackDotDefaultColor =
-                  trackLabelColor === undefined
-                    ? dominantTrackClipColor(
-                        source.clips.map((clip) => {
-                          const kind = timelineElementKindForClip(clip, elementKinds);
-                          if (
-                            kind === 'video' &&
-                            clip.kind === 'video' &&
-                            visualProject?.assets[clip.assetId]?.kind === 'image'
-                          ) {
-                            return 'image';
-                          }
-                          return kind;
-                        }),
-                      )
-                    : undefined;
                 const trackDisplay = stableTrackDisplayById.get(track.id);
                 const trackCode =
                   trackDisplay?.code ?? professionalTrackCode(track.family, track.familyIndex);
@@ -6340,15 +6319,14 @@ export function TimelinePanel({
                         setMenu({ x: event.clientX, y: event.clientY, items });
                       }}
                     >
-                      <div className="timeline-track-label">
-                        <span className="track-code" dir="ltr">
-                          {trackCode}
+                      <div className="timeline-track-label" title={trackLabel}>
+                        <span
+                          className="timeline-track-family-icon"
+                          data-track-family-icon={track.family}
+                          aria-hidden="true"
+                        >
+                          {track.family === 'audio' ? <AudioIcon /> : <VideoIcon />}
                         </span>
-                        {customTrackName !== undefined && (
-                          <span className="track-name" dir="auto" title={customTrackName}>
-                            {customTrackName}
-                          </span>
-                        )}
                         {trackDisplay?.hasActiveDsp === true && (
                           <span
                             className="timeline-track-dsp-dot"
@@ -6375,11 +6353,6 @@ export function TimelinePanel({
                           <span
                             className="timeline-track-color-swatch timeline-track-color-trigger-dot"
                             data-color={trackLabelColor ?? 'default'}
-                            style={
-                              trackDotDefaultColor !== undefined
-                                ? ({ '--track-dot-default': trackDotDefaultColor } as CSSProperties)
-                                : undefined
-                            }
                             aria-hidden="true"
                           />
                         </button>

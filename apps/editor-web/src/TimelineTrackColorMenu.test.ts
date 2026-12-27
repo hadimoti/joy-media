@@ -19,11 +19,9 @@ describe('Track color picker default dot mirrors clip type colors', () => {
     expect(dominantTrackClipColor(['unknown-future-kind'])).toBeUndefined();
   });
 
-  it('uses --track-dot-default on the winning .timeline-track-color-swatch CSS rule', () => {
+  it('resolves the default (uncolored) .timeline-track-color-swatch to neutral gray', () => {
     const appCss = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
     const swatchRule = appCss.match(/(?:^|\n)\.timeline-track-color-swatch \{([\s\S]*?)\n\}/)?.[1];
-    expect(swatchRule).toContain(
-      'background: var(--timeline-track-color, var(--track-dot-default, var(--joy-border-hover)));',
-    );
+    expect(swatchRule).toContain('background: var(--timeline-track-color, #7a7a7a);');
   });
 });

@@ -408,21 +408,24 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(controls).not.toMatch(/position:\s*absolute;|pointer-events:\s*none;/);
   });
 
-  it('shows the default code once and preserves the full custom bidi name', async () => {
+  it('renders crisp video/audio SVG track icons without visible V1/A1/name text while preserving accessible labels', async () => {
     const custom = 'تدوین — A very long custom track name';
     const mounted = await mount({ names: ['V1', custom] });
     const automatic = mounted.container.querySelector('[aria-label="V1 track"]')!;
-    expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('V1');
-    expect(automatic.querySelector('.timeline-track-identity-icon')).toBeNull();
+    expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('');
+    expect(automatic.querySelector('.timeline-track-family-icon svg')).not.toBeNull();
+    expect(automatic.querySelector('.timeline-track-label')?.getAttribute('title')).toBe('V1');
     expect(automatic.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
     const named = mounted.container.querySelector(`[aria-label="V2 ${custom} track"]`)!;
-    expect(named.querySelector('.track-name')?.textContent).toBe(custom);
-    expect(named.querySelector('.track-name')?.getAttribute('title')).toBe(custom);
-    expect(named.querySelector('.track-name')?.getAttribute('dir')).toBe('auto');
+    expect(named.querySelector('.timeline-track-label')?.textContent).toBe('');
+    expect(named.querySelector('.timeline-track-family-icon svg')).not.toBeNull();
+    expect(named.querySelector('.timeline-track-label')?.getAttribute('title')).toBe(
+      `V2 ${custom}`,
+    );
     await unmount(mounted);
   });
 
-  it('keeps V100 unshrunk and ellipsizes long Persian track names inside a center-aligned clipped label', async () => {
+  it('keeps the icon-only track label compact and center-aligned even with 100 tracks', async () => {
     const persianName = 'لایه گرافیکی خیلی طولانی برای عنوان فارسی تدوین در تایم‌لاین';
     const names = Array.from({ length: 100 }, (_, i) => (i === 99 ? persianName : undefined));
     const mounted = await mount({ trackCount: 100, names });
@@ -430,13 +433,8 @@ describe('Timeline track rows and the bottom of the panel', () => {
       `[aria-label="V100 ${persianName} track"]`,
     );
     expect(v100Row).not.toBeNull();
-    const code = v100Row!.querySelector<HTMLElement>('.track-code');
-    const name = v100Row!.querySelector<HTMLElement>('.track-name');
-    expect(code?.textContent).toBe('V100');
-    expect(code?.getAttribute('dir')).toBe('ltr');
-    expect(name?.textContent).toBe(persianName);
-    expect(name?.getAttribute('dir')).toBe('auto');
-    expect(name?.getAttribute('title')).toBe(persianName);
+    expect(v100Row!.querySelector('.timeline-track-label')?.textContent).toBe('');
+    expect(v100Row!.querySelector('.timeline-track-family-icon svg')).not.toBeNull();
     expect(v100Row!.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
 
     const labelRule = ruleBody('.timeline-track-label');
@@ -444,15 +442,8 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(labelRule).toMatch(/min-width:\s*0;/);
     expect(labelRule).toMatch(/overflow:\s*hidden;/);
 
-    const codeRule = ruleBody('.timeline-track-label .track-code');
-    expect(codeRule).toMatch(/flex:\s*none;/);
-    expect(codeRule).toMatch(/white-space:\s*nowrap;/);
-
-    const nameRule = ruleBody('.timeline-track-label .track-name');
-    expect(nameRule).toMatch(/min-width:\s*0;/);
-    expect(nameRule).toMatch(/overflow:\s*hidden;/);
-    expect(nameRule).toMatch(/text-overflow:\s*ellipsis;/);
-    expect(nameRule).toMatch(/white-space:\s*nowrap;/);
+    const familyIconRule = ruleBody('.timeline-track-family-icon');
+    expect(familyIconRule).toMatch(/flex:\s*none;/);
 
     await unmount(mounted);
   });
