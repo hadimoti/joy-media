@@ -30,7 +30,9 @@ export type TelegramApiMethod =
   | 'editMessageText'
   | 'sendChatAction'
   | 'answerCallbackQuery'
-  | 'setMyCommands';
+  | 'setMyCommands'
+  | 'sendVideo'
+  | 'sendDocument';
 
 export const ALLOWED_TELEGRAM_API_METHODS: ReadonlySet<TelegramApiMethod> = new Set([
   'getMe',
@@ -41,7 +43,28 @@ export const ALLOWED_TELEGRAM_API_METHODS: ReadonlySet<TelegramApiMethod> = new 
   'sendChatAction',
   'answerCallbackQuery',
   'setMyCommands',
+  'sendVideo',
+  'sendDocument',
 ]);
+
+export interface VerifiedExportPathRef {
+  readonly canonicalOutputPath: string;
+  readonly fileName: string;
+}
+
+export interface VerifiedExportDeliverable extends VerifiedExportPathRef {
+  readonly exportId: string;
+  readonly bytes: number;
+  readonly durationSec: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly dev?: number;
+  readonly ino?: number;
+  readonly mtimeMs?: number;
+}
+
+export type TelegramExportPreset = 'encode' | 'draft' | 'master';
 
 export interface TelegramBotCommand {
   readonly command: string;

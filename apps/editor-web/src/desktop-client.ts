@@ -55,6 +55,7 @@ export interface DesktopJoyBridge {
   onTelegramStatus?(listener: (status: DesktopTelegramStatus) => void): () => void;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;
   onDroppedImportProgress?(listener: (progress: DesktopDroppedImportProgress) => void): () => void;
+  acpRevealExport?(exportId: string): Promise<{ readonly ok: boolean; readonly error?: string }>;
 }
 
 export interface DesktopDroppedFileTicket {

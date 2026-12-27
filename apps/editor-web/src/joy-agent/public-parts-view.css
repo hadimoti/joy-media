@@ -740,3 +740,101 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+.joy-public-fallback-summary .joy-md-p {
+  color: var(--joy-text-faint, #9c9ca6);
+  font-style: italic;
+}
+
+/* Compact verified export attachment cards */
+.joy-public-exports {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  width: 100%;
+  margin-top: 0.25rem;
+}
+
+.joy-public-export-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.45rem 0.625rem;
+  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: var(--joy-bg-panel, #161618);
+}
+
+.joy-public-export-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.joy-public-export-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--joy-accent, #f2c65a);
+}
+
+.joy-public-export-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 0.08rem;
+}
+
+.joy-public-export-name {
+  color: var(--joy-text, #f4f4f5);
+  font-family: var(--joy-font-mono, monospace);
+  font-size: 0.78rem;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-public-export-meta {
+  color: var(--joy-text-faint, #90909a);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.joy-public-export-reveal-btn {
+  flex: none;
+  padding: 0.24rem 0.55rem;
+  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-radius: 5px;
+  background: var(--joy-bg-elevated, #1e1e22);
+  color: var(--joy-text, #f4f4f5);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.joy-public-export-reveal-btn:hover {
+  border-color: rgba(242, 198, 90, 0.5);
+  background: var(--joy-bg-surface, #242429);
+}
+
+.joy-public-export-reveal-btn:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #f2c65a);
+  outline-offset: 1px;
+}
+
+.joy-public-export-error {
+  color: #fca5a5;
+  font-size: 0.72rem;
+  line-height: 1.35;
+}

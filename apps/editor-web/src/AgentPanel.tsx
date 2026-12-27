@@ -318,7 +318,15 @@ import {
   JoyCodeMarkdown,
   type StreamedProseCodeState,
 } from './joy-code-inline-marks.js';
-import { acpLiveTurnStore, type AcpCompletedTurnMeta } from './joy-agent/acp-live-turn-store.js';
+import {
+  acpLiveTurnStore,
+  buildAcpProjectKey,
+  type AcpCompletedTurnMeta,
+  type AcpDailyFrame,
+  type AcpExportReceipt,
+  type AcpScoutedAssetChip,
+} from './joy-agent/acp-live-turn-store.js';
+import { extractScoutedAssetChipsFromTool } from './joy-agent/acp-monitor-stage-model.js';
 import {
   deriveCleanConversationTitle,
   formatPermissionRequestSummary,
@@ -447,6 +455,7 @@ function isJoyPolicyErrorCode(code: string | undefined): code is JoyAgentPolicyE
 }
 import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
 import {
+  formatEmptyAcpReplyFallback,
   InlinePublicAssistantTurn,
   JoyAssistantTurnFooter,
   shouldAutoScrollConversation,
@@ -5505,6 +5514,10 @@ export function AgentPanel({
       setThinkingThreadId(threadId);
       setActiveAcpThreadId(threadId);
       acpLiveTurnStore.clearPermissionsForThread(threadId);
+      const effectiveCatalogProjectId =
+        joyAgentRunProjectId ?? acpLease.scope.catalogProjectId ?? project.id;
+      const acpProjectKey = buildAcpProjectKey(project.id, effectiveCatalogProjectId);
+      acpLiveTurnStore.dismissRetainedDailies(acpProjectKey);
 
       const startedAtMs = Date.now();
       let collectedText = '';
@@ -5515,6 +5528,9 @@ export function AgentPanel({
       let currentCompletedTools: PublicToolPartItem[] = [];
       let currentSteps: PublicTaskStepItem[] = [];
       let currentTimeline: PublicTurnTimelineSegment[] = [];
+      let currentDailies: AcpDailyFrame[] = [];
+      let currentScoutedAssets: AcpScoutedAssetChip[] = [];
+      let currentExports: AcpExportReceipt[] = [];
       let timelineSeq = 0;
       let syncRafId: number | undefined;
       let syncDirty = false;
@@ -5567,7 +5583,8 @@ export function AgentPanel({
           thoughtTrimmed.length === 0 &&
           currentCompletedTools.length === 0 &&
           currentSteps.length < 2 &&
-          currentTimeline.length === 0
+          currentTimeline.length === 0 &&
+          currentExports.length === 0
         ) {
           return undefined;
         }
@@ -5576,6 +5593,7 @@ export function AgentPanel({
           ...(currentCompletedTools.length > 0 ? { completedTools: currentCompletedTools } : {}),
           ...(currentSteps.length >= 2 ? { steps: currentSteps } : {}),
           ...(currentTimeline.length > 0 ? { timeline: currentTimeline } : {}),
+          ...(currentExports.length > 0 ? { exports: currentExports } : {}),
         };
       };
 
@@ -5595,12 +5613,17 @@ export function AgentPanel({
             reqId,
             threadId,
             projectId: project.id,
+            catalogProjectId: effectiveCatalogProjectId,
+            agentLabel: acpLabel,
             text: collectedText,
             thought: collectedThought,
             ...(currentActiveTool !== undefined ? { activeTool: currentActiveTool } : {}),
             completedTools: currentCompletedTools,
             steps: currentSteps,
             ...(currentTimeline.length > 0 ? { timeline: currentTimeline } : {}),
+            ...(currentDailies.length > 0 ? { dailies: currentDailies } : {}),
+            ...(currentScoutedAssets.length > 0 ? { scoutedAssets: currentScoutedAssets } : {}),
+            ...(currentExports.length > 0 ? { exports: currentExports } : {}),
             startedAtMs,
           },
           stopNow,
@@ -5730,6 +5753,23 @@ export function AgentPanel({
             canStop: true,
           });
         }
+        const extractedChips = extractScoutedAssetChipsFromTool({
+          label: title,
+          argsSummary,
+          resultSummary: outSummary,
+        });
+        if (extractedChips.length > 0) {
+          const nextChips = [...currentScoutedAssets];
+          for (const chip of extractedChips) {
+            const key = `${chip.department}:${chip.label.toLowerCase()}`;
+            const existingIdx = nextChips.findIndex(
+              (item) => `${item.department}:${item.label.toLowerCase()}` === key,
+            );
+            if (existingIdx >= 0) nextChips[existingIdx] = chip;
+            else nextChips.push(chip);
+          }
+          currentScoutedAssets = nextChips.slice(-6);
+        }
         syncLiveState();
       };
 
@@ -5815,6 +5855,125 @@ export function AgentPanel({
                   status: 'failed',
                   output: String(uiEv['reason'] ?? 'Direct project storage write blocked.'),
                 });
+              } else if (kind === 'dailies-frame') {
+                const frameId = typeof uiEv['frameId'] === 'string' ? uiEv['frameId'].trim() : '';
+                const previewUrl =
+                  typeof uiEv['previewUrl'] === 'string' ? uiEv['previewUrl'].trim() : '';
+                const displayName =
+                  typeof uiEv['displayName'] === 'string' ? uiEv['displayName'].trim() : '';
+                const sourceKindRaw = uiEv['sourceKind'];
+                const sourceKind =
+                  sourceKindRaw === 'library' || sourceKindRaw === 'render'
+                    ? sourceKindRaw
+                    : 'proof';
+                if (frameId.length > 0 && previewUrl.length > 0 && displayName.length > 0) {
+                  const frame: AcpDailyFrame = {
+                    frameId,
+                    revision:
+                      typeof uiEv['revision'] === 'number' &&
+                      Number.isFinite(uiEv['revision']) &&
+                      uiEv['revision'] >= 1
+                        ? Math.floor(uiEv['revision'])
+                        : 1,
+                    previewUrl,
+                    displayName,
+                    ...(typeof uiEv['folderLabel'] === 'string' &&
+                    uiEv['folderLabel'].trim().length > 0
+                      ? { folderLabel: uiEv['folderLabel'].trim() }
+                      : {}),
+                    sourceKind,
+                    ...(typeof uiEv['width'] === 'number' &&
+                    Number.isFinite(uiEv['width']) &&
+                    uiEv['width'] > 0
+                      ? { width: Math.floor(uiEv['width']) }
+                      : {}),
+                    ...(typeof uiEv['height'] === 'number' &&
+                    Number.isFinite(uiEv['height']) &&
+                    uiEv['height'] > 0
+                      ? { height: Math.floor(uiEv['height']) }
+                      : {}),
+                    capturedAtMs:
+                      typeof uiEv['capturedAtMs'] === 'number' &&
+                      Number.isFinite(uiEv['capturedAtMs'])
+                        ? uiEv['capturedAtMs']
+                        : Date.now(),
+                  };
+                  const existingIdx = currentDailies.findIndex((item) => item.frameId === frameId);
+                  currentDailies =
+                    existingIdx >= 0
+                      ? currentDailies.map((item, i) => (i === existingIdx ? frame : item))
+                      : [...currentDailies, frame].slice(-12);
+                  acpLiveTurnStore.appendDailyFrame(threadId, reqId, frame);
+                }
+              } else if (
+                kind === 'export-completed' &&
+                uiEv['exportReceipt'] !== null &&
+                typeof uiEv['exportReceipt'] === 'object'
+              ) {
+                const raw = uiEv['exportReceipt'] as Record<string, unknown>;
+                const exportId = typeof raw['exportId'] === 'string' ? raw['exportId'].trim() : '';
+                const rawName = typeof raw['fileName'] === 'string' ? raw['fileName'].trim() : '';
+                const safeFileName = rawName.split(/[\\/]/u).pop()?.trim() ?? '';
+                const bytes =
+                  typeof raw['bytes'] === 'number' &&
+                  Number.isFinite(raw['bytes']) &&
+                  raw['bytes'] >= 0
+                    ? Math.round(raw['bytes'])
+                    : -1;
+                const durationSec =
+                  typeof raw['durationSec'] === 'number' &&
+                  Number.isFinite(raw['durationSec']) &&
+                  raw['durationSec'] >= 0
+                    ? raw['durationSec']
+                    : -1;
+                const width =
+                  typeof raw['width'] === 'number' &&
+                  Number.isFinite(raw['width']) &&
+                  raw['width'] >= 0
+                    ? Math.round(raw['width'])
+                    : -1;
+                const height =
+                  typeof raw['height'] === 'number' &&
+                  Number.isFinite(raw['height']) &&
+                  raw['height'] >= 0
+                    ? Math.round(raw['height'])
+                    : -1;
+                const fps =
+                  typeof raw['fps'] === 'number' && Number.isFinite(raw['fps']) && raw['fps'] >= 0
+                    ? raw['fps']
+                    : -1;
+                if (
+                  exportId.length > 0 &&
+                  safeFileName.length > 0 &&
+                  bytes >= 0 &&
+                  durationSec >= 0 &&
+                  width >= 0 &&
+                  height >= 0 &&
+                  fps >= 0
+                ) {
+                  const receipt: AcpExportReceipt = {
+                    exportId: exportId.slice(0, 128),
+                    fileName: safeFileName.slice(0, 200),
+                    bytes,
+                    durationSec,
+                    width,
+                    height,
+                    fps,
+                    ...(typeof raw['createdAtMs'] === 'number' &&
+                    Number.isSafeInteger(raw['createdAtMs']) &&
+                    raw['createdAtMs'] >= 0
+                      ? { createdAtMs: raw['createdAtMs'] }
+                      : {}),
+                  };
+                  const existingIdx = currentExports.findIndex(
+                    (item) => item.exportId === receipt.exportId,
+                  );
+                  currentExports =
+                    existingIdx >= 0
+                      ? currentExports.map((item, i) => (i === existingIdx ? receipt : item))
+                      : [...currentExports, receipt].slice(-8);
+                  acpLiveTurnStore.appendExportReceipt(threadId, reqId, receipt);
+                }
               }
             })
           : undefined;
@@ -5840,7 +5999,27 @@ export function AgentPanel({
           meta.reasoning !== undefined && meta.reasoning.trim().length > 0
             ? meta.reasoning.trim().slice(0, 2_000)
             : undefined;
-        if (compactTools.length === 0 && compactReasoning === undefined) return undefined;
+        const compactExports = (meta.exports ?? []).slice(-8).map((exp) => ({
+          exportId: exp.exportId.slice(0, 128),
+          fileName: (exp.fileName.split(/[\\/]/u).pop()?.trim() || 'export.mp4').slice(0, 200),
+          bytes: Math.max(0, Math.round(exp.bytes)),
+          durationSec: Math.max(0, exp.durationSec),
+          width: Math.max(0, Math.round(exp.width)),
+          height: Math.max(0, Math.round(exp.height)),
+          fps: Math.max(0, exp.fps),
+          ...(exp.createdAtMs !== undefined &&
+          Number.isSafeInteger(exp.createdAtMs) &&
+          exp.createdAtMs >= 0
+            ? { createdAtMs: exp.createdAtMs }
+            : {}),
+        }));
+        if (
+          compactTools.length === 0 &&
+          compactReasoning === undefined &&
+          compactExports.length === 0
+        ) {
+          return undefined;
+        }
         return [
           {
             kind: 'acp-activity',
@@ -5849,6 +6028,7 @@ export function AgentPanel({
             toolCount: Math.min(2000, rawTools.length),
             tools: compactTools,
             ...(compactReasoning !== undefined ? { reasoning: compactReasoning } : {}),
+            ...(compactExports.length > 0 ? { exports: compactExports } : {}),
           },
         ];
       };
@@ -5862,7 +6042,8 @@ export function AgentPanel({
           outcome !== 'cancelled' ||
           bodyText.trim().length > 0 ||
           currentCompletedTools.length > 0 ||
-          currentTimeline.length > 0;
+          currentTimeline.length > 0 ||
+          currentExports.length > 0;
         if (!shouldAppend) return;
         const persistedParts = buildPersistedAcpActivityParts(outcome, meta);
         const safeBody =
@@ -5914,7 +6095,7 @@ export function AgentPanel({
         });
       };
 
-      const cleanupLiveUi = () => {
+      const cleanupLiveUi = (retainOutcome?: 'completed' | 'cancelled' | 'failed') => {
         cancelPendingSyncRaf();
         unsubStream?.();
         unsubUi?.();
@@ -5922,6 +6103,17 @@ export function AgentPanel({
           activeAcpRunControlRef.current = null;
         }
         setAgentRunId((cur) => (cur === reqId ? undefined : cur));
+        if (retainOutcome !== undefined && currentDailies.length > 0) {
+          acpLiveTurnStore.retainDailiesForProject({
+            projectKey: acpProjectKey,
+            projectId: project.id,
+            catalogProjectId: effectiveCatalogProjectId,
+            dailies: currentDailies,
+            outcome: retainOutcome,
+            finishedAtMs: Date.now(),
+            agentLabel: acpLabel,
+          });
+        }
         acpLiveTurnStore.clearActiveTurn(threadId, reqId);
         setThinkingThreadId((current) => (current === threadId ? undefined : current));
         setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
@@ -5939,7 +6131,7 @@ export function AgentPanel({
           upsertTimelineTool(interruptedTool);
           currentActiveTool = undefined;
         }
-        cleanupLiveUi();
+        cleanupLiveUi('cancelled');
         if (!opts?.keepPresenceForPause) {
           acpPresenceBridge.emitTerminal({
             status: 'cancelled',
@@ -5951,7 +6143,8 @@ export function AgentPanel({
         if (
           collectedText.trim().length > 0 ||
           currentCompletedTools.length > 0 ||
-          currentTimeline.length > 0
+          currentTimeline.length > 0 ||
+          currentExports.length > 0
         ) {
           appendCompletedSafely(collectedText.trim(), 'cancelled');
         } else {
@@ -5981,8 +6174,7 @@ export function AgentPanel({
                 [pendingNextRunModel.modelId]: pendingNextRunModel.reasoningEffort,
               }
             : activeAcp.modelEfforts;
-        const nextModelName =
-          pendingNextRunModel.displayLabel ?? pendingNextRunModel.modelId;
+        const nextModelName = pendingNextRunModel.displayLabel ?? pendingNextRunModel.modelId;
         effectiveAcp = {
           ...activeAcp,
           modelOptionId: pendingNextRunModel.modelId,
@@ -6040,18 +6232,22 @@ export function AgentPanel({
           if (finalized) return;
           finalized = true;
           unregisterAcpCancel();
-          cleanupLiveUi();
           const out = res as
             | { readonly accepted?: boolean; readonly stopReason?: string; readonly error?: string }
             | undefined;
           if (out?.stopReason === 'cancelled') {
+            cleanupLiveUi('cancelled');
             acpPresenceBridge.emitTerminal({
               status: 'cancelled',
               revision: latestSessionRef.current.historyCursorSequence,
               stepLabel: `Stopped ${acpLabel}`,
             });
             scheduleTrackedHandoff(reqId, 800);
-            if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
+            if (
+              collectedText.trim().length > 0 ||
+              currentCompletedTools.length > 0 ||
+              currentExports.length > 0
+            ) {
               appendCompletedSafely(collectedText.trim(), 'cancelled');
             } else {
               coordinator.finish(acpLease, 'cancelled');
@@ -6060,6 +6256,7 @@ export function AgentPanel({
             return;
           }
           const hasErrorOnly = Boolean(out?.error && collectedText.trim().length === 0);
+          cleanupLiveUi(hasErrorOnly ? 'failed' : 'completed');
           acpPresenceBridge.emitTerminal({
             status: hasErrorOnly ? 'failed' : 'completed',
             revision: latestSessionRef.current.historyCursorSequence,
@@ -6071,8 +6268,8 @@ export function AgentPanel({
               ? collectedText.trim()
               : out?.error
                 ? `${activeAcp.agentId} error: ${out.error}`
-                : currentCompletedTools.length > 0
-                  ? ''
+                : currentCompletedTools.length > 0 || currentExports.length > 0
+                  ? formatEmptyAcpReplyFallback(currentCompletedTools.length, currentExports)
                   : `${activeAcp.agentId} completed.`;
           appendCompletedSafely(reply, hasErrorOnly ? 'failed' : 'completed');
           void saveTurnMeta;
@@ -6081,7 +6278,7 @@ export function AgentPanel({
           if (finalized) return;
           finalized = true;
           unregisterAcpCancel();
-          cleanupLiveUi();
+          cleanupLiveUi('failed');
           acpPresenceBridge.emitTerminal({
             status: 'failed',
             revision: latestSessionRef.current.historyCursorSequence,
@@ -10792,6 +10989,10 @@ export function AgentPanel({
                             })),
                           }
                         : {}),
+                      ...(persistedAcpActivity.exports !== undefined &&
+                      persistedAcpActivity.exports.length > 0
+                        ? { exports: persistedAcpActivity.exports }
+                        : {}),
                     };
               const acpMeta =
                 message.role === 'assistant' &&
@@ -10823,6 +11024,9 @@ export function AgentPanel({
                       : {}),
                     ...(acpMeta.timeline !== undefined && acpMeta.timeline.length > 0
                       ? { timeline: acpMeta.timeline }
+                      : {}),
+                    ...(acpMeta.exports !== undefined && acpMeta.exports.length > 0
+                      ? { exports: acpMeta.exports }
                       : {}),
                     createdAt: message.createdAt,
                     onBranch: () => void branchJoyCodeSessionFromMessage(message.id),
@@ -11097,6 +11301,9 @@ export function AgentPanel({
                         : {}),
                       ...(liveAcp.timeline !== undefined && liveAcp.timeline.length > 0
                         ? { timeline: liveAcp.timeline }
+                        : {}),
+                      ...(liveAcp.exports !== undefined && liveAcp.exports.length > 0
+                        ? { exports: liveAcp.exports }
                         : {}),
                       ...(liveAcp.text.trim().length > 0 ? { text: liveAcp.text } : {}),
                     }}
@@ -12412,8 +12619,7 @@ export function AgentPanel({
                                           : 'Click to auto-approve tool calls in this session'
                                       }
                                       onClick={() => {
-                                        const nextEnabled =
-                                          activeAcpSelection.autoApprove !== true;
+                                        const nextEnabled = activeAcpSelection.autoApprove !== true;
                                         acpSelectionStore.setAutoApprove(nextEnabled);
                                         syncAcpAutoApproveToDesktop(activeThread?.id, nextEnabled);
                                         if (nextEnabled && activeThread?.id !== undefined) {

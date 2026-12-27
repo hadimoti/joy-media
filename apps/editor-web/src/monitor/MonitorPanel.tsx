@@ -7,6 +7,8 @@ import { isSyntheticScene3dAssetRecord } from '../export-media-readiness.js';
 import { useScene3DWorkspace } from '../scene3d-workspace.js';
 import { seedSceneVariables } from '../seed-scene-text.js';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -264,6 +266,7 @@ import type { LibraryPlacementSurfaceGuard } from '../owned-library-import.js';
 
 /** How long the project stays unchanged before its library card is refreshed. */
 const PROJECT_CARD_SAVE_DELAY_MS = 3000;
+const LazyMonitorAgentStage = lazy(() => import('./MonitorAgentStage.js'));
 let idleProgramSurface: HTMLDivElement | undefined;
 /** The Monitor draws nothing behind the clips, so an empty frame shows the transparency grid. */
 export const MONITOR_EMPTY_FRAME_BACKGROUND = Object.freeze({ r: 0, g: 0, b: 0, a: 0 });
@@ -2003,6 +2006,20 @@ function MonitorPanelContent({
           className="monitor-canvas"
           style={missingFonts.length > 0 ? { visibility: 'hidden' } : undefined}
         />
+        {programActive &&
+          agentPreviewSurfaceVisible &&
+          !agentPreviewOnScreen &&
+          !gradeBypassed &&
+          collectLiveTimelineClipIds(timelineProject).size === 0 && (
+            <Suspense fallback={null}>
+              <LazyMonitorAgentStage
+                frameRect={frameRect}
+                frameSize={frameSize}
+                frameRate={previewFrameRate}
+                context={context}
+              />
+            </Suspense>
+          )}
         <MonitorFeedback
           fontUnavailable={missingFonts.length > 0}
           name={mediaOfflineName}

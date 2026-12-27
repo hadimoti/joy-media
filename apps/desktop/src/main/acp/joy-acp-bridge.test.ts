@@ -1,10 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JoyCodeStreamEvent } from '@joy-media/joy-agent-engine/desktop-stream';
+import {
+  attachTelegramEditorWindowLifecycle,
+  createTrustedMainWindowDelivery,
+} from '../trusted-window-delivery.js';
+import { createAcpDailiesBroker } from './acp-dailies-broker.js';
 import {
   buildAcpPerTurnSkillBlock,
   createJoyAcpBridge,
@@ -144,6 +151,57 @@ acp
       return { stopReason: 'end_turn' };
     }
 
+    if (text.includes('trigger-sqlite-perm-reject-always')) {
+      const perm = await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-bad-sqlite-2',
+          title: 'Write project.sqlite',
+          kind: 'edit',
+          locations: [{ path: 'C:/Projects/demo.joyproj/project.sqlite' }],
+        },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny-always', name: 'Never allow', kind: 'reject_always' },
+        ],
+      });
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'PERM_OUTCOME:' + perm.outcome.outcome + ':' + (perm.outcome.optionId ?? ''),
+          },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
+    if (text.includes('trigger-sqlite-perm-no-reject')) {
+      const perm = await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-bad-sqlite-3',
+          title: 'Write project.sqlite',
+          kind: 'edit',
+          locations: [{ path: 'C:/Projects/demo.joyproj/project.sqlite' }],
+        },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      });
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'PERM_OUTCOME:' + perm.outcome.outcome + ':' + (perm.outcome.optionId ?? ''),
+          },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
     if (text.includes('trigger-sqlite-perm')) {
       const perm = await ctx.client.request(acp.methods.client.session.requestPermission, {
         sessionId,
@@ -162,7 +220,36 @@ acp
         sessionId,
         update: {
           sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'PERM_OUTCOME:' + perm.outcome.outcome },
+          content: {
+            type: 'text',
+            text: 'PERM_OUTCOME:' + perm.outcome.outcome + ':' + (perm.outcome.optionId ?? ''),
+          },
+        },
+      });
+      return { stopReason: 'end_turn' };
+    }
+
+    if (text.includes('trigger-interactive-perm-reject-always')) {
+      const perm = await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc-safe-edit-ra',
+          title: 'joy_edit trim clip',
+          kind: 'edit',
+        },
+        options: [
+          { optionId: 'allow-1', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'reject-always-1', name: 'Deny always', kind: 'reject_always' },
+        ],
+      });
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: 'INTERACTIVE:' + perm.outcome.outcome + ':' + (perm.outcome.optionId ?? ''),
+          },
         },
       });
       return { stopReason: 'end_turn' };
@@ -621,7 +708,7 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     expect(fsReply).toContain('joy_edit');
     expect(fsUi.some((e) => e.kind === 'protected-file-rejected')).toBe(true);
 
-    // 2. Permission request targeting project.sqlite-wal -> auto-cancelled without prompting user
+    // 2. Permission request targeting project.sqlite-wal -> selects reject_once (NOT cancelled!) so turn continues cleanly
     const permStream: JoyCodeStreamEvent[] = [];
     const permUi: AcpBridgeUiEvent[] = [];
     await bridge.prompt(
@@ -643,7 +730,7 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       )
       .map((e) => e.text)
       .join('');
-    expect(permReply).toContain('PERM_OUTCOME:cancelled');
+    expect(permReply).toContain('PERM_OUTCOME:selected:deny');
     expect(permUi.some((e) => e.kind === 'permission-request')).toBe(false);
     expect(permUi.some((e) => e.kind === 'protected-file-rejected')).toBe(true);
   });
@@ -1786,5 +1873,345 @@ rl.on('line', (line) => {
     );
     expect(newProjRes.stopReason).toBe('end_turn');
     expect(newProjUiPerms.filter((e) => e.kind === 'permission-request')).toHaveLength(0);
+  });
+
+  it('selects reject_once / reject* on protected-storage and non-cancelled permission denials instead of cancelling the turn (P0 Empty Reply Fix #2)', async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpAgentScript(dir);
+
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [mockScript] }),
+    });
+    bridges.push(bridge);
+
+    // 1. Protected storage with only reject_always -> selects reject_always
+    const raStream: JoyCodeStreamEvent[] = [];
+    await bridge.prompt(
+      {
+        requestId: 'req-ra',
+        conversationId: 'conv-p0-fix2',
+        agentId: 'claude',
+        promptText: 'trigger-sqlite-perm-reject-always',
+      },
+      { publishStreamEvent: (ev) => raStream.push(ev) },
+    );
+    const raReply = raStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(raReply).toBe('PERM_OUTCOME:selected:deny-always');
+
+    // 2. Protected storage with NO reject option -> falls back to cancelled
+    const noRejStream: JoyCodeStreamEvent[] = [];
+    await bridge.prompt(
+      {
+        requestId: 'req-norej',
+        conversationId: 'conv-p0-fix2',
+        agentId: 'claude',
+        promptText: 'trigger-sqlite-perm-no-reject',
+      },
+      { publishStreamEvent: (ev) => noRejStream.push(ev) },
+    );
+    const noRejReply = noRejStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(noRejReply).toBe('PERM_OUTCOME:cancelled:');
+
+    // 3. Interactive denial when only reject_always exists -> selects reject_always instead of cancelling turn
+    const intStream: JoyCodeStreamEvent[] = [];
+    await bridge.prompt(
+      {
+        requestId: 'req-int-deny',
+        conversationId: 'conv-p0-fix2',
+        agentId: 'claude',
+        promptText: 'trigger-interactive-perm-reject-always',
+      },
+      {
+        publishStreamEvent: (ev) => intStream.push(ev),
+        publishUiEvent: (ev) => {
+          if (ev.kind === 'permission-request') {
+            void bridge.resolvePermission({
+              permissionId: ev.permissionId,
+              outcome: 'reject_once',
+            });
+          }
+        },
+      },
+    );
+    const intReply = intStream
+      .filter(
+        (e): e is Extract<JoyCodeStreamEvent, { type: 'part' }> =>
+          e.type === 'part' && e.kind === 'text',
+      )
+      .map((e) => e.text)
+      .join('');
+    expect(intReply).toBe('INTERACTIVE:selected:reject-always-1');
+  });
+
+  it('emits dailies-frame on proof tool calls and export-completed on verified exports during an active ACP turn', async () => {
+    const dir = makeTempDir();
+    const proofsDir = join(dir, 'proofs');
+    mkdirSync(proofsDir, { recursive: true });
+    const pngPath = join(proofsDir, 'sc1.png');
+    const pngHeader = Buffer.alloc(28);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngHeader, 0);
+    pngHeader.writeUInt32BE(13, 8);
+    pngHeader.write('IHDR', 12, 'ascii');
+    pngHeader.writeUInt32BE(1080, 16);
+    pngHeader.writeUInt32BE(1920, 20);
+    writeFileSync(pngPath, pngHeader);
+
+    const dailiesScript = join(dir, 'mock-dailies-agent.mjs');
+    writeFileSync(
+      dailiesScript,
+      `
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-dailies' } });
+  } else if (msg.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'sess-dailies',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-proof-1',
+          title: 'Write proof frame',
+          kind: 'edit',
+          status: 'completed',
+          locations: [{ path: ${JSON.stringify(pngPath)} }],
+        },
+      },
+    });
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'sess-dailies',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Proof captured.' },
+          },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, 80);
+  }
+});
+`,
+      'utf8',
+    );
+
+    const dailiesBroker = createAcpDailiesBroker();
+    const bridge = createJoyAcpBridge({
+      cwd: () => dir,
+      dailiesBroker,
+      resolveSpawnOverride: () => ({ command: process.execPath, args: [dailiesScript] }),
+    });
+    bridges.push(bridge);
+
+    const uiEvents: AcpBridgeUiEvent[] = [];
+    const promptPromise = bridge.prompt(
+      {
+        requestId: 'req-dailies-1',
+        conversationId: 'conv-dailies',
+        agentId: 'grok',
+        promptText: 'render proof',
+        bindingScope: {
+          catalogProjectId: 'proj-cat-1',
+          timelineProjectId: 'proj-tl-1',
+          sessionId: 'sess-1',
+        },
+      },
+      {
+        publishStreamEvent: () => {},
+        publishUiEvent: (ev) => {
+          uiEvents.push(ev);
+          if (ev.kind === 'tool-call') {
+            bridge.emitExportCompleted?.(
+              {
+                exportId: 'exp_AbCdEfGhIjKlMnOpQrStUvWx',
+                fileName: 'final.mp4',
+                bytes: 123456,
+                durationSec: 10.5,
+                width: 1080,
+                height: 1920,
+                fps: 30,
+              },
+              { projectId: 'proj-cat-1' },
+            );
+          }
+        },
+      },
+    );
+
+    const res = await promptPromise;
+    expect(res.stopReason).toBe('end_turn');
+    const dailyEv = uiEvents.find((e) => e.kind === 'dailies-frame');
+    expect(dailyEv).toMatchObject({
+      kind: 'dailies-frame',
+      conversationId: 'conv-dailies',
+      requestId: 'req-dailies-1',
+      displayName: 'sc1.png',
+      folderLabel: 'proofs',
+      width: 1080,
+      height: 1920,
+    });
+    const exportEv = uiEvents.find((e) => e.kind === 'export-completed');
+    expect(exportEv).toMatchObject({
+      kind: 'export-completed',
+      conversationId: 'conv-dailies',
+      requestId: 'req-dailies-1',
+      exportReceipt: {
+        exportId: 'exp_AbCdEfGhIjKlMnOpQrStUvWx',
+        fileName: 'final.mp4',
+      },
+    });
+  });
+
+  it('guards didStartLoadingHandlers and pageGeneration on did-start-navigation so subframe/in-place navigations never drop ACP streams (P0 Empty Reply Fix #1)', () => {
+    // 1. Source AST check on electron-entry.ts
+    const entrySource = readFileSync(
+      fileURLToPath(new URL('../electron-entry.ts', import.meta.url)),
+      'utf8',
+    );
+    const ast = ts.createSourceFile('electron-entry.ts', entrySource, ts.ScriptTarget.Latest, true);
+    let foundRawDidStartLoadingDispatch = false;
+    let foundMainFrameNavDispatch = false;
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'on' &&
+        node.arguments.length >= 2 &&
+        ts.isStringLiteral(node.arguments[0]!)
+      ) {
+        const eventName = node.arguments[0].text;
+        const handlerText = node.arguments[1]!.getText(ast);
+        if (eventName === 'did-start-loading' && handlerText.includes('didStartLoadingHandlers')) {
+          foundRawDidStartLoadingDispatch = true;
+        }
+        if (
+          eventName === 'did-start-navigation' &&
+          handlerText.includes('didStartLoadingHandlers') &&
+          handlerText.includes('isMainFrame') &&
+          handlerText.includes('isInPlace')
+        ) {
+          foundMainFrameNavDispatch = true;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ast);
+    expect(foundRawDidStartLoadingDispatch).toBe(false);
+    expect(foundMainFrameNavDispatch).toBe(true);
+
+    // 2. Behavioral verification: subframe / in-place / raw did-start-loading keep agentStreamPage & boundFrame alive;
+    //    only real top-level main-frame navigation replaces agentStreamPage and retires boundFrame.
+    const webContents = new EventEmitter();
+    const sentMessages: Array<{ channel: string; payload: unknown }> = [];
+    const mainFrame = {
+      routingId: 1,
+      url: 'joy-media-app://renderer/index.html',
+      send: (channel: string, payload: unknown) => {
+        sentMessages.push({ channel, payload });
+      },
+    };
+    const mockWin = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      webContents: Object.assign(webContents, {
+        id: 10,
+        mainFrame,
+        isDestroyed: () => false,
+        getURL: () => mainFrame.url,
+      }),
+    });
+
+    let agentStreamPage: object = {};
+    const didStartLoadingHandlers: Array<() => void> = [
+      () => {
+        agentStreamPage = {};
+      },
+    ];
+    mockWin.webContents.on(
+      'did-start-navigation',
+      (_event: unknown, _url: unknown, isInPlace: boolean, isMainFrame: boolean) => {
+        if (!isMainFrame || isInPlace) return;
+        for (const handler of didStartLoadingHandlers) handler();
+      },
+    );
+
+    const delivery = createTrustedMainWindowDelivery({
+      isShuttingDown: () => false,
+      packagedOnlyOrigins: true,
+    });
+    const handle = delivery.attachWindow(mockWin);
+    attachTelegramEditorWindowLifecycle({
+      win: {
+        on: (ev, listener) => mockWin.on(ev, listener),
+        webContents: {
+          on: (ev, listener) => {
+            if (ev === 'did-start-loading') return mockWin.webContents;
+            return mockWin.webContents.on(ev, listener);
+          },
+        },
+      },
+      handle,
+      delivery,
+      gateway: { unregisterEditor: () => {}, getStatus: () => ({}) },
+      statusEventChannel: 'tg-status',
+    });
+
+    const bound = delivery.bindMainFrame(
+      { sender: mockWin.webContents, senderFrame: mainFrame },
+      { expectedOrigin: 'joy-media-app://renderer', packagedOnlyOrigins: true },
+    )!;
+    const initialPage = agentStreamPage;
+
+    // Subframe <iframe srcdoc> mount fires did-start-loading + subframe did-start-navigation
+    mockWin.webContents.emit('did-start-loading');
+    mockWin.webContents.emit('did-start-navigation', {}, 'about:srcdoc', false, false);
+    // In-place hash/history update on main frame
+    mockWin.webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html#scene',
+      true,
+      true,
+    );
+
+    expect(agentStreamPage).toBe(initialPage);
+    expect(bound.send('joy-desktop-agent-stream-v1-event', { ok: true })).toBe(true);
+    expect(sentMessages).toHaveLength(1);
+
+    // Real top-level main-frame reload/navigation MUST replace agentStreamPage and retire boundFrame
+    mockWin.webContents.emit(
+      'did-start-navigation',
+      {},
+      'joy-media-app://renderer/index.html',
+      false,
+      true,
+    );
+    expect(agentStreamPage).not.toBe(initialPage);
+    expect(bound.send('joy-desktop-agent-stream-v1-event', { late: true })).toBe(false);
+    expect(sentMessages).toHaveLength(1);
   });
 });

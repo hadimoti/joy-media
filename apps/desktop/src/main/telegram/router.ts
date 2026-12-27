@@ -36,9 +36,11 @@ import {
   type Intent,
   type TelegramApprovalMode,
   type TelegramCallbackQuery,
+  type TelegramExportPreset,
   type TelegramInlineKeyboardButton,
   type TelegramMessage,
   type TelegramUpdate,
+  type VerifiedExportPathRef,
 } from './types.js';
 
 /** Telegram Bot API callback_data hard limit is 64 UTF-8 bytes. */
@@ -136,6 +138,20 @@ export interface TelegramRouterOptions {
   readonly delivery?: TelegramDeliveryService;
   readonly secretStore?: SecretStore;
   readonly getExtraSecrets?: () => readonly string[];
+  /** Returns verified export path refs from the current turn for safe basename replacement during outbound screening. */
+  readonly getVerifiedExports?: (bindingId?: string) => readonly VerifiedExportPathRef[];
+  /** Optional handler for `/export [encode|draft|master]` on an active bound `/rc` session. */
+  readonly onExportCommand?: (input: {
+    readonly bindingId: string;
+    readonly grantId: string;
+    readonly preset: TelegramExportPreset;
+    readonly chatId: string;
+  }) => Promise<{
+    readonly ok: boolean;
+    readonly delivered?: boolean;
+    readonly message?: string;
+    readonly disposition?: string;
+  }>;
   readonly getScope: () => RouterScope;
   readonly dispatchChannel: (request: ChannelRequest) => Promise<ChannelOutcome>;
   /** Notifies the gateway of a real main-originated prompt dispatch so remote ACP execution can be single-use authorized. */
@@ -373,7 +389,7 @@ function isSecretLikeInput(
 
 function formatSimpleHtmlNotice(plainText: string): string {
   return escapeTelegramHtml(plainText).replace(
-    /(^|[\s(])(\/(?:sessions|resume|status|approve|deny|model|effort|compact|compress|goal|plan|tasks|btw|queue|q|steer|s|context|usage|diff|jobs|history|title|branch|retry|undo|stop|detach|help|rc))\b/g,
+    /(^|[\s(])(\/(?:sessions|resume|status|approve|deny|model|effort|compact|compress|goal|plan|tasks|btw|queue|q|steer|s|context|usage|diff|jobs|history|title|branch|retry|undo|stop|detach|export|help|rc))\b/g,
     '$1<code>$2</code>',
   );
 }
@@ -388,6 +404,12 @@ export function createTelegramRouter(options: TelegramRouterOptions): TelegramRo
       ...(options.secretStore !== undefined ? { secretStore: options.secretStore } : {}),
       ...(options.getExtraSecrets !== undefined
         ? { getExtraSecrets: options.getExtraSecrets }
+        : {}),
+      ...(options.getVerifiedExports !== undefined
+        ? {
+            getVerifiedExports: () =>
+              options.getVerifiedExports!(options.recovery.getLiveBinding()?.bindingId),
+          }
         : {}),
     });
 
@@ -4011,6 +4033,81 @@ export function createTelegramRouter(options: TelegramRouterOptions): TelegramRo
         return { requestId, operationId, stage: 'delivered', disposition: 'undo-preview-timeline' };
       }
 
+      if (command === '/export') {
+        const rawPreset = restParts.length === 0 ? 'encode' : restParts[0]!.toLowerCase();
+        if (
+          restParts.length > 1 ||
+          (rawPreset !== 'encode' && rawPreset !== 'draft' && rawPreset !== 'master')
+        ) {
+          const usageText = 'Usage: /export [encode|draft|master]';
+          await delivery.sendNotice({
+            chatId,
+            text: usageText,
+            html: formatSimpleHtmlNotice(usageText),
+          });
+          return {
+            requestId,
+            operationId,
+            stage: 'rejected',
+            disposition: 'export-invalid-args',
+          };
+        }
+        const preset: TelegramExportPreset = rawPreset;
+        const binding = getValidLiveBinding(scope);
+        if (binding === undefined) {
+          const msg =
+            'No conversation is selected. Use /sessions to choose a shared conversation first.';
+          await delivery.sendNotice({ chatId, text: msg, html: formatSimpleHtmlNotice(msg) });
+          return {
+            requestId,
+            operationId,
+            stage: 'delivered',
+            disposition: 'export-no-binding',
+          };
+        }
+        if (options.onExportCommand === undefined) {
+          const msg =
+            'Remote export is not available for this desktop session. Export from JOY Media on desktop.';
+          await delivery.sendNotice({ chatId, text: msg, html: escapeTelegramHtml(msg) });
+          return {
+            requestId,
+            operationId,
+            stage: 'delivered',
+            disposition: 'export-runner-unavailable',
+            bindingId: binding.bindingId,
+            grantId: binding.grantId,
+          };
+        }
+        void delivery.sendTyping?.(chatId);
+        const exportOutcome = await options.onExportCommand({
+          bindingId: binding.bindingId,
+          grantId: binding.grantId,
+          preset,
+          chatId,
+        });
+        if (exportOutcome.message && exportOutcome.message.trim().length > 0) {
+          await delivery.sendNotice({
+            chatId,
+            text: exportOutcome.message,
+            html: formatSimpleHtmlNotice(exportOutcome.message),
+          });
+        }
+        return {
+          requestId,
+          operationId,
+          stage: exportOutcome.ok ? 'delivered' : 'rejected',
+          disposition:
+            exportOutcome.disposition ??
+            (exportOutcome.ok
+              ? exportOutcome.delivered
+                ? 'export-delivered'
+                : 'export-completed'
+              : 'export-failed'),
+          bindingId: binding.bindingId,
+          grantId: binding.grantId,
+        };
+      }
+
       // Unknown slash command: NEVER fall through to the prompt composer!
       const unknownText = 'Unknown command. Send /help to see all available JoyCode commands.';
       await delivery.sendNotice({
@@ -4157,10 +4254,12 @@ export function createTelegramRouter(options: TelegramRouterOptions): TelegramRo
       grantId: input.grantId,
     });
 
+    const verifiedExports = options.getVerifiedExports?.(input.bindingId);
     const delivered = await delivery.deliverReply({
       chatId: input.chatId,
       text: input.text,
       isStillAuthorized,
+      ...(verifiedExports !== undefined && verifiedExports.length > 0 ? { verifiedExports } : {}),
       onPartAck: (acked, total) => {
         options.onJournalProgress?.(input.updateId, {
           stage: 'reply-saved',

@@ -45,6 +45,7 @@ export interface EditorUiPreferencesV2 {
   readonly disclosures: Readonly<Record<string, boolean>>;
   readonly monitorPreview?: {
     readonly quality: PreviewQuality;
+    readonly showAgentStage?: boolean;
   };
   /** The Monitor's View menu (overlays, guides, background); per user, never project data. */
   readonly monitorView?: MonitorViewOptions;
@@ -220,6 +221,8 @@ function isEditorUiPreferencesV2(value: unknown): value is EditorUiPreferencesV2
         (value.monitorPreview.renderer === undefined ||
           value.monitorPreview.renderer === 'auto' ||
           value.monitorPreview.renderer === 'gpu-worker' ||
-          value.monitorPreview.renderer === 'local')))
+          value.monitorPreview.renderer === 'local') &&
+        (value.monitorPreview.showAgentStage === undefined ||
+          typeof value.monitorPreview.showAgentStage === 'boolean')))
   );
 }

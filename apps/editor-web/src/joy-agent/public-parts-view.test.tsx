@@ -475,4 +475,83 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
       vi.useRealTimers();
     }
   });
+
+  it('renders compact export attachment card calling window.joyDesktop.acpRevealExport and renders empty-reply fallback summary', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const revealSpy = vi.fn().mockResolvedValue({ ok: true });
+    const prevDesktop = (window as unknown as { joyDesktop?: unknown }).joyDesktop;
+    (window as unknown as { joyDesktop?: unknown }).joyDesktop = {
+      channels: [],
+      invoke: vi.fn(),
+      acpRevealExport: revealSpy,
+    };
+
+    try {
+      const turns: PublicConversationTurn[] = [
+        {
+          id: 'a-empty-tools',
+          role: 'assistant',
+          isLive: false,
+          completedTools: [
+            { id: 't1', label: 'Bash', status: 'completed' },
+            { id: 't2', label: 'joy_edit', status: 'completed' },
+          ],
+        },
+        {
+          id: 'a-export-only',
+          role: 'assistant',
+          isLive: false,
+          completedTools: [{ id: 't3', label: 'joy_render', status: 'completed' }],
+          exports: [
+            {
+              exportId: 'exp_reel_01',
+              fileName: 'project15-v123-final.mp4',
+              bytes: 19_293_798,
+              durationSec: 22,
+              width: 1080,
+              height: 1920,
+              fps: 30,
+            },
+          ],
+        },
+      ];
+
+      await act(async () => {
+        root.render(<PublicPartsConversationView turns={turns} />);
+      });
+
+      const renderedTurns = host.querySelectorAll('[data-testid="joy-public-turn"]');
+      expect(renderedTurns).toHaveLength(2);
+      expect(
+        renderedTurns[0]?.querySelector('[data-part-kind="empty-reply-fallback"]')?.textContent,
+      ).toBe('Completed 2 actions (no additional text reply).');
+      expect(
+        renderedTurns[1]?.querySelector('[data-part-kind="empty-reply-fallback"]')?.textContent,
+      ).toContain('Export ready: project15-v123-final.mp4');
+
+      const card = renderedTurns[1]?.querySelector('[data-testid="joy-export-attachment-card"]');
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain('project15-v123-final.mp4');
+      expect(card?.textContent).toContain('0:22 · 1080×1920 · 18.4 MB');
+
+      const revealBtn = card?.querySelector<HTMLButtonElement>(
+        'button.joy-public-export-reveal-btn',
+      );
+      expect(revealBtn?.textContent).toBe('Show in Folder');
+      await act(async () => {
+        revealBtn!.click();
+      });
+      expect(revealSpy).toHaveBeenCalledWith('exp_reel_01');
+    } finally {
+      if (prevDesktop === undefined) {
+        delete (window as unknown as { joyDesktop?: unknown }).joyDesktop;
+      } else {
+        (window as unknown as { joyDesktop?: unknown }).joyDesktop = prevDesktop;
+      }
+    }
+  });
 });

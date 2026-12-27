@@ -78,6 +78,17 @@ export type PublicTurnTimelineSegment =
       readonly tool: PublicToolPartItem;
     };
 
+export interface PublicExportReceiptItem {
+  readonly exportId: string;
+  readonly fileName: string;
+  readonly bytes: number;
+  readonly durationSec: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly createdAtMs?: number | undefined;
+}
+
 export type PublicConversationTurn =
   | {
       readonly id: string;
@@ -93,6 +104,7 @@ export type PublicConversationTurn =
       readonly completedTools?: readonly PublicToolPartItem[];
       readonly activeTool?: PublicToolPartItem;
       readonly timeline?: readonly PublicTurnTimelineSegment[];
+      readonly exports?: readonly PublicExportReceiptItem[];
       readonly workingElapsedSeconds?: number;
       readonly workingStartedAtMs?: number;
       readonly isLive?: boolean;
@@ -454,6 +466,141 @@ export const WorkingElapsedLabel = memo(function WorkingElapsedLabel({
   return <span className="joy-public-elapsed">{label}</span>;
 });
 
+/** Formats an export duration in seconds into `M:SS`. */
+export function formatExportDuration(durationSec: number): string {
+  const whole = Math.max(0, Math.round(Number.isFinite(durationSec) ? durationSec : 0));
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+/** Formats an export file size in bytes into a compact `XX.X MB` / `XXX KB` label. */
+export function formatExportBytes(bytes: number): string {
+  const safe = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
+  if (safe < 102_400) {
+    return `${Math.max(1, Math.round(safe / 1024))} KB`;
+  }
+  return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Concise honest fallback summary when an ACP turn finishes with completed
+ * tool actions or verified exports but zero streamed assistant text.
+ */
+export function formatEmptyAcpReplyFallback(
+  completedToolCount: number,
+  exports?: readonly PublicExportReceiptItem[],
+): string {
+  const count = Math.max(0, Math.floor(completedToolCount));
+  const actionLabel = count === 1 ? 'action' : 'actions';
+  if (exports !== undefined && exports.length > 0) {
+    const names = exports.map((item) => item.fileName).join(', ');
+    const prefix = exports.length === 1 ? 'Export ready' : 'Exports ready';
+    return count > 0
+      ? `${prefix}: ${names} (completed ${count} ${actionLabel}).`
+      : `${prefix}: ${names}.`;
+  }
+  return `Completed ${count} ${actionLabel} (no additional text reply).`;
+}
+
+function JoyExportAttachmentList({
+  exports: items,
+}: {
+  readonly exports: readonly PublicExportReceiptItem[];
+}) {
+  const [revealErrors, setRevealErrors] = useState<Readonly<Record<string, string>>>({});
+
+  const handleReveal = async (exportId: string) => {
+    const revealFn = typeof window !== 'undefined' ? window.joyDesktop?.acpRevealExport : undefined;
+    if (typeof revealFn !== 'function') return;
+    try {
+      const result = await revealFn(exportId);
+      if (result && result.ok === false) {
+        setRevealErrors((prev) => ({
+          ...prev,
+          [exportId]: redactPublicToolDetail(result.error) ?? 'Export file is no longer available.',
+        }));
+      } else {
+        setRevealErrors((prev) => {
+          if (prev[exportId] === undefined) return prev;
+          const next = { ...prev };
+          delete next[exportId];
+          return next;
+        });
+      }
+    } catch (error: unknown) {
+      setRevealErrors((prev) => ({
+        ...prev,
+        [exportId]:
+          redactPublicToolDetail(error instanceof Error ? error.message : String(error)) ??
+          'Unable to open folder.',
+      }));
+    }
+  };
+
+  return (
+    <div
+      className="joy-public-exports"
+      data-part-kind="export-attachments"
+      dir="ltr"
+      role="list"
+      aria-label="Verified exports"
+    >
+      {items.map((exp) => {
+        const metaLine = `${formatExportDuration(exp.durationSec)} · ${exp.width}×${exp.height} · ${formatExportBytes(exp.bytes)}`;
+        const err = revealErrors[exp.exportId];
+        return (
+          <div
+            key={exp.exportId}
+            className="joy-public-export-card"
+            data-testid="joy-export-attachment-card"
+            data-export-id={exp.exportId}
+            role="listitem"
+          >
+            <div className="joy-public-export-row">
+              <svg
+                className="joy-public-export-icon"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="2"
+                  y="3"
+                  width="12"
+                  height="10"
+                  rx="2"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                />
+                <path d="M6.75 6L10.25 8L6.75 10V6Z" fill="currentColor" />
+              </svg>
+              <div className="joy-public-export-info">
+                <span className="joy-public-export-name" title={exp.fileName}>
+                  {exp.fileName}
+                </span>
+                <span className="joy-public-export-meta">{metaLine}</span>
+              </div>
+              <button
+                type="button"
+                className="joy-public-export-reveal-btn"
+                onClick={() => void handleReveal(exp.exportId)}
+              >
+                Show in Folder
+              </button>
+            </div>
+            {err !== undefined && (
+              <div className="joy-public-export-error" role="alert" dir="auto">
+                {err}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function hasSanctionedReasoning(part: PublicReasoningSummaryPart | undefined): boolean {
   return part !== undefined && part.summary.trim().length > 0;
 }
@@ -486,8 +633,23 @@ export const InlinePublicAssistantTurn = memo(function InlinePublicAssistantTurn
   const reasoningKey = `${turn.id}:reasoning`;
   const toolsKey = `${turn.id}:tools`;
   const completedTools = turn.completedTools ?? [];
+  const exportReceipts = turn.exports ?? [];
   const taskSteps = buildLiveTaskSteps(turn.steps, completedTools, turn.activeTool, turn.isLive);
   const showInlineWorking = turn.isLive === true && turn.activeTool === undefined;
+  const hasTimelineProse =
+    turn.timeline !== undefined &&
+    turn.timeline.some((seg) => seg.kind === 'prose' && seg.text.trim().length > 0);
+  const hasDirectText = turn.text !== undefined && turn.text.trim().length > 0;
+  const hasErrorText = turn.errorMessage !== undefined && turn.errorMessage.trim().length > 0;
+  const emptyReplyFallbackText =
+    !turn.isLive &&
+    !hasDirectText &&
+    !hasTimelineProse &&
+    !hasErrorText &&
+    (completedTools.length > 0 || exportReceipts.length > 0)
+      ? formatEmptyAcpReplyFallback(completedTools.length, exportReceipts)
+      : undefined;
+  const footerCopyText = hasDirectText ? turn.text : emptyReplyFallbackText;
 
   return (
     <div
@@ -712,17 +874,29 @@ export const InlinePublicAssistantTurn = memo(function InlinePublicAssistantTurn
           });
         }
         return (
-          turn.text !== undefined &&
-          turn.text.trim().length > 0 && (
-            <div className="joy-public-assistant-prose" dir="auto">
-              <JoyCodeMarkdown
-                text={turn.text}
-                lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
-              />
-            </div>
-          )
+          <>
+            {hasDirectText && turn.text !== undefined && (
+              <div className="joy-public-assistant-prose" dir="auto">
+                <JoyCodeMarkdown
+                  text={turn.text}
+                  lang={/[\u0600-\u06ff]/u.test(turn.text) ? 'fa' : undefined}
+                />
+              </div>
+            )}
+            {emptyReplyFallbackText !== undefined && (
+              <div
+                className="joy-public-assistant-prose joy-public-fallback-summary"
+                data-part-kind="empty-reply-fallback"
+                dir="auto"
+              >
+                <p className="joy-md-p">{emptyReplyFallbackText}</p>
+              </div>
+            )}
+          </>
         );
       })()}
+
+      {exportReceipts.length > 0 && <JoyExportAttachmentList exports={exportReceipts} />}
 
       {turn.activeTool &&
         (() => {
@@ -797,10 +971,10 @@ export const InlinePublicAssistantTurn = memo(function InlinePublicAssistantTurn
         </div>
       )}
 
-      {!turn.isLive && turn.text !== undefined && turn.text.trim().length > 0 && (
+      {!turn.isLive && footerCopyText !== undefined && footerCopyText.trim().length > 0 && (
         <JoyAssistantTurnFooter
           turnId={turn.id}
-          text={turn.text}
+          text={footerCopyText}
           createdAt={turn.createdAt}
           onBranch={turn.onBranch}
           branchDisabled={turn.branchDisabled}

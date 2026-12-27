@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -269,6 +271,9 @@ import { AgentTimelineOverlay, hasRenderableAgentTimelineOverlay } from './Agent
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
 import { diffAgentTimeline, type AgentPreviewTimeline } from './agent-timeline-preview.js';
 const DRAG_THRESHOLD_PX = 4;
+const LazyTimelineAgentWhisper = lazy(() =>
+  import('./monitor/MonitorAgentStage.js').then((mod) => ({ default: mod.TimelineAgentWhisper })),
+);
 
 /** History entries name a clip by its media name, never by its id. */
 /** The outcome of a clip or group move: where every clip lands, or why it is refused. */
@@ -3697,10 +3702,7 @@ export function TimelinePanel({
       const audioTracks = composition.tracks.filter(
         (track) => timelineTrackFamily(track, elementKinds) === 'audio',
       );
-      const maxAudioOrder = audioTracks.reduce(
-        (max, track) => Math.max(max, track.order),
-        -1,
-      );
+      const maxAudioOrder = audioTracks.reduce((max, track) => Math.max(max, track.order), -1);
       onDispatch({
         label: 'Add audio track',
         commands: [
@@ -5997,6 +5999,18 @@ export function TimelinePanel({
                   aria-hidden="true"
                 />
               )}
+              {agentPreviewSurfaceVisible &&
+                activeCompositionId === project.rootCompositionId &&
+                Object.values(project.compositions).every((entry) =>
+                  entry.tracks.every((track) => track.clips.length === 0),
+                ) && (
+                  <Suspense fallback={null}>
+                    <LazyTimelineAgentWhisper
+                      timelineProjectId={project.id}
+                      catalogProjectId={panelContext?.joyAgentRunProjectId}
+                    />
+                  </Suspense>
+                )}
               {visualRunwayNeeded && (
                 <TimelineRunway
                   family="visual"

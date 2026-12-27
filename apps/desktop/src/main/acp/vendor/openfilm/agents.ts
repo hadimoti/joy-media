@@ -2056,6 +2056,24 @@ export function allowOption(params: {
   );
 }
 
+export function rejectOption(params: {
+  options?: readonly { kind?: string; optionId?: string }[];
+}): string | null {
+  const options = Array.isArray(params?.options) ? params.options : [];
+  const chosen =
+    options.find(
+      (o) => o?.kind === 'reject_once' && typeof o.optionId === 'string' && o.optionId.length > 0,
+    ) ??
+    options.find(
+      (o) =>
+        typeof o?.kind === 'string' &&
+        o.kind.startsWith('reject') &&
+        typeof o.optionId === 'string' &&
+        o.optionId.length > 0,
+    );
+  return chosen?.optionId ?? null;
+}
+
 export interface AcpConfigOption {
   readonly id: string;
   readonly name: string;
@@ -2528,7 +2546,12 @@ export class AgentSession {
               target: protectedTarget,
               reason: PROTECTED_PROJECT_FILE_GUIDANCE,
             });
-            return { outcome: { outcome: 'cancelled' } };
+            const rejectId = rejectOption(
+              params as { options?: readonly { kind?: string; optionId?: string }[] },
+            );
+            return rejectId
+              ? { outcome: { outcome: 'selected', optionId: rejectId } }
+              : { outcome: { outcome: 'cancelled' } };
           }
           const optionId =
             this.opts.onPermission !== undefined
@@ -2537,7 +2560,9 @@ export class AgentSession {
                 ? allowOption(
                     params as { options?: readonly { kind?: string; optionId: string }[] },
                   )
-                : null;
+                : rejectOption(
+                    params as { options?: readonly { kind?: string; optionId?: string }[] },
+                  );
           return optionId
             ? { outcome: { outcome: 'selected', optionId } }
             : { outcome: { outcome: 'cancelled' } };

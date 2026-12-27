@@ -187,6 +187,15 @@ export const JOYCODE_TELEGRAM_COMMAND_SPECS: readonly JoyCodeTelegramCommandSpec
       'Cancels the active Telegram turn, stops owned coding jobs, cancels pending proposals, and pauses goal continuation.',
     inMenu: true,
   },
+  {
+    command: 'export',
+    category: 'Goal & Flow',
+    description: 'Render and send an MP4 export of the active project',
+    usage: '/export [encode|draft|master]',
+    detail:
+      'Renders the bound desktop project into a verified MP4 in its exports folder and delivers it to this chat (auto-compressing a preview if larger than 49 MB).',
+    inMenu: true,
+  },
 
   // Approvals
   {

@@ -61,6 +61,13 @@ function editorChunk(id: string): string | undefined {
   // Keep the worker bridge and shared geometry independent of panel modules
   // that consume Monitor utilities (Color, Audio and Inspector).
   if (
+    /\/apps\/editor-web\/src\/(monitor\/MonitorAgentStage|joy-agent\/acp-monitor-stage-model)\.[jt]sx?$/.test(
+      moduleId,
+    ) ||
+    moduleId.endsWith('/apps/editor-web/src/monitor/MonitorAgentStage.css')
+  )
+    return 'joy-monitor-stage';
+  if (
     /\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(
       moduleId,
     )

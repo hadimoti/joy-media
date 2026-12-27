@@ -54,6 +54,11 @@ import {
   isCliStreamAgentId,
   type CliStreamSpawnAuditInfo,
 } from './cli-stream-adapter.js';
+import type { AcpDailiesBroker, AcpDailyFrameEvent } from './acp-dailies-broker.js';
+import type { AcpExportReceipt } from './verified-export-registry.js';
+
+export type { AcpDailyFrameEvent, AcpDailySourceKind } from './acp-dailies-broker.js';
+export type { AcpExportReceipt } from './verified-export-registry.js';
 
 export type {
   AcpAdapterKind,
@@ -247,6 +252,13 @@ export type AcpBridgeUiEvent =
       readonly kind: 'live-project-head-updated';
       readonly projectId: string;
       readonly revision: string;
+    }
+  | AcpDailyFrameEvent
+  | {
+      readonly kind: 'export-completed';
+      readonly conversationId: string;
+      readonly requestId: string;
+      readonly exportReceipt: AcpExportReceipt;
     };
 
 export interface AcpPromptStreamSink {
@@ -267,6 +279,7 @@ export interface JoyAcpBridgeOptions {
       }) => string | undefined)
     | undefined;
   readonly liveMcpBridge?: (() => JoyLiveMcpBridge | undefined) | undefined;
+  readonly dailiesBroker?: AcpDailiesBroker | undefined;
   readonly acpBindings?: AcpBindingStore | undefined;
   readonly profileId?: (() => string) | undefined;
   readonly systemGuidance?: string | undefined;
@@ -319,6 +332,19 @@ export interface JoyAcpBridge {
   ): Promise<AcpBindingInspectionResult>;
   runRemotePlanOnlyPrompt(request: AcpRemotePromptRequest): Promise<AcpRemotePromptResult>;
   cancelRemotePrompt(request: AcpRemoteCancelRequest): Promise<{ readonly cancelled: boolean }>;
+  emitExportCompleted?(
+    exportReceipt: AcpExportReceipt,
+    scope?: { readonly projectId?: string | undefined },
+  ): boolean;
+  getActiveTurnScope?():
+    | {
+        readonly conversationId: string;
+        readonly requestId: string;
+        readonly catalogProjectId?: string | undefined;
+        readonly timelineProjectId?: string | undefined;
+        readonly sessionId?: string | undefined;
+      }
+    | undefined;
   dispose(): void;
 }
 
@@ -773,6 +799,8 @@ interface ConversationSessionEntry {
   activeSink: AcpPromptStreamSink | null;
   activeIdentity: JoyCodeStreamIdentity | null;
   activeRequestId: string | null;
+  activeBindingScope: AcpConversationBindingScope | null;
+  activeTurnStartedAtMs: number;
   autoApprove: boolean;
   writeApprovalPolicy: 'staged-proposal' | 'auto-apply-reversible';
   readonly lastAppliedConfigOptions: Map<string, string>;
@@ -831,18 +859,31 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
 
   const isSafeReadOnlyToolPermission = (toolCall: Record<string, unknown>): boolean => {
     const kind = String(toolCall['kind'] ?? '').toLowerCase();
-    const rawName = String(toolCall['name'] ?? '').trim().toLowerCase();
-    const title = String(toolCall['title'] ?? '').trim().toLowerCase();
+    const rawName = String(toolCall['name'] ?? '')
+      .trim()
+      .toLowerCase();
+    const title = String(toolCall['title'] ?? '')
+      .trim()
+      .toLowerCase();
     const normalizedName = rawName.replace(/^.*\//u, '');
-    if (/(?:write|edit|delete|remove|run|exec|shell|bash|command|terminal|patch|create|move)/iu.test(kind)) {
+    if (
+      /(?:write|edit|delete|remove|run|exec|shell|bash|command|terminal|patch|create|move)/iu.test(
+        kind,
+      )
+    ) {
       return false;
     }
-    if (/(?:write|edit|delete|remove|run_command|bash|shell|exec|patch|rm\b)/iu.test(normalizedName)) {
+    if (
+      /(?:write|edit|delete|remove|run_command|bash|shell|exec|patch|rm\b)/iu.test(normalizedName)
+    ) {
       return false;
     }
     if (kind === 'read' || kind === 'search') return true;
     if (normalizedName.length > 0 && READ_ONLY_ACP_TOOL_NAMES.has(normalizedName)) return true;
-    if (/^(?:read|view|list|search|inspect|glob|grep)\b/iu.test(title) && !/\b(?:write|edit|run|delete)\b/iu.test(title)) {
+    if (
+      /^(?:read|view|list|search|inspect|glob|grep)\b/iu.test(title) &&
+      !/\b(?:write|edit|run|delete)\b/iu.test(title)
+    ) {
       return true;
     }
     return false;
@@ -1089,6 +1130,25 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         requestId,
         toolCall: record,
       });
+      if (options.dailiesBroker && entry.inFlight && !entry.cancelled) {
+        const targetSink = entry.activeSink;
+        const turnStartedAtMs = entry.activeTurnStartedAtMs;
+        void options.dailiesBroker
+          .inspectToolCall({
+            conversationId: entry.conversationId,
+            requestId,
+            workspaceCwd: entry.workspaceCwd,
+            turnStartedAtMs,
+            toolCall: record,
+          })
+          .then((frames) => {
+            if (!targetSink || entry.cancelled) return;
+            for (const frame of frames) {
+              targetSink.publishUiEvent?.(frame);
+            }
+          })
+          .catch(() => undefined);
+      }
       return;
     }
 
@@ -1135,6 +1195,25 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         requestId,
         toolCall: updated,
       });
+      if (options.dailiesBroker && entry.inFlight && !entry.cancelled) {
+        const targetSink = entry.activeSink;
+        const turnStartedAtMs = entry.activeTurnStartedAtMs;
+        void options.dailiesBroker
+          .inspectToolCall({
+            conversationId: entry.conversationId,
+            requestId,
+            workspaceCwd: entry.workspaceCwd,
+            turnStartedAtMs,
+            toolCall: updated,
+          })
+          .then((frames) => {
+            if (!targetSink || entry.cancelled) return;
+            for (const frame of frames) {
+              targetSink.publishUiEvent?.(frame);
+            }
+          })
+          .catch(() => undefined);
+      }
       return;
     }
 
@@ -1400,6 +1479,8 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         activeSink: null,
         activeIdentity: null,
         activeRequestId: null,
+        activeBindingScope: null,
+        activeTurnStartedAtMs: 0,
         autoApprove: resolvedAutoApprove,
         writeApprovalPolicy:
           writePolicyByConversation.get(conversationId) ??
@@ -1840,6 +1921,8 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       entry.activeSink = sink;
       entry.activeIdentity = identity;
       entry.activeRequestId = request.requestId;
+      entry.activeBindingScope = bindingScope ?? null;
+      entry.activeTurnStartedAtMs = Date.now();
       if (request.autoApprove !== undefined) {
         autoApproveByConversation.set(request.conversationId, request.autoApprove);
         entry.autoApprove = request.autoApprove;
@@ -2027,6 +2110,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         entry.activeSink = null;
         entry.activeIdentity = null;
         entry.activeRequestId = null;
+        entry.activeBindingScope = null;
       }
     },
 
@@ -2828,7 +2912,9 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
           pending.options[0];
         pending.resolve(allow?.optionId ?? null);
       } else {
-        const reject = pending.options.find((o) => o.kind === 'reject_once');
+        const reject =
+          pending.options.find((o) => o.kind === 'reject_once' && o.optionId.length > 0) ??
+          pending.options.find((o) => o.kind.startsWith('reject') && o.optionId.length > 0);
         pending.resolve(reject?.optionId ?? null);
       }
     },
@@ -2921,6 +3007,63 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
       });
     },
 
+    emitExportCompleted(
+      exportReceipt: AcpExportReceipt,
+      scope?: { readonly projectId?: string | undefined },
+    ): boolean {
+      const targetProjectId = scope?.projectId;
+      let targetEntry: ConversationSessionEntry | undefined;
+      for (const entry of conversations.values()) {
+        if (!entry.inFlight || !entry.activeSink || entry.cancelled) continue;
+        if (
+          targetProjectId &&
+          entry.activeBindingScope &&
+          entry.activeBindingScope.catalogProjectId !== targetProjectId &&
+          entry.activeBindingScope.timelineProjectId !== targetProjectId
+        ) {
+          continue;
+        }
+        targetEntry = entry;
+        break;
+      }
+      if (!targetEntry) {
+        for (const entry of conversations.values()) {
+          if (entry.inFlight && entry.activeSink && !entry.cancelled) {
+            targetEntry = entry;
+            break;
+          }
+        }
+      }
+      if (!targetEntry) return false;
+      emitUi(targetEntry, {
+        kind: 'export-completed',
+        conversationId: targetEntry.conversationId,
+        requestId: targetEntry.activeRequestId ?? 'acp-req',
+        exportReceipt,
+      });
+      return true;
+    },
+
+    getActiveTurnScope() {
+      for (const entry of conversations.values()) {
+        if (!entry.inFlight || entry.cancelled) continue;
+        return {
+          conversationId: entry.conversationId,
+          requestId: entry.activeRequestId ?? 'acp-req',
+          ...(entry.activeBindingScope?.catalogProjectId
+            ? { catalogProjectId: entry.activeBindingScope.catalogProjectId }
+            : {}),
+          ...(entry.activeBindingScope?.timelineProjectId
+            ? { timelineProjectId: entry.activeBindingScope.timelineProjectId }
+            : {}),
+          ...(entry.activeBindingScope?.sessionId
+            ? { sessionId: entry.activeBindingScope.sessionId }
+            : {}),
+        };
+      }
+      return undefined;
+    },
+
     dispose(): void {
       for (const [permId, perm] of pendingPermissions) {
         pendingPermissions.delete(permId);
@@ -2937,6 +3080,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         conversations.delete(conversationId);
         entry.session.close({ now: true });
       }
+      options.dailiesBroker?.dispose();
     },
   };
 }

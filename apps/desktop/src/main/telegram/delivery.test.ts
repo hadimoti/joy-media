@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   FALLBACK_DESKTOP_REPLY,
   MAX_TELEGRAM_PART_UTF16,
+  sanitizeVerifiedExportPaths,
   screenOutboundTelegramText,
   splitTelegramReplyText,
   createTelegramDeliveryService,
@@ -36,6 +37,63 @@ describe('screenOutboundTelegramText', () => {
       expect(result.safe).toBe(false);
       expect(result.text).toBe(FALLBACK_DESKTOP_REPLY);
     }
+  });
+
+  it('replaces ONLY exact verified export paths with their basename while keeping arbitrary or sensitive local paths 100% fail-closed', () => {
+    const verified = [
+      {
+        canonicalOutputPath: 'E:\\Exports\\project15-v123-final.mp4',
+        fileName: 'project15-v123-final.mp4',
+      },
+    ];
+
+    // Exact Windows path, forward-slash path, lowercase drive, backticked, bold, and file:/// URL
+    const summaryReply = [
+      'Render complete! Exported 1080x1920 30fps master to E:\\Exports\\project15-v123-final.mp4.',
+      'Also checked `e:/Exports/project15-v123-final.mp4` and **E:\\Exports\\project15-v123-final.mp4**.',
+      'Link: (file:///E:/Exports/project15-v123-final.mp4)',
+    ].join('\n');
+
+    const screened = screenOutboundTelegramText(summaryReply, { verifiedExports: verified });
+    expect(screened.safe).toBe(true);
+    expect(screened.text).toContain('Render complete! Exported 1080x1920 30fps master');
+    expect(screened.text).toContain('`project15-v123-final.mp4`');
+    expect(screened.text).not.toContain('E:\\Exports');
+    expect(screened.text).not.toContain('e:/Exports');
+    expect(screened.text).not.toContain('file:///');
+
+    // Arbitrary local path alongside a verified export MUST STILL fail closed!
+    const mixedWithArbitrary = screenOutboundTelegramText(
+      'Exported E:\\Exports\\project15-v123-final.mp4 from source D:\\Private\\raw-footage.mov',
+      { verifiedExports: verified },
+    );
+    expect(mixedWithArbitrary.safe).toBe(false);
+    expect(mixedWithArbitrary.text).toBe(FALLBACK_DESKTOP_REPLY);
+
+    // Prefix/suffix extension spoofing MUST NOT be replaced and MUST fail closed!
+    const suffixSpoof = screenOutboundTelegramText(
+      'Check E:\\Exports\\project15-v123-final.mp4.bak or E:\\Exports\\project15-v123-final.mp4\\secret.txt',
+      { verifiedExports: verified },
+    );
+    expect(suffixSpoof.safe).toBe(false);
+    expect(suffixSpoof.text).toBe(FALLBACK_DESKTOP_REPLY);
+
+    // Secrets alongside a verified export MUST STILL fail closed!
+    const secretAlongsideVerified = screenOutboundTelegramText(
+      'Saved E:\\Exports\\project15-v123-final.mp4 with key sk-proj-abcdef0123456789abcdef012345',
+      { verifiedExports: verified },
+    );
+    expect(secretAlongsideVerified.safe).toBe(false);
+    expect(secretAlongsideVerified.text).toBe(FALLBACK_DESKTOP_REPLY);
+
+    // HTML mode preserves <code> wrapper cleanly without injecting backticks
+    expect(
+      sanitizeVerifiedExportPaths(
+        '<b>Saved</b> <code>E:\\Exports\\project15-v123-final.mp4</code>',
+        verified,
+        { wrapBackticks: false },
+      ),
+    ).toBe('<b>Saved</b> <code>project15-v123-final.mp4</code>');
   });
 });
 
@@ -310,5 +368,37 @@ describe('TelegramDeliveryService', () => {
     }
     expect(sentPayloads[1]?.text).toBe(FALLBACK_DESKTOP_REPLY);
     expect(sentPayloads[1]?.replyMarkup).toBeUndefined();
+  });
+
+  it('deliverReply preserves Joy Code summary when verifiedExports is supplied via options or per-call input', async () => {
+    const sentTexts: string[] = [];
+    const bot = makeFakeBotClient({
+      sendMessage: vi.fn(async (opts) => {
+        sentTexts.push(opts.text);
+        return { messageId: 700 + sentTexts.length, date: 1734740600, chatId: opts.chatId };
+      }),
+    });
+    const delivery = createTelegramDeliveryService({
+      botClient: bot,
+      isTransferAllowed: () => true,
+      getVerifiedExports: () => [
+        {
+          canonicalOutputPath: 'E:\\Exports\\reel-v123.mp4',
+          fileName: 'reel-v123.mp4',
+        },
+      ],
+    });
+
+    const res = await delivery.deliverReply({
+      chatId: '998877',
+      text: 'All 4 scenes rendered cleanly to E:\\Exports\\reel-v123.mp4 (1080x1920, 30fps).',
+      isStillAuthorized: () => true,
+    });
+    expect(res.status).toBe('delivered');
+    expect(res.substitutedFallback).toBe(false);
+    expect(res.screenedText).toContain('`reel-v123.mp4`');
+    expect(res.screenedText).not.toContain('E:\\Exports');
+    expect(sentTexts[0]).toContain('reel-v123.mp4');
+    expect(sentTexts[0]).not.toBe(FALLBACK_DESKTOP_REPLY);
   });
 });

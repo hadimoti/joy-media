@@ -93,6 +93,11 @@ import {
   isElectronObjectDestroyedError,
 } from './trusted-window-delivery.js';
 import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
+import { createAcpDailiesBroker, handleAcpPeekProtocolRequest } from './acp/acp-dailies-broker.js';
+import {
+  createVerifiedExportRegistry,
+  type VerifiedExportRecord,
+} from './acp/verified-export-registry.js';
 import {
   attachDesktopSkillWindowLifecycle,
   createLiveProjectHeadRpcExecutor,
@@ -101,6 +106,7 @@ import {
   startJoyLiveMcpBridge,
   type DesktopSkillWindowLifecycle,
   type JoyLiveMcpBridge,
+  type LiveHeadlessRenderInput,
   type LiveProjectHeadLike,
 } from './acp/joy-live-mcp-bridge.js';
 import { createDesktopSkillCoordinator } from './agent-skill-session.js';
@@ -180,6 +186,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const isDev = !app.isPackaged && process.env['NODE_ENV'] !== 'production';
 const DROP_FILES_ENDPOINT = 'joy-desktop-drop-files';
 const DROPPED_IMPORT_PROGRESS_CHANNEL = 'joy-desktop-dropped-import-progress';
+const ACP_REVEAL_EXPORT_CHANNEL = 'joy-desktop-acp-reveal-export';
 
 /**
  * The JOY brand mark for the loading pages (undefined when no copy is found, so the page shows the wordmark alone).
@@ -338,6 +345,16 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
+  {
+    scheme: 'joy-acp-peek',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
 ]);
 
 const renderArgument = process.argv.find((arg) => arg.startsWith(HEADLESS_RENDER_ARGUMENT));
@@ -420,7 +437,67 @@ if (invalidManagedProfile) {
     forbiddenRoots: [app.getAppPath(), process.resourcesPath, process.cwd()],
   });
   const acpBridgeHolder: { current?: ReturnType<typeof createJoyAcpBridge> } = {};
+  const verifiedExportRegistry = createVerifiedExportRegistry();
+  const dailiesBroker = createAcpDailiesBroker({
+    appHomes: [app.getPath('userData'), join(app.getPath('home'), '.joy-media')],
+    assetLibraryDirs: () => localDatabase.getAssetLibraryDirectories(),
+  });
+  const verifiedRenderHolder: {
+    current?: (
+      input: LiveHeadlessRenderInput,
+      options?: { readonly skipAutoTelegramDelivery?: boolean },
+    ) => Promise<{
+      readonly result: Awaited<ReturnType<typeof executeNativeLiveHeadlessRender>>;
+      readonly record: VerifiedExportRecord;
+    }>;
+  } = {};
+  const telegramExportHooks = {
+    runHeadlessExport: async (input: {
+      readonly profileId: string;
+      readonly catalogProjectId: string;
+      readonly projectId: string;
+      readonly sessionId: string;
+      readonly profile: 'encode' | 'draft' | 'master';
+      readonly suggestedFileName: string;
+      readonly signal?: AbortSignal | undefined;
+    }): Promise<VerifiedExportRecord> => {
+      if (!verifiedRenderHolder.current) {
+        throw new Error('Desktop export runner is not ready yet.');
+      }
+      const targetProjectId = input.catalogProjectId || input.projectId;
+      const folderRoot =
+        resolveBoundProjectFolderRoot(input.catalogProjectId) ??
+        resolveBoundProjectFolderRoot(input.projectId);
+      if (!folderRoot) {
+        throw new Error('No bound project folder is available for export.');
+      }
+      const rawName = path
+        .basename(input.suggestedFileName || 'joy-export.mp4')
+        .replace(/[^A-Za-z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const baseName = rawName.length > 0 ? rawName : `joy-export-${Date.now()}`;
+      const safeFileName = baseName.toLowerCase().endsWith('.mp4') ? baseName : `${baseName}.mp4`;
+      const outputPath = join(dirname(folderRoot), 'exports', safeFileName);
+      const { record } = await verifiedRenderHolder.current(
+        {
+          projectId: targetProjectId,
+          folderRoot,
+          outputPath,
+          profile: input.profile,
+          signal: input.signal ?? new AbortController().signal,
+        },
+        { skipAutoTelegramDelivery: true },
+      );
+      return record;
+    },
+    listVerifiedExports: () =>
+      verifiedExportRegistry.listRecentRecords(16).map((record) => ({
+        canonicalOutputPath: record.canonicalOutputPath,
+        fileName: record.fileName,
+      })),
+  };
   const telegramGateway = createTelegramGateway({
+    ...telegramExportHooks,
     profileId: telegramProfileId,
     stateStore: localDatabase.telegramState,
     secretStore,
@@ -1088,6 +1165,58 @@ if (invalidManagedProfile) {
   });
   let skillWindowLifecycle: DesktopSkillWindowLifecycle | undefined;
   let liveMcpBridge: JoyLiveMcpBridge | undefined;
+  verifiedRenderHolder.current = async (input, renderOpts) => {
+    const result = await executeNativeLiveHeadlessRender(input, {
+      databasePath: paths.databaseFile,
+      readHead: async (targetProjectId) => {
+        const head = (await folderPorts.heads.readHead(targetProjectId)) as unknown as
+          LiveProjectHeadLike | undefined;
+        return head && head.bundle
+          ? { projectId: targetProjectId, revision: head.revision, bundle: head.bundle }
+          : undefined;
+      },
+      resolveElectronLaunch: () => ({
+        command: process.execPath,
+        prefixArgs: app.isPackaged
+          ? []
+          : [path.resolve(dirname(fileURLToPath(import.meta.url)), '../..')],
+      }),
+      tempRoot: app.getPath('temp'),
+    });
+    const { record, receipt } = verifiedExportRegistry.registerVerifiedExport({
+      outputPath: result.outputPath,
+      bytes: result.bytes,
+      durationSec: result.durationSec,
+      width: result.width,
+      height: result.height,
+      fps: result.fps,
+    });
+    const activeTurnScope = acpBridgeHolder.current?.getActiveTurnScope?.();
+    acpBridgeHolder.current?.emitExportCompleted?.(receipt, { projectId: input.projectId });
+    if (renderOpts?.skipAutoTelegramDelivery !== true) {
+      const deliverableGateway = telegramGateway as typeof telegramGateway & {
+        deliverVerifiedExport?: (deliveryInput: {
+          readonly profileId?: string | undefined;
+          readonly catalogProjectId?: string | undefined;
+          readonly projectId: string;
+          readonly sessionId?: string | undefined;
+          readonly record: VerifiedExportRecord;
+        }) => Promise<unknown>;
+      };
+      if (typeof deliverableGateway.deliverVerifiedExport === 'function') {
+        void deliverableGateway
+          .deliverVerifiedExport({
+            profileId: telegramProfileId,
+            catalogProjectId: activeTurnScope?.catalogProjectId ?? input.projectId,
+            projectId: activeTurnScope?.timelineProjectId ?? input.projectId,
+            ...(activeTurnScope?.sessionId ? { sessionId: activeTurnScope.sessionId } : {}),
+            record,
+          })
+          .catch(() => undefined);
+      }
+    }
+    return { result, record };
+  };
   const liveRpc = createLiveProjectHeadRpcExecutor({
     coordinator: acpSkillCoordinator,
     projectsRoot: configuredProjectsRoot ?? null,
@@ -1135,24 +1264,10 @@ if (invalidManagedProfile) {
         restoreStream: (targetProjectId, request, mode) =>
           folderControl.restoreStream(targetProjectId, request, mode),
       }),
-    runHeadlessRender: (input) =>
-      executeNativeLiveHeadlessRender(input, {
-        databasePath: paths.databaseFile,
-        readHead: async (targetProjectId) => {
-          const head = (await folderPorts.heads.readHead(targetProjectId)) as unknown as
-            LiveProjectHeadLike | undefined;
-          return head && head.bundle
-            ? { projectId: targetProjectId, revision: head.revision, bundle: head.bundle }
-            : undefined;
-        },
-        resolveElectronLaunch: () => ({
-          command: process.execPath,
-          prefixArgs: app.isPackaged
-            ? []
-            : [path.resolve(dirname(fileURLToPath(import.meta.url)), '../..')],
-        }),
-        tempRoot: app.getPath('temp'),
-      }),
+    runHeadlessRender: async (input) => {
+      const { result } = await verifiedRenderHolder.current!(input);
+      return result;
+    },
     registerLocalAsset: (asset, filePath) => {
       localDatabase.localAssets.registerStored(asset as never, filePath);
     },
@@ -1171,6 +1286,7 @@ if (invalidManagedProfile) {
     appHomes: [app.getPath('userData')],
     acpBindings: localDatabase.acpBindings,
     profileId: () => telegramProfileId,
+    dailiesBroker,
     projectDirs: () => {
       if (cachedProjectDirs !== null) return cachedProjectDirs;
       const dirs = configuredProjectsRoot ? [configuredProjectsRoot] : [];
@@ -1321,6 +1437,25 @@ if (invalidManagedProfile) {
       isProfileSettingsMainFrame(event, mainWindow) &&
       writeSupportReport(report, clipboard),
   }));
+
+  ipcMain.handle(ACP_REVEAL_EXPORT_CHANNEL, (event, exportId: unknown) => {
+    if (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)) {
+      return { ok: false, error: 'Blocked IPC request.' };
+    }
+    const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
+    if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin, !isDev)) {
+      return { ok: false, error: 'Blocked IPC request.' };
+    }
+    if (typeof exportId !== 'string') {
+      return { ok: false, error: 'Invalid export reference.' };
+    }
+    const verified = verifiedExportRegistry.resolveVerifiedPath(exportId);
+    if (!verified.ok) {
+      return { ok: false, error: verified.error };
+    }
+    shell.showItemInFolder(verified.canonicalOutputPath);
+    return { ok: true };
+  });
 
   // The preload consumes a trusted recorder click before sending begin. Main binds
   // the resulting one-shot grant to the actual packaged editor frame and window.
@@ -1692,6 +1827,8 @@ if (invalidManagedProfile) {
       skillWindowLifecycle?.dispose();
       skillWindowLifecycle = undefined;
       acpBridge.dispose();
+      dailiesBroker.dispose();
+      verifiedExportRegistry.clear();
       if (liveMcpBridge) {
         const bridgeToClose = liveMcpBridge;
         liveMcpBridge = undefined;
@@ -2012,6 +2149,10 @@ if (invalidManagedProfile) {
       }
     });
 
+    protocol.handle('joy-acp-peek', (request) =>
+      handleAcpPeekProtocolRequest(request, dailiesBroker, { isDev }),
+    );
+
     // Media checks always deny; only an explicit, one-shot audio request can consume
     // a voiceover grant. Other permissions retain the existing fullscreen policy.
     installVoiceoverPermission(session.defaultSession, voiceoverPermission);
@@ -2056,7 +2197,8 @@ if (invalidManagedProfile) {
     win.webContents.on('render-process-gone', (event, details) => {
       for (const handler of rendererGoneHandlers) handler(event, details);
     });
-    win.webContents.on('did-start-loading', () => {
+    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
       for (const handler of didStartLoadingHandlers) handler();
     });
     win.on('closed', () => {
@@ -2093,7 +2235,10 @@ if (invalidManagedProfile) {
     const revokeVoiceover = () => {
       if (mainWindow === win) voiceoverPermission.revoke();
     };
-    win.webContents.on('did-start-navigation', revokeVoiceover);
+    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
+      revokeVoiceover();
+    });
     didStartLoadingHandlers.push(revokeVoiceover);
     rendererGoneHandlers.push(revokeVoiceover);
     win.on('close', revokeVoiceover);
@@ -2155,7 +2300,18 @@ if (invalidManagedProfile) {
       pairedTitle.forgetWindow(pairedTitleWindowKey);
     };
     attachTelegramEditorWindowLifecycle({
-      win,
+      win: {
+        on: (event, listener) => win.on(event as never, listener),
+        webContents: {
+          on: (event, listener) => {
+            // Subframe/in-place navigations (e.g. `<iframe srcdoc>` mounts) emit raw
+            // `did-start-loading`; `attachTelegramEditorWindowLifecycle` already listens to
+            // `did-start-navigation` with `isMainFrame === true && isInPlace !== true`.
+            if (event === 'did-start-loading') return win.webContents;
+            return win.webContents.on(event as never, listener);
+          },
+        },
+      },
       handle: mainWindowHandle,
       delivery: mainWindowDelivery,
       gateway: telegramGateway,
