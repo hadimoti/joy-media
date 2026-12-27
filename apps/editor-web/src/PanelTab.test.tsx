@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDockviewPanelHeaderProps } from 'dockview';
-import { LABELLED_TAB_STRIP_WIDTH, PanelTab, stripHasRoomForLabels } from './PanelTab.js';
+import { PanelTab } from './PanelTab.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
 import {
   AgentPresenceProvider,
@@ -387,81 +387,30 @@ describe('the name on a dock tab (T-D09 review)', () => {
     expect(tab?.getAttribute('tabindex')).toBe('0');
   });
 
-  it('measures available header space, not the content-sized scrollable child', async () => {
-    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80, false);
-    const tab = tabOf(host);
-
-    expect(tab, 'the tab must be rendered').toBeTruthy();
-    expect(tab?.hasAttribute('data-labelled')).toBe(false);
-    await act(async () => StubResizeObserver.notify());
-    expect(tab?.getAttribute('data-labelled'), 'the wide tab is labelled').toBe('true');
-    expect(StubResizeObserver.observed).toContain(header);
-    expect(StubResizeObserver.observed).not.toContain(header?.querySelector('.dv-tabs-container'));
+  it('always renders data-labelled="true" on every tab regardless of strip width', async () => {
+    const narrowHost = await renderTab(260, false);
+    const narrowTab = tabOf(narrowHost);
+    expect(narrowTab, 'the tab must be rendered').toBeTruthy();
+    expect(narrowTab?.getAttribute('data-labelled')).toBe('true');
+    expect(narrowTab?.getAttribute('title')).toBe('Create');
+    expect(narrowTab?.getAttribute('aria-label')).toBe('Create');
+    expect(narrowHost.querySelector('.panel-tab-label')?.textContent).toBe('Create');
   });
 
-  it('keeps flexible void space available to the tabs', async () => {
-    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 69);
-    const tab = tabOf(host);
+  it('keeps the stylesheet rendering labels and inline close controls on every tab', () => {
+    const labelRule = /\.panel-tab-label\s*\{([^}]*)\}/.exec(appCss);
+    expect(labelRule, 'the .panel-tab-label rule must be found').toBeTruthy();
+    expect(labelRule?.[1]).toContain('display: block');
+    expect(labelRule?.[1]).toContain('text-overflow: ellipsis');
+    expect(labelRule?.[1]).not.toContain('display: none');
 
-    expect(tab, 'the tab must be rendered').toBeTruthy();
-    expect(tab?.hasAttribute('data-labelled'), 'the narrow tab is not labelled').toBe(false);
-    expect(tab?.getAttribute('title')).toBe('Create');
-    expect(tab?.getAttribute('aria-label')).toBe('Create');
-    expect(host.querySelector('.panel-tab-label')?.textContent).toBe('Create');
-  });
+    const tabRule = /\.panel-tab\s*\{([^}]*)\}/.exec(appCss);
+    expect(tabRule, 'the .panel-tab rule must be found').toBeTruthy();
+    expect(tabRule?.[1]).toContain('width: auto');
+    expect(tabRule?.[1]).toContain('min-width: 2.25rem');
+    expect(tabRule?.[1]).toContain('gap: 0.35rem');
 
-  it('uses hysteresis so names do not flip near the threshold', async () => {
-    const host = await renderTab(LABELLED_TAB_STRIP_WIDTH + 80);
-    const tab = tabOf(host);
-
-    expect(tab?.getAttribute('data-labelled')).toBe('true');
-    setClientWidth(header!, LABELLED_TAB_STRIP_WIDTH + 56);
-    await act(async () => StubResizeObserver.notify());
-    expect(tab?.getAttribute('data-labelled'), 'a labelled tab stays labelled above 456px').toBe(
-      'true',
-    );
-
-    setClientWidth(header!, LABELLED_TAB_STRIP_WIDTH + 45);
-    await act(async () => StubResizeObserver.notify());
-    expect(tab?.hasAttribute('data-labelled'), 'a labelled tab turns off below 456px').toBe(false);
-
-    setClientWidth(header!, LABELLED_TAB_STRIP_WIDTH + 60);
-    await act(async () => StubResizeObserver.notify());
-    expect(tab?.hasAttribute('data-labelled'), 'an icon tab waits for 480px').toBe(false);
-
-    setClientWidth(header!, LABELLED_TAB_STRIP_WIDTH + 80);
-    await act(async () => StubResizeObserver.notify());
-    expect(tab?.getAttribute('data-labelled')).toBe('true');
-  });
-
-  it('uses separate on and off thresholds', () => {
-    expect(stripHasRoomForLabels(LABELLED_TAB_STRIP_WIDTH)).toBe(true);
-    expect(stripHasRoomForLabels(LABELLED_TAB_STRIP_WIDTH - 1)).toBe(false);
-    expect(stripHasRoomForLabels(LABELLED_TAB_STRIP_WIDTH - 24, true)).toBe(true);
-    expect(stripHasRoomForLabels(LABELLED_TAB_STRIP_WIDTH - 25, true)).toBe(false);
-  });
-
-  it('has the stylesheet that shows the name and hides it again', () => {
-    // The name is hidden by default: an icon-only tab shows only its glyph.
-    expect(appCss).toMatch(/\.panel-tab-label\s*\{\s*display:\s*none;/);
-
-    // The active tab always shows its name, and so does every tab in a strip
-    // with room. Both live in one rule, so they look the same.
-    const shown =
-      /\.panel-tab\[data-labelled='true'\] \.panel-tab-label,\s*#root \.workspace \.dv-active-tab \.panel-tab-label\s*\{([^}]*)\}/.exec(
-        appCss,
-      );
-    expect(shown, 'the rule that shows the tab name must be found').toBeTruthy();
-    expect(shown?.[1]).toContain('display: block');
-    expect(shown?.[1]).toContain('text-overflow: ellipsis');
-
-    // A tab with a name grows to fit it; an icon-only tab keeps its square.
-    const grown =
-      /\.panel-tab\[data-labelled='true'\],\s*#root \.workspace \.dv-active-tab \.panel-tab\s*\{([^}]*)\}/.exec(
-        appCss,
-      );
-    expect(grown, 'the rule that widens a named tab must be found').toBeTruthy();
-    expect(grown?.[1]).toContain('width: auto');
-    expect(grown?.[1]).toContain('min-width: 2.25rem');
+    // No floating corner-circle close badge override on inactive tabs.
+    expect(appCss).not.toContain(".dv-inactive-tab .panel-tab:not([data-labelled='true'])");
   });
 });

@@ -12,31 +12,10 @@ import { navigatePanelTabs } from './panel-tab-keyboard.js';
 import type { PanelId } from './workspace.js';
 
 /**
- * How wide Dockview's actual tab list has to be before every tab carries its
- * name. Header action slots are outside that list and must not count as room.
+ * Every dock tab always shows its glyph, its label, and its inline close
+ * control regardless of strip width so active and inactive tabs share the
+ * exact same layout and geometry.
  */
-export const LABELLED_TAB_STRIP_WIDTH = 480;
-export const TAB_LABEL_HYSTERESIS_PX = 24;
-const TAB_HEADER_ACTION_SLOTS =
-  '.dv-pre-actions-container, .dv-left-actions-container, .dv-right-actions-container';
-
-/** Does a tab strip of this width have room for a name on every tab? */
-export function stripHasRoomForLabels(widthPx: number, alreadyLabelled = false): boolean {
-  const threshold = alreadyLabelled
-    ? LABELLED_TAB_STRIP_WIDTH - TAB_LABEL_HYSTERESIS_PX
-    : LABELLED_TAB_STRIP_WIDTH;
-  return widthPx >= threshold;
-}
-
-function availableHeaderTabWidth(header: HTMLElement): number {
-  const reservedSlots = header.querySelectorAll<HTMLElement>(TAB_HEADER_ACTION_SLOTS);
-  const reservedWidth = Array.from(reservedSlots).reduce(
-    (total, slot) => total + slot.getBoundingClientRect().width,
-    0,
-  );
-  return header.clientWidth - reservedWidth;
-}
-
 function CloseGlyph() {
   return (
     <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true" focusable="false">
@@ -51,10 +30,8 @@ function CloseGlyph() {
 }
 
 /**
- * The dock tab. It shows its glyph, and its name too when there is room:
- * the active tab always names itself, and every tab names itself once the
- * strip is wide enough to carry the names. Below that the tab stays
- * icon-only, with its tooltip and its accessible name still there.
+ * The dock tab. Always renders its icon, its label beside the icon, and an
+ * inline close control with consistent layout across active and inactive tabs.
  */
 export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const label = panelLabel(api.id);
@@ -65,7 +42,6 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   const presence = useAgentPanelPresence(api.id as PanelId);
   const tabRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const [namesItsTab, setNamesItsTab] = useState(false);
   const [selected, setSelected] = useState(() => api.group?.activePanel?.id === api.id);
 
   useEffect(() => {
@@ -114,33 +90,13 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
     };
   }, [api]);
 
-  useEffect(() => {
-    const header = tabRef.current?.closest<HTMLElement>('.dv-tabs-and-actions-container');
-    if (header === undefined || header === null) return;
-    const measure = (): void => {
-      const availableWidth = availableHeaderTabWidth(header);
-      setNamesItsTab((alreadyLabelled) => stripHasRoomForLabels(availableWidth, alreadyLabelled));
-    };
-    if (typeof ResizeObserver === 'undefined') {
-      measure();
-      return;
-    }
-    // Let the first observation measure all tabs after the header is laid out.
-    const observer = new ResizeObserver(measure);
-    observer.observe(header);
-    header
-      .querySelectorAll<HTMLElement>(TAB_HEADER_ACTION_SLOTS)
-      .forEach((slot) => observer.observe(slot));
-    return () => observer.disconnect();
-  }, []);
-
   return (
     <div
       ref={tabRef}
       className={`panel-tab${api.id !== 'agent' && presence.active ? ' is-agent-active' : ''}${api.id !== 'agent' && presence.awaitingApproval ? ' is-agent-awaiting' : ''}`}
       title={accessibleLabel}
       aria-label={accessibleLabel}
-      data-labelled={namesItsTab ? 'true' : undefined}
+      data-labelled="true"
       data-panel-id={api.id}
       data-agent-active={presence.active ? 'true' : undefined}
       data-agent-phase={presence.active ? presence.phase : undefined}
