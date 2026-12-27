@@ -103,22 +103,47 @@ export function TimelineRuler({
 }: TimelineRulerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const dragRectLeftRef = useRef<number | undefined>(undefined);
+  const lastSentTimeUsRef = useRef<number | undefined>(undefined);
+  const pendingClientXRef = useRef<number | undefined>(undefined);
+  const rafIdRef = useRef<number | undefined>(undefined);
+  const rafActiveRef = useRef(false);
+
+  const cancelPendingSeekRaf = useCallback(() => {
+    if (rafIdRef.current !== undefined) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = undefined;
+    }
+    rafActiveRef.current = false;
+    pendingClientXRef.current = undefined;
+  }, []);
+
+  useEffect(() => cancelPendingSeekRaf, [cancelPendingSeekRaf]);
 
   const seekFromClientX = useCallback(
-    (clientX: number) => {
+    (clientX: number, cachedRectLeft?: number) => {
       const el = rootRef.current;
-      if (el === null) return;
-      const rect = el.getBoundingClientRect();
-      const localX = clientX - rect.left;
+      if (el === null && cachedRectLeft === undefined) return;
+      const rectLeft = cachedRectLeft ?? el!.getBoundingClientRect().left;
+      const localX = clientX - rectLeft;
       const timeUs = pixelToTime(localX, viewport);
-      if (!frameRate) return onSeek(snapSeek(timeUs, durationUs));
-      const frame = frameIndexAtUs(timeUs, frameRate);
-      const before = frameStartUs(frame, frameRate);
-      const after = frameStartUs(frame + 1, frameRate);
-      onSeek(Math.min(durationUs, timeUs - before <= after - timeUs ? before : after));
+      let nextTimeUs: number;
+      if (!frameRate) {
+        nextTimeUs = snapSeek(timeUs, durationUs);
+      } else {
+        const frame = frameIndexAtUs(timeUs, frameRate);
+        const before = frameStartUs(frame, frameRate);
+        const after = frameStartUs(frame + 1, frameRate);
+        nextTimeUs = Math.min(durationUs, timeUs - before <= after - timeUs ? before : after);
+      }
+      if (nextTimeUs === lastSentTimeUsRef.current) return;
+      lastSentTimeUsRef.current = nextTimeUs;
+      onSeek(nextTimeUs);
     },
     [durationUs, onSeek, viewport, frameRate],
   );
+  const seekFromClientXRef = useRef(seekFromClientX);
+  seekFromClientXRef.current = seekFromClientX;
 
   return (
     <div
@@ -140,19 +165,53 @@ export function TimelineRuler({
       }
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Home End"
       onPointerDown={(event) => {
-        event.currentTarget.setPointerCapture(event.pointerId);
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // Synthetic pointer events in unit tests may omit pointer capture support.
+        }
+        cancelPendingSeekRaf();
+        const rectLeft = event.currentTarget.getBoundingClientRect().left;
+        dragRectLeftRef.current = rectLeft;
+        lastSentTimeUsRef.current = undefined;
         dragging.current = true;
-        seekFromClientX(event.clientX);
+        seekFromClientX(event.clientX, rectLeft);
       }}
       onPointerMove={(event) => {
         if (!dragging.current) return;
-        seekFromClientX(event.clientX);
+        const rectLeft =
+          dragRectLeftRef.current ?? event.currentTarget.getBoundingClientRect().left;
+        dragRectLeftRef.current = rectLeft;
+        if (!rafActiveRef.current) {
+          seekFromClientX(event.clientX, rectLeft);
+          rafActiveRef.current = true;
+          rafIdRef.current = requestAnimationFrame(() => {
+            rafIdRef.current = undefined;
+            rafActiveRef.current = false;
+            const trailingX = pendingClientXRef.current;
+            pendingClientXRef.current = undefined;
+            if (trailingX !== undefined && dragging.current) {
+              seekFromClientXRef.current(trailingX, dragRectLeftRef.current);
+            }
+          });
+        } else {
+          pendingClientXRef.current = event.clientX;
+        }
       }}
       onPointerUp={() => {
+        const trailingX = pendingClientXRef.current;
+        const rectLeft = dragRectLeftRef.current;
+        cancelPendingSeekRaf();
+        if (dragging.current && trailingX !== undefined) {
+          seekFromClientX(trailingX, rectLeft);
+        }
         dragging.current = false;
+        dragRectLeftRef.current = undefined;
       }}
       onPointerCancel={() => {
+        cancelPendingSeekRaf();
         dragging.current = false;
+        dragRectLeftRef.current = undefined;
       }}
       onKeyDown={(event) => {
         if (frameRate && ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'].includes(event.key)) {

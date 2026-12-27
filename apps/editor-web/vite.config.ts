@@ -93,6 +93,7 @@ function editorChunk(id: string): string | undefined {
   if (
     moduleId.endsWith('/apps/editor-web/src/icon-assets.ts') ||
     moduleId.endsWith('/apps/editor-web/src/focus-modality.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/overlay-scrollbars.ts') ||
     moduleId.endsWith('/apps/editor-web/src/destination-routing.ts') ||
     moduleId.endsWith('/apps/editor-web/src/feature-architecture.ts') ||
     moduleId.endsWith('/apps/editor-web/src/workspace.ts')

@@ -3,7 +3,11 @@ import { act, Profiler } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
-import { TimelinePanel } from './TimelinePanel.js';
+import {
+  readTimelineClipRenderCount,
+  resetTimelineClipRenderCount,
+  TimelinePanel,
+} from './TimelinePanel.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -54,22 +58,48 @@ describe('TimelinePanel media performance', () => {
     );
 
     try {
+      resetTimelineClipRenderCount();
       await act(async () => root.render(render(0)));
       expect(container.querySelectorAll('.timeline-clip')).toHaveLength(200);
-      for (const playheadUs of [33_333, 66_666, 99_999, 133_332, 166_665]) {
+      expect(readTimelineClipRenderCount()).toBe(200);
+
+      resetTimelineClipRenderCount();
+      const scrubSteps = [
+        33_333, 66_666, 99_999, 133_332, 166_665, 200_000, 233_333, 266_666, 300_000, 333_333,
+      ];
+      for (const playheadUs of scrubSteps) {
         await act(async () => root.render(render(playheadUs)));
       }
+
+      // Memoized <TimelineClip> + decoupled snapAnchors: 0 clip re-renders across 10 playhead scrubs!
+      expect(readTimelineClipRenderCount()).toBe(0);
 
       const sorted = [...durationsMs].sort((left, right) => left - right);
       const medianMs = sorted[Math.floor(sorted.length / 2)]!;
       console.info(
         `[T-D13] 200-clip scrub median React commit: ${medianMs.toFixed(3)} ms (${durationsMs.length} updates)`,
       );
-      expect(durationsMs).toHaveLength(5);
+      expect(durationsMs).toHaveLength(10);
       expect(Number.isFinite(medianMs)).toBe(true);
       if (Number.isFinite(baselineMs) && baselineMs > 0) {
         expect(medianMs).toBeLessThanOrEqual(baselineMs * 1.1);
       }
+
+      // Horizontal scroll within the 160px bucket updates --timeline-scroll-left and playhead
+      // visibility synchronously with 0 React state commits.
+      const commitsBeforeScroll = durationsMs.length;
+      const scroller = container.querySelector<HTMLElement>('.timeline-tracks')!;
+      const playhead = container.querySelector<HTMLElement>(
+        '.timeline-tracks-inner > .timeline-playhead',
+      )!;
+      await act(async () => {
+        scroller.scrollLeft = 120;
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+      expect(scroller.style.getPropertyValue('--timeline-scroll-left')).toBe('120px');
+      expect(durationsMs).toHaveLength(commitsBeforeScroll);
+      // Playhead at 0.333333s * 280px/s = ~93.3px < 120px scrollLeft => hidden behind sticky gutter!
+      expect(playhead.style.visibility).toBe('hidden');
     } finally {
       await act(async () => root.unmount());
       container.remove();

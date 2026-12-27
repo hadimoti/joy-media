@@ -61,6 +61,9 @@ import { EditorPanelContext } from './editor-panel-context.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache.js';
 
+const SCROLL_VIRTUAL_BUCKET_PX = 160;
+const SCROLL_IDLE_SETTLE_MS = 120;
+
 export type TimelineCanvasIcon =
   TimelineElementKind | 'script' | 'prompt' | 'generation' | 'agent' | 'generic';
 
@@ -379,6 +382,17 @@ export function TimelineCanvas({
   });
   const safeDurationUs = Math.max(1, durationUs);
   const [visiblePx, setVisiblePx] = useState({ left: 0, width: 1920 });
+  const scrollLeftRef = useRef(0);
+  const lastCommittedScrollBucketRef = useRef(0);
+  const scrollSettleTimerRef = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (scrollSettleTimerRef.current !== undefined) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+      }
+    },
+    [],
+  );
   const activeRate =
     panelContext?.timelineProject?.compositions[
       panelContext.activeTimelineCompositionId ?? panelContext.timelineProject.rootCompositionId
@@ -451,9 +465,13 @@ export function TimelineCanvas({
     const scroller = scrollRef.current;
     if (scroller === null) return;
     scroller.scrollLeft = pending.scrollLeft;
+    scrollLeftRef.current = scroller.scrollLeft;
+    lastCommittedScrollBucketRef.current = scroller.scrollLeft;
     scroller.style.setProperty('--timeline-scroll-left', `${scroller.scrollLeft}px`);
     setVisiblePx((current) =>
-      current.left === scroller.scrollLeft ? current : { ...current, left: scroller.scrollLeft },
+      Math.abs(current.left - scroller.scrollLeft) < 0.5
+        ? current
+        : { ...current, left: scroller.scrollLeft },
     );
   }, [viewport.pixelsPerSecond]);
 
@@ -520,6 +538,11 @@ export function TimelineCanvas({
           anchorLaneX,
         });
         pendingZoomScrollRef.current = { targetPps: clamped, scrollLeft };
+        scrollLeftRef.current = scrollLeft;
+        lastCommittedScrollBucketRef.current = scrollLeft;
+        setVisiblePx((current) =>
+          Math.abs(current.left - scrollLeft) < 0.5 ? current : { ...current, left: scrollLeft },
+        );
       } else {
         pendingZoomScrollRef.current = null;
       }
@@ -576,14 +599,36 @@ export function TimelineCanvas({
     <div
       className={['timeline-tracks', className].filter(Boolean).join(' ')}
       ref={scrollRef}
-      style={{ '--timeline-scroll-left': `${visiblePx.left}px` } as CSSProperties}
+      data-overlay-scrollbar-inset-left={TIMELINE_TRACK_GUTTER_WIDTH_PX}
+      style={{ '--timeline-scroll-left': `${scrollLeftRef.current}px` } as CSSProperties}
       onScroll={(event) => {
         const left = event.currentTarget.scrollLeft;
+        const width = event.currentTarget.clientWidth;
+        scrollLeftRef.current = left;
         event.currentTarget.style.setProperty('--timeline-scroll-left', `${left}px`);
-        setVisiblePx({
-          left,
-          width: event.currentTarget.clientWidth,
-        });
+        if (scrollSettleTimerRef.current !== undefined) {
+          window.clearTimeout(scrollSettleTimerRef.current);
+        }
+        if (
+          Math.abs(left - lastCommittedScrollBucketRef.current) >= SCROLL_VIRTUAL_BUCKET_PX ||
+          width !== visiblePx.width
+        ) {
+          const bucket = Math.round(left / SCROLL_VIRTUAL_BUCKET_PX) * SCROLL_VIRTUAL_BUCKET_PX;
+          lastCommittedScrollBucketRef.current = bucket;
+          setVisiblePx({ left: bucket, width });
+        }
+        scrollSettleTimerRef.current = window.setTimeout(() => {
+          scrollSettleTimerRef.current = undefined;
+          const settled = scrollRef.current?.scrollLeft ?? scrollLeftRef.current;
+          const settledWidth = scrollRef.current?.clientWidth ?? width;
+          scrollLeftRef.current = settled;
+          lastCommittedScrollBucketRef.current = settled;
+          setVisiblePx((prev) =>
+            Math.abs(prev.left - settled) < 0.5 && prev.width === settledWidth
+              ? prev
+              : { left: settled, width: settledWidth },
+          );
+        }, SCROLL_IDLE_SETTLE_MS);
       }}
       {...(onFilesDrop === undefined
         ? {}

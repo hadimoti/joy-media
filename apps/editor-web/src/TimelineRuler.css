@@ -111,9 +111,11 @@
   background: transparent;
 }
 
-/* Keep background grid lines clipped cleanly behind the sticky track headers. */
+/* Keep background grid lines and ruler ticks clipped cleanly behind the sticky track headers. */
 .timeline-panel .timeline-tracks-grid,
-.dual-time .timeline-tracks-grid {
+.dual-time .timeline-tracks-grid,
+.timeline-panel .timeline-ruler,
+.dual-time .timeline-ruler {
   clip-path: inset(0 0 0 var(--timeline-scroll-left, 0px));
 }
 

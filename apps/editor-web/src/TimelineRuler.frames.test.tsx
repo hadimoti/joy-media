@@ -242,4 +242,92 @@ describe('TimelineRuler & TimelineTracksGrid precision rendering', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('caches ruler bounds on pointerdown, deduplicates snapped seeks, coalesces intra-frame pointermoves, and flushes on pointerup', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onSeek = vi.fn();
+
+    try {
+      await act(async () =>
+        root.render(
+          <TimelineRuler
+            durationUs={10_000_000}
+            playheadUs={0}
+            viewport={{ originUs: 0, pixelsPerSecond: 100 }}
+            widthPx={1000}
+            frameRate={{ num: 25, den: 1 }}
+            ticks={[]}
+            onSeek={onSeek}
+          />,
+        ),
+      );
+
+      const ruler = container.querySelector<HTMLElement>('.timeline-ruler')!;
+      const rectSpy = vi.spyOn(ruler, 'getBoundingClientRect').mockReturnValue({
+        left: 192,
+        top: 0,
+        right: 1192,
+        bottom: 24,
+        width: 1000,
+        height: 24,
+        x: 192,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      const fire = (type: string, clientX: number) => {
+        const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+        Object.defineProperty(ev, 'pointerId', { value: 3 });
+        ruler.dispatchEvent(ev);
+      };
+
+      // pointerdown reads getBoundingClientRect once and seeks immediately (100px => 1.0s).
+      await act(async () => fire('pointerdown', 292));
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(onSeek).toHaveBeenCalledTimes(1);
+      expect(onSeek).toHaveBeenLastCalledWith(1_000_000);
+
+      // Sub-pixel pointermove landing on the exact same 25fps frame (40ms = 4px) is deduplicated;
+      // three rapid pointermoves in one animation frame coalesce without calling getBoundingClientRect.
+      await act(async () => {
+        fire('pointermove', 292.4); // same frame (1.0s) -> deduplicated, starts frame window
+        fire('pointermove', 392); // queued for trailing rAF (2.0s)
+        fire('pointermove', 492); // replaces queued trailing rAF (3.0s)
+      });
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(onSeek).toHaveBeenCalledTimes(1);
+
+      // Flush animation frame -> emits only the latest coalesced position (3.0s).
+      await act(async () => {
+        rafCallbacks.shift()?.(16.6);
+      });
+      expect(onSeek).toHaveBeenCalledTimes(2);
+      expect(onSeek).toHaveBeenLastCalledWith(3_000_000);
+
+      // Another burst followed immediately by pointerup flushes trailing target synchronously.
+      await act(async () => {
+        fire('pointermove', 592); // leading edge -> 4.0s
+        fire('pointermove', 692); // trailing pending -> 5.0s
+        fire('pointerup', 692); // flushes 5.0s synchronously
+      });
+      expect(rectSpy).toHaveBeenCalledTimes(1);
+      expect(onSeek).toHaveBeenCalledTimes(4);
+      expect(onSeek).toHaveBeenLastCalledWith(5_000_000);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
 });

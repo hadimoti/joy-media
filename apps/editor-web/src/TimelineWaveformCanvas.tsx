@@ -229,6 +229,10 @@ export function TimelineWaveformCanvas({
 }: TimelineWaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [trackColorEpoch, setTrackColorEpoch] = useState(0);
+  const resolvedTrackColorRef = useRef<{
+    epoch: number;
+    colors: { readonly fillColor: string; readonly contourColor: string } | undefined;
+  }>({ epoch: -1, colors: undefined });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -273,12 +277,21 @@ export function TimelineWaveformCanvas({
     if (ctx === null) return;
     let fillColor: string | undefined;
     let contourColor: string | undefined;
-    if (!muted && typeof getComputedStyle === 'function') {
-      const trackColor = getComputedStyle(canvas).getPropertyValue('--timeline-track-color').trim();
-      const resolved = resolveCanvasTrackWaveformColors(trackColor);
-      if (resolved !== undefined) {
-        fillColor = resolved.fillColor;
-        contourColor = resolved.contourColor;
+    if (!muted) {
+      let cached = resolvedTrackColorRef.current;
+      if (cached.epoch !== trackColorEpoch && typeof getComputedStyle === 'function') {
+        const trackColor = getComputedStyle(canvas)
+          .getPropertyValue('--timeline-track-color')
+          .trim();
+        cached = {
+          epoch: trackColorEpoch,
+          colors: resolveCanvasTrackWaveformColors(trackColor),
+        };
+        resolvedTrackColorRef.current = cached;
+      }
+      if (cached.colors !== undefined) {
+        fillColor = cached.colors.fillColor;
+        contourColor = cached.colors.contourColor;
       }
     }
     paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, {

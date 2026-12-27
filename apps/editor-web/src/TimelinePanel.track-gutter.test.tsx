@@ -31,6 +31,13 @@ import {
 // is an asset import to the bundler, not a path on disk.
 const appCssName = './app.css';
 const appCss = readFileSync(fileURLToPath(new URL(appCssName, import.meta.url)), 'utf8');
+const rulerCssName = './TimelineRuler.css';
+const rulerCss = readFileSync(fileURLToPath(new URL(rulerCssName, import.meta.url)), 'utf8');
+const clipChromeCssName = './timeline-clip-chrome.css';
+const clipChromeCss = readFileSync(
+  fileURLToPath(new URL(clipChromeCssName, import.meta.url)),
+  'utf8',
+);
 
 /** The body of the last top-level rule whose selector list is exactly `selector`. */
 function ruleBody(selector: string): string {
@@ -485,5 +492,44 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(appCss).toMatch(
       /\.timeline-gutter-resizer:hover::after,\s*\.timeline-gutter-resizer:focus-visible:not\(\[data-joy-pointer-focus\]\)::after,\s*\.timeline-gutter-resizer\.is-dragging::after\s*\{\s*background:\s*var\(--joy-accent\);/,
     );
+  });
+
+  it('seals the 3-gray #191919 gutter with a permanent 1px vertical seam, uniform 0px row gaps, lane/ruler clip-path, and gutter-inset scrollbar', async () => {
+    const scopeTokens = ruleBody('.timeline-panel,\n.dual-time');
+    expect(scopeTokens).toMatch(/--timeline-gutter-bg:\s*var\(--joy-bg-inset\);/);
+    expect(scopeTokens).toMatch(/--timeline-lane-bg:\s*var\(--joy-bg-panel\);/);
+    expect(scopeTokens).not.toContain('#202020');
+
+    const seam = ruleBody('.timeline-tracks-frame::after');
+    expect(seam).toMatch(/position:\s*absolute;/);
+    expect(seam).toMatch(/top:\s*0;/);
+    expect(seam).toMatch(/bottom:\s*0;/);
+    expect(seam).toMatch(/left:\s*calc\(var\(--timeline-track-gutter-width\) - 1px\);/);
+    expect(seam).toMatch(/width:\s*1px;/);
+    expect(seam).toMatch(/background:\s*var\(--joy-border-strong\);/);
+    expect(seam).toMatch(/z-index:\s*15;/);
+
+    const inner = ruleBody('.timeline-tracks-inner');
+    expect(inner).toMatch(/gap:\s*0;/);
+    const audioFirst = ruleBody('.timeline-track--audio-first');
+    expect(audioFirst).toMatch(/margin-top:\s*0;/);
+
+    expect(appCss).toMatch(
+      /\.timeline-panel\s+\.timeline-lane,\s*\.dual-time\s+\.timeline-lane\s*\{\s*clip-path:\s*inset\(0 0 0 var\(--timeline-scroll-left, 0px\)\);/u,
+    );
+    expect(rulerCss).toMatch(
+      /\.timeline-panel\s+\.timeline-ruler,\s*\.dual-time\s+\.timeline-ruler\s*\{\s*clip-path:\s*inset\(0 0 0 var\(--timeline-scroll-left, 0px\)\);/u,
+    );
+    expect(clipChromeCss).toMatch(
+      /\.timeline-clip\[data-clip-chrome-v116='true'\]\s+\.timeline-clip-name-sticky\s*\{[^}]*left:\s*calc\(var\(--timeline-track-gutter-width, 192px\) \+ 6px\);/u,
+    );
+    expect(clipChromeCss).toMatch(
+      /\.timeline-clip\[data-clip-chrome-v116='true'\]\s*\{[^}]*box-shadow:\s*none;/u,
+    );
+
+    const mounted = await mount();
+    const scroller = mounted.container.querySelector<HTMLElement>('.timeline-tracks')!;
+    expect(scroller.getAttribute('data-overlay-scrollbar-inset-left')).toBe('192');
+    await unmount(mounted);
   });
 });

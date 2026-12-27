@@ -5,6 +5,7 @@
   bottom: 4px;
   min-height: 54px;
   overflow: clip;
+  box-shadow: none;
 }
 
 .timeline-clip[data-clip-chrome-v116='true'] .timeline-clip-filmstrip {
@@ -29,7 +30,7 @@
 
 .timeline-clip[data-clip-chrome-v116='true'] .timeline-clip-name-sticky {
   position: sticky;
-  left: 6px;
+  left: calc(var(--timeline-track-gutter-width, 192px) + 6px);
   display: inline-flex;
   align-items: center;
   gap: 4px;

@@ -123,7 +123,7 @@ textarea:focus:not(:focus-visible:not([data-joy-pointer-focus])) {
 .timeline-panel,
 .dual-time {
   --timeline-track-gutter-width: 192px;
-  --timeline-gutter-bg: var(--joy-bg-panel);
+  --timeline-gutter-bg: var(--joy-bg-inset);
   --timeline-lane-bg: var(--joy-bg-panel);
 }
 /* Empty workspace and untinted lanes match the surrounding panel body. */
@@ -3908,9 +3908,10 @@ label {
   min-width: var(--timeline-track-gutter-width);
   padding-inline: 8px;
   box-sizing: border-box;
-  /* The same colour as the scrub row, so it reads as one surface; opaque so
-     the ruler never shows through the timecode when the tracks scroll sideways. */
-  background: var(--joy-bg-panel);
+  /* Recessed #191919 studio gutter column; opaque so the ruler never shows
+     through the timecode when the tracks scroll sideways. */
+  background: var(--timeline-gutter-bg);
+  box-shadow: -2px 0 0 var(--timeline-gutter-bg);
 }
 .timeline-scrub-gutter .monitor-timecode {
   text-align: center;
@@ -3929,10 +3930,12 @@ label {
   min-height: 2rem;
   border-top: 1px solid var(--joy-border-subtle);
 }
+.timeline-track:first-of-type {
+  border-top: 0;
+}
 .timeline-track--audio-first {
-  margin-top: 0.45rem;
-  /* A quiet divider between video and audio tracks: gold is kept for the playhead and the selection. */
-  border-top: 1px solid var(--joy-border-strong);
+  margin-top: 0;
+  border-top: 1px solid var(--joy-border-subtle);
 }
 .timeline-track--audio .timeline-track-header {
   background: transparent;
@@ -3988,7 +3991,9 @@ label {
 /* Selected track: highlight both the header and a subtle lane tint so the
    active composition row reads as one connected element. */
 .timeline-track.is-selected .timeline-track-header {
-  box-shadow: inset 2px 0 0 var(--joy-accent);
+  box-shadow:
+    inset 2px 0 0 var(--joy-accent),
+    -2px 0 0 var(--timeline-gutter-bg);
 }
 .timeline-track.is-selected .timeline-lane {
   background: transparent;
@@ -4154,6 +4159,17 @@ label {
     ),
     var(--timeline-lane-bg);
 }
+.timeline-tracks-frame::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--timeline-track-gutter-width) - 1px);
+  width: 1px;
+  background: var(--joy-border-strong);
+  pointer-events: none;
+  z-index: 15;
+}
 .timeline-tracks {
   display: flex;
   flex-direction: column;
@@ -4173,7 +4189,7 @@ label {
   display: grid;
   /* Rows never stretch when the area is taller than the tracks. */
   align-content: start;
-  gap: 0.1rem;
+  gap: 0;
   /* Fill the rest of the frame: the grid lines reach the bottom edge. */
   flex: 1 0 auto;
   min-width: 100%;
@@ -4955,14 +4971,18 @@ label {
   z-index: 9;
   align-self: stretch;
   background: var(--timeline-gutter-bg);
+  box-shadow: -2px 0 0 var(--timeline-gutter-bg);
 }
 .timeline-panel .timeline-track--audio .timeline-track-header {
   background: var(--timeline-gutter-bg);
 }
 .timeline-panel .timeline-runway .timeline-track-header {
-  position: relative;
-  z-index: 1;
-  background: transparent;
+  position: sticky;
+  left: 0;
+  z-index: 9;
+  align-self: stretch;
+  background: var(--timeline-gutter-bg);
+  box-shadow: -2px 0 0 var(--timeline-gutter-bg);
 }
 /* Keep the title and all five actions inline, clear of the gutter resize handle. */
 .timeline-panel .timeline-track-header:has(> .timeline-track-controls) {
@@ -5017,6 +5037,10 @@ label {
   user-select: none;
   -webkit-user-select: none;
 }
+.timeline-panel .timeline-lane,
+.dual-time .timeline-lane {
+  clip-path: inset(0 0 0 var(--timeline-scroll-left, 0px));
+}
 .timeline-track:has(.timeline-clip[data-clip-chrome-v116='true']) .timeline-lane,
 .timeline-track:has(.timeline-clip[data-clip-height-px='48']) .timeline-lane,
 .timeline-track:has(.timeline-clip[data-clip-height-px='54']) .timeline-lane {
@@ -5042,15 +5066,17 @@ label {
   background: var(--joy-bg-panel);
 }
 .timeline-property-lanes-header {
-  position: relative;
-  z-index: 3;
+  position: sticky;
+  left: 0;
+  z-index: 9;
   display: flex;
   align-items: center;
   justify-content: space-between;
   min-height: 1.8rem;
   margin-left: calc(-1 * var(--timeline-track-gutter-width));
   padding: 0.2rem 0.45rem;
-  background: var(--joy-bg-panel);
+  background: var(--timeline-gutter-bg);
+  box-shadow: -2px 0 0 var(--timeline-gutter-bg);
   border-bottom: 1px solid var(--joy-border);
 }
 .timeline-property-lanes-title,
@@ -5085,15 +5111,17 @@ label {
   border-top: 1px solid color-mix(in srgb, var(--joy-border) 55%, transparent);
 }
 .timeline-property-lane-header {
-  position: relative;
-  z-index: 2;
+  position: sticky;
+  left: 0;
+  z-index: 9;
   justify-content: space-between;
   width: var(--timeline-track-gutter-width);
   min-width: var(--timeline-track-gutter-width);
   margin-left: calc(-1 * var(--timeline-track-gutter-width));
   padding: 0.1rem 0.35rem;
   box-sizing: border-box;
-  background: var(--joy-bg-panel);
+  background: var(--timeline-gutter-bg);
+  box-shadow: -2px 0 0 var(--timeline-gutter-bg);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
@@ -5121,6 +5149,7 @@ label {
 .timeline-property-key-track {
   position: relative;
   min-height: 1.75rem;
+  clip-path: inset(0 0 0 var(--timeline-scroll-left, 0px));
 }
 .timeline-property-key {
   position: absolute;
@@ -17320,11 +17349,17 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .dual-time .timeline-track-header {
   /* Inset chrome inside the fixed gutter — never margin-shrink the
      header width, or padding-inline-end pushes the lane past the playhead. */
+  position: sticky;
+  left: 0;
+  z-index: 9;
+  align-self: stretch;
   margin-left: 0;
   width: var(--timeline-track-gutter-width);
   min-width: var(--timeline-track-gutter-width);
   padding-inline-start: 8px;
   box-sizing: border-box;
+  background: var(--timeline-gutter-bg);
+  box-shadow: -2px 0 0 var(--timeline-gutter-bg);
 }
 
 .dual-time .timeline-track-header .icon-button {
@@ -21924,6 +21959,7 @@ body:not([data-editor-pointer-dragging])
 .timeline-clip.dragging,
 .timeline-clip.dragging *,
 .is-dragging,
+.is-dragging *,
 [data-dragging='true'] {
   transition: none !important;
   animation: none !important;

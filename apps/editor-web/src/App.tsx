@@ -5602,6 +5602,8 @@ function EditorWorkspace({
   const playbackTickRef = useRef<(() => void) | undefined>(undefined);
 
   const pausedPreviewFrameWaitRef = useRef<AbortController | null>(null);
+  const pausedScrubFlightRef = useRef<{ startedAtMs: number } | null>(null);
+  const latestPausedScrubTargetUsRef = useRef<number | undefined>(undefined);
   const audioOnlyPrepareRef = useRef<AbortController | null>(null);
   const abortPausedPreviewFrameWait = useCallback(() => {
     pausedPreviewFrameWaitRef.current?.abort();
@@ -6093,7 +6095,9 @@ function EditorWorkspace({
       )
         return false;
       const activeAssetId = playbackAssetId(session.visualProject, clip);
+      const previousActiveOriginal = activePreviewOriginalRef.current;
       activePreviewOriginalRef.current = undefined;
+      let reusedPausedOriginal = false;
       const asset = session.visualProject.assets[activeAssetId];
       const savedRevision = nativeSave?.readConfirmedRevision() ?? nativeSave?.confirmedRevision;
       const matchesSavedDraft = nativeSave?.matchesSavedDraft;
@@ -6170,68 +6174,81 @@ function EditorWorkspace({
           asset.sha256,
           asset.bytes,
         ]);
-        // A pending open belongs to its original playback epoch, even for the same asset.
-        previewOriginalLeasesRef.current.cancelPendingExcept('');
-        try {
-          const lease = await previewOriginalLeasesRef.current.acquire(key, async () => {
-            if (
-              !(await matchesSavedDraft(savedRevision, () =>
-                readCompleteEditorSessionBundle(session),
-              ))
-            )
-              return undefined;
-            if (!originalOwnerCurrent()) return undefined;
-            const { openMonitorOriginal } = await import('./monitor-proxy-playback.js');
-            if (!originalOwnerCurrent()) return undefined;
-            return openMonitorOriginal(
-              projectId,
-              savedRevision,
-              activeAssetId,
-              asset,
-              async (packagedSample) => {
-                if (!originalOwnerCurrent()) throw new Error('Playback owner changed');
-                const originals = changedOriginalsRef.current;
-                if (originals.witnessedFolder || originals.assets.has(activeAssetId))
-                  throw new Error('The saved folder original is unavailable.');
-                if (!packagedSample)
-                  verifiedLocalPreview =
-                    await mediaResolver.resolveVerifiedLocalPreview(activeAssetId);
-              },
-            );
-          });
-          if (!originalOwnerCurrent()) {
-            retryIfPausedRevisionChanged();
-            return false;
-          }
-          if (lease !== undefined) {
-            changedOriginalsRef.current.witnessedFolder = true;
-            activeOriginal = {
-              projectId,
-              assetId: activeAssetId,
-              key,
-              ownerRevision,
-              savedRevision,
-              check: lease.check,
-            };
-            activePreviewOriginalRef.current = activeOriginal;
-            await activeOriginal.check();
-            if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal) {
+        if (
+          !play &&
+          previousActiveOriginal?.key === key &&
+          !changedOriginalsRef.current.assets.has(activeAssetId) &&
+          originalOwnerCurrent()
+        ) {
+          activeOriginal = previousActiveOriginal;
+          activePreviewOriginalRef.current = previousActiveOriginal;
+          reusedPausedOriginal = true;
+        } else {
+          // A pending open belongs to its original playback epoch, even for the same asset.
+          previewOriginalLeasesRef.current.cancelPendingExcept('');
+          try {
+            const lease = await previewOriginalLeasesRef.current.acquire(key, async () => {
+              if (
+                !(await matchesSavedDraft(savedRevision, () =>
+                  readCompleteEditorSessionBundle(session),
+                ))
+              )
+                return undefined;
+              if (!originalOwnerCurrent()) return undefined;
+              const { openMonitorOriginal } = await import('./monitor-proxy-playback.js');
+              if (!originalOwnerCurrent()) return undefined;
+              return openMonitorOriginal(
+                projectId,
+                savedRevision,
+                activeAssetId,
+                asset,
+                async (packagedSample) => {
+                  if (!originalOwnerCurrent()) throw new Error('Playback owner changed');
+                  const originals = changedOriginalsRef.current;
+                  if (originals.witnessedFolder || originals.assets.has(activeAssetId))
+                    throw new Error('The saved folder original is unavailable.');
+                  if (!packagedSample)
+                    verifiedLocalPreview =
+                      await mediaResolver.resolveVerifiedLocalPreview(activeAssetId);
+                },
+              );
+            });
+            if (!originalOwnerCurrent()) {
               retryIfPausedRevisionChanged();
               return false;
             }
-          } else if (changedOriginalsRef.current.assets.has(activeAssetId)) {
-            stopChangedMonitorOriginal(activeAssetId);
+            if (lease !== undefined) {
+              changedOriginalsRef.current.witnessedFolder = true;
+              activeOriginal = {
+                projectId,
+                assetId: activeAssetId,
+                key,
+                ownerRevision,
+                savedRevision,
+                check: lease.check,
+              };
+              activePreviewOriginalRef.current = activeOriginal;
+              await activeOriginal.check();
+              if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal) {
+                retryIfPausedRevisionChanged();
+                return false;
+              }
+            } else if (changedOriginalsRef.current.assets.has(activeAssetId)) {
+              stopChangedMonitorOriginal(activeAssetId);
+              return false;
+            }
+          } catch {
+            if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
+            else retryIfPausedRevisionChanged();
             return false;
           }
-        } catch {
-          if (originalOwnerCurrent()) stopChangedMonitorOriginal(activeAssetId);
-          else retryIfPausedRevisionChanged();
-          return false;
         }
       }
       const verifyMonitorOriginal = async () => {
         if (!activeOriginal) return;
-        await activeOriginal.check();
+        if (!reusedPausedOriginal) {
+          await activeOriginal.check();
+        }
         if (!originalOwnerCurrent() || activePreviewOriginalRef.current !== activeOriginal)
           throw new Error('Playback owner changed');
       };
@@ -6833,9 +6850,10 @@ function EditorWorkspace({
   const seek = useCallback(
     (timeUs: number, selectedIds?: readonly string[]) => {
       audioMonitorSeekRevisionRef.current += 1;
-      const limiterSeek = previewMasterLimiterRef.current?.reset();
       const operation = playbackOperationRef.current;
-      const epoch = operation.begin(operation.intendsToPlay);
+      const intendsToPlay = operation.intendsToPlay;
+      const isPausedScrub = !stateRef.current.playing && !intendsToPlay;
+      const limiterSeek = isPausedScrub ? undefined : previewMasterLimiterRef.current?.reset();
       audioOnlyPrepareRef.current?.abort();
       // Stop old media immediately; synchronization starts after the worklet
       // has acknowledged its silent gate (or failed closed).
@@ -6850,6 +6868,56 @@ function EditorWorkspace({
       const selection = selectedIds === undefined ? {} : { selectedIds: [...selectedIds] };
       stateRef.current = { ...stateRef.current, ...selection, playheadUs: timeUs };
       setState((current) => ({ ...current, ...selection, playheadUs: timeUs }));
+
+      if (isPausedScrub) {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const inFlight = pausedScrubFlightRef.current;
+        if (inFlight !== null && nowMs - inFlight.startedAtMs < 48) {
+          latestPausedScrubTargetUsRef.current = timeUs;
+          return;
+        }
+        latestPausedScrubTargetUsRef.current = undefined;
+        const dispatchPausedScrub = (targetUs: number) => {
+          const flight = {
+            startedAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+          };
+          pausedScrubFlightRef.current = flight;
+          const epoch = operation.begin(false);
+          const stopPausedSeek = () => {
+            if (!operation.isCurrent(epoch)) return;
+            operation.begin(false);
+            videoRef.current?.pause();
+            replacementAudioRef.current?.pause();
+            previewOverlayPoolRef.current?.pauseAll();
+            freezeWallStartRef.current = undefined;
+            reverseWallStartRef.current = undefined;
+            stateRef.current = { ...stateRef.current, playing: false };
+            setState((current) => ({ ...current, playing: false }));
+          };
+          void syncMediaToPlayhead(targetUs, false, epoch)
+            .catch(stopPausedSeek)
+            .finally(() => {
+              if (pausedScrubFlightRef.current !== flight) return;
+              pausedScrubFlightRef.current = null;
+              const queuedUs = latestPausedScrubTargetUsRef.current;
+              latestPausedScrubTargetUsRef.current = undefined;
+              if (
+                queuedUs !== undefined &&
+                queuedUs !== targetUs &&
+                !stateRef.current.playing &&
+                !operation.intendsToPlay
+              ) {
+                dispatchPausedScrub(queuedUs);
+              }
+            });
+        };
+        dispatchPausedScrub(timeUs);
+        return;
+      }
+
+      pausedScrubFlightRef.current = null;
+      latestPausedScrubTargetUsRef.current = undefined;
+      const epoch = operation.begin(intendsToPlay);
       const stopCurrentSeek = () => {
         if (!operation.isCurrent(epoch)) return;
         operation.begin(false);
@@ -6878,6 +6946,8 @@ function EditorWorkspace({
     [syncMediaToPlayhead],
   );
   const resyncTimelineMedia = useCallback(() => {
+    pausedScrubFlightRef.current = null;
+    latestPausedScrubTargetUsRef.current = undefined;
     const current = stateRef.current;
     const operation = playbackOperationRef.current;
     const shouldPlay = operation.intendsToPlay;
@@ -7460,6 +7530,7 @@ function EditorWorkspace({
     session,
     controlPlaneProject,
     mediaReadyRevision,
+    mediaResolver,
     state.playing,
     syncMediaToPlayhead,
     showToast,
@@ -13481,6 +13552,10 @@ function EditorWorkspace({
     const agentPreviewState = useAgentPreviewSnapshot();
     const agentPreviewSurfaceVisible = useOwnerVisibleDockviewPanel(api);
     const context = useContext(EditorPanelContext);
+    const cachedPanelRenderRef = useRef<{
+      readonly deps: readonly unknown[];
+      readonly node: ReactNode;
+    } | null>(null);
     // Dockview can mount a cached panel one frame before its provider is
     // attached (notably during StrictMode/HMR and layout restoration). Keep
     // that transient state inside the panel instead of tripping the global
@@ -13498,6 +13573,100 @@ function EditorWorkspace({
       : enhanceHub
         ? context.enhanceTool
         : api.id;
+    const isStaticOnScrubAndZoom =
+      effectivePanelId === 'media' ||
+      effectivePanelId === 'templates' ||
+      effectivePanelId === 'effects' ||
+      (enhanceHub &&
+        (effectivePanelId === 'filters' ||
+          effectivePanelId === 'adjust' ||
+          effectivePanelId === 'color' ||
+          effectivePanelId === 'audio')) ||
+      effectivePanelId === 'looks' ||
+      api.id === 'jobs' ||
+      api.id === 'plugins' ||
+      api.id === 'history' ||
+      api.id === 'scene3d';
+    const isStaticOnZoomOnly = api.id === 'agent' || api.id === 'workflows';
+    const panelMemoDeps =
+      isStaticOnScrubAndZoom || isStaticOnZoomOnly
+        ? [
+            api.id,
+            effectivePanelId,
+            createHub,
+            enhanceHub,
+            agentPreviewSurfaceVisible,
+            agentPreviewState,
+            context.storage,
+            context.session,
+            context.session.projectRevisionId,
+            context.session.historyCursorSequence,
+            context.timelineProject,
+            context.visualProject,
+            context.controlPlaneProject,
+            context.controlPlaneReady,
+            context.state.selectedIds,
+            context.state.playing,
+            ...(isStaticOnZoomOnly ? [context.state.playheadUs] : []),
+            context.createTool,
+            context.enhanceTool,
+            context.audioState,
+            context.droppedImportProgress,
+            context.missingAssetIds,
+            context.confirmedMissingAssetIds,
+            context.missingReviewRequested,
+            context.missingReviewTargetAssetId,
+            context.joyAgentRunProjectId,
+            context.joyCodeAttachmentOwner,
+            context.joyCodeAttachmentChips,
+            context.agentContext,
+            context.agentPolicy,
+            context.agentPanelCommand,
+            context.creativeBriefOptedIn,
+            context.joyAgentRunController,
+            context.pluginHost,
+            context.historyEntries,
+            context.canUndo,
+            context.canRedo,
+            context.activeTimelineCompositionId,
+            context.activeTimelineInstancePath,
+            context.timelineTrackFlags,
+          ]
+        : undefined;
+    if (
+      panelMemoDeps !== undefined &&
+      cachedPanelRenderRef.current !== null &&
+      cachedPanelRenderRef.current.deps.length === panelMemoDeps.length &&
+      panelMemoDeps.every((dep, idx) => Object.is(dep, cachedPanelRenderRef.current!.deps[idx]))
+    ) {
+      return cachedPanelRenderRef.current.node;
+    }
+    const renderedPanelNode = renderDockPanelBody(
+      api,
+      context,
+      agentPreviewState,
+      agentPreviewSurfaceVisible,
+      createHub,
+      enhanceHub,
+      effectivePanelId,
+    );
+    if (panelMemoDeps !== undefined) {
+      cachedPanelRenderRef.current = { deps: panelMemoDeps, node: renderedPanelNode };
+    } else {
+      cachedPanelRenderRef.current = null;
+    }
+    return renderedPanelNode;
+  }
+
+  function renderDockPanelBody(
+    api: Pick<IDockviewPanelProps, 'api'>['api'],
+    context: EditorPanelContextValue,
+    agentPreviewState: ReturnType<typeof useAgentPreviewSnapshot>,
+    agentPreviewSurfaceVisible: boolean,
+    createHub: boolean,
+    enhanceHub: boolean,
+    effectivePanelId: string,
+  ): ReactNode {
     const withFeatureHub = (content: ReactNode): ReactNode => {
       if (createHub)
         return (
@@ -16438,7 +16607,7 @@ function EditorWorkspace({
             buildContentTemplateTransaction(seeded, {
               session: context.session,
               selectedClipIds: state.selectedIds,
-              playheadUs: state.playheadUs,
+              playheadUs: stateRef.current.playheadUs,
             });
             setRevision((r) => r + 1);
           }}

@@ -102,6 +102,14 @@ function isExcluded(el: HTMLElement): boolean {
   return false;
 }
 
+function readAxisInsetStartPx(el: HTMLElement, axis: Axis): number {
+  if (axis !== 'x') return 0;
+  const raw = el.dataset['overlayScrollbarInsetLeft'];
+  if (raw === undefined) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+}
+
 function isScrollableOnAxis(el: HTMLElement, win: Window, axis: Axis): boolean {
   const style = win.getComputedStyle(el);
   if (style.display === 'none' || style.visibility === 'hidden') return false;
@@ -300,10 +308,31 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
         return;
       }
       event.preventDefault();
+      const el = entry.element;
+      const liveMaxScroll = Math.max(
+        1,
+        axis === 'y' ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth,
+      );
+      const liveMaxTravel =
+        state.trackLength > 0 ? Math.max(1, state.trackLength - state.thumbSize) : drag.maxTravel;
       const delta = (axis === 'y' ? event.clientY : event.clientX) - drag.startClient;
-      const next = drag.startScroll + (delta / drag.maxTravel) * drag.maxScroll;
-      if (axis === 'y') entry.element.scrollTop = Math.max(0, Math.min(drag.maxScroll, next));
-      else entry.element.scrollLeft = Math.max(0, Math.min(drag.maxScroll, next));
+      const next = Math.max(
+        0,
+        Math.min(liveMaxScroll, drag.startScroll + (delta / liveMaxTravel) * liveMaxScroll),
+      );
+      if (axis === 'y') el.scrollTop = next;
+      else el.scrollLeft = next;
+      const actualScroll = axis === 'y' ? el.scrollTop : el.scrollLeft;
+      const dpr = Math.max(1, win.devicePixelRatio || 1);
+      const actualMaxTravel = Math.max(0, state.trackLength - state.thumbSize);
+      const ratio = Math.max(0, Math.min(1, actualScroll / liveMaxScroll));
+      const thumbOffset = Math.round(ratio * actualMaxTravel * dpr) / dpr;
+      state.maxScroll = liveMaxScroll;
+      state.thumbOffset = thumbOffset;
+      state.thumb.style.transform =
+        axis === 'y'
+          ? `translate3d(0, ${thumbOffset}px, 0)`
+          : `translate3d(${thumbOffset}px, 0, 0)`;
       scheduleSync();
     });
 
@@ -402,6 +431,7 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
       const isRoot = el === doc.documentElement || el === doc.body;
       const scrollTop = isRoot ? win.scrollY : el.scrollTop;
       const scrollLeft = isRoot ? win.scrollX : el.scrollLeft;
+      const dpr = Math.max(1, win.devicePixelRatio || 1);
 
       if (canY) {
         const trackTop = clip.top + TRACK_INSET_PX;
@@ -417,7 +447,7 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
         );
         const maxTravel = Math.max(0, trackLength - thumbSize);
         const ratio = Math.max(0, Math.min(1, scrollTop / maxScroll));
-        const thumbOffset = Math.round(ratio * maxTravel);
+        const thumbOffset = Math.round(ratio * maxTravel * dpr) / dpr;
 
         entry.y.maxScroll = maxScroll;
         entry.y.trackLength = trackLength;
@@ -433,17 +463,21 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
       }
 
       if (canX) {
-        const trackLeft = clip.left + TRACK_INSET_PX;
+        const maxInset = Math.max(0, clip.right - clip.left - MIN_AXIS_SIZE_PX);
+        const insetLeft = Math.min(maxInset, readAxisInsetStartPx(el, 'x'));
+        const trackLeft = clip.left + insetLeft + TRACK_INSET_PX;
         const cornerGap = canY ? CORNER_CLEARANCE_PX : TRACK_INSET_PX;
         const trackLength = Math.max(0, clip.right - cornerGap - trackLeft);
         const maxScroll = Math.max(1, el.scrollWidth - el.clientWidth);
+        const viewSpan = Math.max(1, el.clientWidth - insetLeft);
+        const contentSpan = Math.max(viewSpan, el.scrollWidth - insetLeft);
         const thumbSize = Math.min(
           trackLength,
-          Math.max(MIN_THUMB_SIZE_PX, Math.round((el.clientWidth / el.scrollWidth) * trackLength)),
+          Math.max(MIN_THUMB_SIZE_PX, Math.round((viewSpan / contentSpan) * trackLength)),
         );
         const maxTravel = Math.max(0, trackLength - thumbSize);
         const ratio = Math.max(0, Math.min(1, scrollLeft / maxScroll));
-        const thumbOffset = Math.round(ratio * maxTravel);
+        const thumbOffset = Math.round(ratio * maxTravel * dpr) / dpr;
 
         entry.x.maxScroll = maxScroll;
         entry.x.trackLength = trackLength;
@@ -506,7 +540,7 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
   };
 
   const onPointerMove = (event: PointerEvent) => {
-    if (drag) return;
+    if (drag || event.target === lastPointerTarget) return;
     updateHoveredChain(event.target);
   };
 
