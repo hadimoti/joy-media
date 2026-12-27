@@ -22,6 +22,7 @@
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, posix, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ALLOWED_XML_NAMESPACES = new Set([
   'http://www.w3.org/2000/svg',
@@ -1221,6 +1222,199 @@ function detectJsonOrHtml(rawText, filePath) {
   return 'html';
 }
 
+/**
+ * Programmatically validates an `openfilm-0.1` HTML file, scene directory,
+ * `joy_scene_write_html` MCP payload JSON, `AgentHtmlSceneRecordV1`, `SceneManifestV1`,
+ * or stdin (`'-'`).
+ *
+ * @param {string} targetPath
+ * @param {{ stdinText?: string }} [options]
+ * @returns {{ exitCode: 0 | 1 | 2; payload: Record<string, unknown> }}
+ */
+export function validateSceneTarget(targetPath, options = {}) {
+  if (typeof targetPath !== 'string' || targetPath.trim().length === 0) {
+    return {
+      exitCode: 2,
+      payload: {
+        valid: false,
+        code: 'USAGE_ERROR',
+        error: 'Missing input path or "-". Run with --help for usage.',
+      },
+    };
+  }
+
+  /** @type {ValidationIssue[]} */
+  const issues = [];
+  /** @type {ValidationIssue[]} */
+  const warnings = [];
+  let kind = 'openfilm-html';
+  /** @type {Record<string, unknown>} */
+  let summary = {};
+
+  if (targetPath === '-') {
+    let rawText;
+    try {
+      rawText = typeof options.stdinText === 'string' ? options.stdinText : readFileSync(0, 'utf8');
+    } catch (error) {
+      return {
+        exitCode: 2,
+        payload: {
+          valid: false,
+          code: 'INPUT_UNREADABLE',
+          error: `Failed reading stdin: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      };
+    }
+    const mode = detectJsonOrHtml(rawText, undefined);
+    if (mode === 'json') {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (error) {
+        kind = 'mcp-write-html-payload';
+        pushIssue(
+          issues,
+          'SCENE_PAYLOAD_SCHEMA',
+          `Invalid JSON input: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (parsed !== undefined) {
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          kind = 'mcp-write-html-payload';
+          pushIssue(issues, 'SCENE_PAYLOAD_SCHEMA', 'JSON root must be an object.');
+        } else {
+          const obj = /** @type {Record<string, unknown>} */ (parsed);
+          if (obj.formatVersion === 1) {
+            kind = 'scene-manifest-v1';
+            summary = validateSceneManifestV1(obj, undefined, issues, warnings);
+          } else if (obj.runtime === 'openfilm-0.1') {
+            kind = 'agent-html-scene-record';
+            summary = validateAgentHtmlSceneRecord(obj, issues, warnings);
+          } else {
+            kind = 'mcp-write-html-payload';
+            summary = validateMcpWriteHtmlPayload(obj, issues, warnings);
+          }
+        }
+      }
+    } else {
+      kind = 'openfilm-html';
+      summary = validateOpenFilmHtmlDocument({
+        html: rawText,
+        entryLabel: 'stdin',
+        entryPosixPath: 'index.html',
+        issues,
+        warnings,
+      });
+    }
+  } else {
+    const absPath = resolve(targetPath);
+    if (!existsSync(absPath)) {
+      return {
+        exitCode: 2,
+        payload: {
+          valid: false,
+          code: 'INPUT_UNREADABLE',
+          error: `Input path does not exist: ${targetPath}`,
+        },
+      };
+    }
+    let st;
+    try {
+      st = lstatSync(absPath);
+    } catch (error) {
+      return {
+        exitCode: 2,
+        payload: {
+          valid: false,
+          code: 'INPUT_UNREADABLE',
+          error: `Cannot stat input path: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      };
+    }
+    if (st.isDirectory()) {
+      kind = 'scene-directory';
+      summary = validateSceneDirectory(absPath, issues, warnings);
+    } else if (st.isFile()) {
+      let rawText;
+      try {
+        rawText = readFileSync(absPath, 'utf8');
+      } catch (error) {
+        return {
+          exitCode: 2,
+          payload: {
+            valid: false,
+            code: 'INPUT_UNREADABLE',
+            error: `Failed reading file: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        };
+      }
+      const mode = detectJsonOrHtml(rawText, absPath);
+      if (mode === 'json') {
+        let parsed;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch (error) {
+          kind = 'mcp-write-html-payload';
+          pushIssue(
+            issues,
+            'SCENE_PAYLOAD_SCHEMA',
+            `Invalid JSON input: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        if (parsed !== undefined) {
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            kind = 'mcp-write-html-payload';
+            pushIssue(issues, 'SCENE_PAYLOAD_SCHEMA', 'JSON root must be an object.');
+          } else {
+            const obj = /** @type {Record<string, unknown>} */ (parsed);
+            if (obj.formatVersion === 1) {
+              kind = 'scene-manifest-v1';
+              summary = validateSceneManifestV1(obj, dirname(absPath), issues, warnings);
+            } else if (obj.runtime === 'openfilm-0.1') {
+              kind = 'agent-html-scene-record';
+              summary = validateAgentHtmlSceneRecord(obj, issues, warnings);
+            } else {
+              kind = 'mcp-write-html-payload';
+              summary = validateMcpWriteHtmlPayload(obj, issues, warnings);
+            }
+          }
+        }
+      } else {
+        kind = 'openfilm-html';
+        summary = validateOpenFilmHtmlDocument({
+          html: rawText,
+          entryLabel: targetPath,
+          entryPosixPath: 'index.html',
+          issues,
+          warnings,
+        });
+      }
+    } else {
+      return {
+        exitCode: 2,
+        payload: {
+          valid: false,
+          code: 'INPUT_UNREADABLE',
+          error: `Unsupported input entry type: ${targetPath}`,
+        },
+      };
+    }
+  }
+
+  const errors = issues.filter((item) => item.severity === 'error');
+  if (errors.length === 0) {
+    return {
+      exitCode: 0,
+      payload: { valid: true, kind, summary, warnings },
+    };
+  }
+
+  return {
+    exitCode: 1,
+    payload: { valid: false, kind, issues },
+  };
+}
+
 function main() {
   const argv = process.argv.slice(2);
   let jsonOutput = false;
@@ -1270,177 +1464,19 @@ function main() {
     return;
   }
 
-  /** @type {ValidationIssue[]} */
-  const issues = [];
-  /** @type {ValidationIssue[]} */
-  const warnings = [];
-  let kind = 'openfilm-html';
-  /** @type {Record<string, unknown>} */
-  let summary = {};
-
-  if (targetArg === '-') {
-    let rawText;
-    try {
-      rawText = readFileSync(0, 'utf8');
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          valid: false,
-          code: 'INPUT_UNREADABLE',
-          error: `Failed reading stdin: ${error instanceof Error ? error.message : String(error)}`,
-        }),
-      );
-      process.exitCode = 2;
-      return;
-    }
-    const mode = detectJsonOrHtml(rawText, undefined);
-    if (mode === 'json') {
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch (error) {
-        kind = 'mcp-write-html-payload';
-        pushIssue(
-          issues,
-          'SCENE_PAYLOAD_SCHEMA',
-          `Invalid JSON input: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-      if (parsed !== undefined) {
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          kind = 'mcp-write-html-payload';
-          pushIssue(issues, 'SCENE_PAYLOAD_SCHEMA', 'JSON root must be an object.');
-        } else {
-          const obj = /** @type {Record<string, unknown>} */ (parsed);
-          if (obj.formatVersion === 1) {
-            kind = 'scene-manifest-v1';
-            summary = validateSceneManifestV1(obj, undefined, issues, warnings);
-          } else if (obj.runtime === 'openfilm-0.1') {
-            kind = 'agent-html-scene-record';
-            summary = validateAgentHtmlSceneRecord(obj, issues, warnings);
-          } else {
-            kind = 'mcp-write-html-payload';
-            summary = validateMcpWriteHtmlPayload(obj, issues, warnings);
-          }
-        }
-      }
-    } else {
-      kind = 'openfilm-html';
-      summary = validateOpenFilmHtmlDocument({
-        html: rawText,
-        entryLabel: 'stdin',
-        entryPosixPath: 'index.html',
-        issues,
-        warnings,
-      });
-    }
-  } else {
-    const absPath = resolve(targetArg);
-    if (!existsSync(absPath)) {
-      console.error(
-        JSON.stringify({
-          valid: false,
-          code: 'INPUT_UNREADABLE',
-          error: `Input path does not exist: ${targetArg}`,
-        }),
-      );
-      process.exitCode = 2;
-      return;
-    }
-    let st;
-    try {
-      st = lstatSync(absPath);
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          valid: false,
-          code: 'INPUT_UNREADABLE',
-          error: `Cannot stat input path: ${error instanceof Error ? error.message : String(error)}`,
-        }),
-      );
-      process.exitCode = 2;
-      return;
-    }
-    if (st.isDirectory()) {
-      kind = 'scene-directory';
-      summary = validateSceneDirectory(absPath, issues, warnings);
-    } else if (st.isFile()) {
-      let rawText;
-      try {
-        rawText = readFileSync(absPath, 'utf8');
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            valid: false,
-            code: 'INPUT_UNREADABLE',
-            error: `Failed reading file: ${error instanceof Error ? error.message : String(error)}`,
-          }),
-        );
-        process.exitCode = 2;
-        return;
-      }
-      const mode = detectJsonOrHtml(rawText, absPath);
-      if (mode === 'json') {
-        let parsed;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch (error) {
-          kind = 'mcp-write-html-payload';
-          pushIssue(
-            issues,
-            'SCENE_PAYLOAD_SCHEMA',
-            `Invalid JSON input: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        if (parsed !== undefined) {
-          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            kind = 'mcp-write-html-payload';
-            pushIssue(issues, 'SCENE_PAYLOAD_SCHEMA', 'JSON root must be an object.');
-          } else {
-            const obj = /** @type {Record<string, unknown>} */ (parsed);
-            if (obj.formatVersion === 1) {
-              kind = 'scene-manifest-v1';
-              summary = validateSceneManifestV1(obj, dirname(absPath), issues, warnings);
-            } else if (obj.runtime === 'openfilm-0.1') {
-              kind = 'agent-html-scene-record';
-              summary = validateAgentHtmlSceneRecord(obj, issues, warnings);
-            } else {
-              kind = 'mcp-write-html-payload';
-              summary = validateMcpWriteHtmlPayload(obj, issues, warnings);
-            }
-          }
-        }
-      } else {
-        kind = 'openfilm-html';
-        summary = validateOpenFilmHtmlDocument({
-          html: rawText,
-          entryLabel: targetArg,
-          entryPosixPath: 'index.html',
-          issues,
-          warnings,
-        });
-      }
-    } else {
-      console.error(
-        JSON.stringify({
-          valid: false,
-          code: 'INPUT_UNREADABLE',
-          error: `Unsupported input entry type: ${targetArg}`,
-        }),
-      );
-      process.exitCode = 2;
-      return;
-    }
+  const { exitCode, payload } = validateSceneTarget(targetArg);
+  if (exitCode === 2) {
+    console.error(JSON.stringify(payload));
+    process.exitCode = 2;
+    return;
   }
-
-  const errors = issues.filter((item) => item.severity === 'error');
-  if (errors.length === 0) {
-    console.log(JSON.stringify({ valid: true, kind, summary, warnings }, null, 2));
+  if (exitCode === 0) {
+    console.log(JSON.stringify(payload, null, 2));
     process.exitCode = 0;
     return;
   }
 
-  const failurePayload = JSON.stringify({ valid: false, kind, issues }, null, 2);
+  const failurePayload = JSON.stringify(payload, null, 2);
   if (jsonOutput) {
     console.log(failurePayload);
   } else {
@@ -1449,4 +1485,20 @@ function main() {
   process.exitCode = 1;
 }
 
-main();
+function isDirectEntrypoint() {
+  if (typeof process.argv[1] !== 'string' || process.argv[1].length === 0) return false;
+  const invokedPath = resolve(process.argv[1]);
+  if (import.meta.url === pathToFileURL(invokedPath).href) return true;
+  const selfPath = resolve(fileURLToPath(import.meta.url));
+  const normalize = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  if (normalize(selfPath) === normalize(invokedPath)) return true;
+  try {
+    return normalize(realpathSync.native(selfPath)) === normalize(realpathSync.native(invokedPath));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntrypoint()) {
+  main();
+}

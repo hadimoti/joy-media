@@ -1,3 +1,4 @@
+import { buildTimelineCompact, type CompactGroundingBudgetTier } from './compact-grounding.js';
 import {
   collectMicrosecondFields,
   createJoyEditorOperationDescriptor,
@@ -52,6 +53,8 @@ type JsonObject = Record<string, unknown>;
 export interface JoyMcpProjectQuery {
   readonly projectId?: string;
   readonly projectPath?: string;
+  readonly compact?: boolean;
+  readonly budgetTier?: CompactGroundingBudgetTier;
 }
 
 export interface JoyMcpProjectSnapshot {
@@ -180,6 +183,7 @@ export interface JoyMcpProjectInspection extends JoyMcpProjectSnapshot {
     readonly label: string;
     readonly rtlCapable: boolean;
   }[];
+  readonly compactGrounding?: string;
 }
 
 export interface JoyMcpStockProviderStatus {
@@ -335,6 +339,7 @@ export interface JoyMcpUndoReceipt {
   readonly restoredRevision: string;
   readonly receiptId: string;
   readonly replayed: boolean;
+  readonly remainingUndoDepth?: number;
 }
 
 export interface JoyMcpRenderReceipt {
@@ -408,13 +413,17 @@ export interface JoyMcpSceneWriteHtmlInput {
   readonly durationUs: number;
   readonly trackId?: string;
   readonly transparentBackground?: boolean;
+  readonly placeOnTimeline?: boolean;
 }
 
 export interface JoyMcpSceneWriteHtmlResult {
   readonly sceneId: string;
   readonly clipId: string;
   readonly visualObjectId?: string;
+  readonly trackId?: string;
   readonly revision?: string;
+  readonly contentRevision?: number;
+  readonly replayed?: boolean;
   readonly consoleErrors: readonly string[];
   readonly missingAssets: readonly string[];
   readonly orphanedOverrideSelectors: readonly string[];
@@ -707,6 +716,13 @@ function assertNoInjectionStrings(value: unknown, allowTextContent = false): voi
   if (isPlainRecord(value)) {
     for (const [k, v] of Object.entries(value)) {
       assertNoInjectionStrings(k, false);
+      if (k === 'html') continue;
+      if (k === 'files' && isPlainRecord(v)) {
+        for (const relKey of Object.keys(v)) {
+          assertNoInjectionStrings(relKey, false);
+        }
+        continue;
+      }
       const isTextLeaf = k === 'content' || k === 'text' || k === 'scultaInlineSource';
       assertNoInjectionStrings(v, isTextLeaf);
     }
@@ -981,6 +997,29 @@ export function validateJoyMcpOperation(
     ...rawOperation,
     kind: normalizedKind,
   };
+  if (candidate.kind === 'scene.importAndPlace') {
+    const isHtmlSceneInput =
+      candidate.html !== undefined ||
+      candidate.files !== undefined ||
+      candidate.sceneDir !== undefined ||
+      candidate.htmlPath !== undefined ||
+      candidate.filePath !== undefined ||
+      candidate.path !== undefined;
+    if (isHtmlSceneInput) {
+      if (candidate.targetTrack === undefined) {
+        candidate.targetTrack =
+          typeof candidate.trackId === 'string' && candidate.trackId.trim().length > 0
+            ? candidate.trackId.trim()
+            : 'new-visual-track';
+      }
+      if (candidate.startUs === undefined) {
+        candidate.startUs = 0;
+      }
+      if (candidate.durationUs === undefined) {
+        candidate.durationUs = 5_000_000;
+      }
+    }
+  }
   if (
     candidate.kind === 'text.insertTemplate' &&
     candidate.placementPreset === undefined &&
@@ -1221,16 +1260,28 @@ export function validateJoyMcpOperation(
         candidate.glbPath === undefined &&
         candidate.scultaSource === undefined &&
         candidate.scultaInlineSource === undefined &&
-        candidate.presetFallback === undefined
+        candidate.presetFallback === undefined &&
+        candidate.html === undefined &&
+        candidate.sceneDir === undefined &&
+        candidate.htmlPath === undefined &&
+        candidate.filePath === undefined &&
+        candidate.path === undefined
       ) {
         throw new JoyMcpError(
           JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
-          'scene.importAndPlace requires glbPath, scultaSource, scultaInlineSource, or presetFallback.',
+          'scene.importAndPlace requires glbPath, scultaSource, scultaInlineSource, presetFallback, html, or an HTML scene path (sceneDir, htmlPath, filePath, path).',
           'protocol',
           -32602,
         );
       }
-      for (const pathField of ['glbPath', 'scultaSource'] as const) {
+      for (const pathField of [
+        'glbPath',
+        'scultaSource',
+        'sceneDir',
+        'htmlPath',
+        'filePath',
+        'path',
+      ] as const) {
         const rawPath = candidate[pathField];
         if (typeof rawPath === 'string') {
           if (
@@ -1249,6 +1300,59 @@ export function validateJoyMcpOperation(
               -32602,
             );
           }
+        }
+      }
+      if (candidate.entryPath !== undefined) {
+        validateRelativeScenePath(candidate.entryPath, 'operation.entryPath');
+      }
+      if (typeof candidate.html === 'string' && candidate.html.trim().length === 0) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+          'scene.importAndPlace html must be non-empty when provided.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (candidate.html !== undefined || candidate.files !== undefined) {
+        let totalBytes = typeof candidate.html === 'string' ? utf8ByteLength(candidate.html) : 0;
+        if (candidate.files !== undefined) {
+          if (!isPlainRecord(candidate.files)) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              'scene.importAndPlace files must be an object mapping relative paths to strings.',
+              'protocol',
+              -32602,
+            );
+          }
+          const entries = Object.entries(candidate.files);
+          if (entries.length > SCENE_WRITE_HTML_MAX_FILES) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              `scene.importAndPlace supports at most ${SCENE_WRITE_HTML_MAX_FILES} sidecar files.`,
+              'protocol',
+              -32602,
+            );
+          }
+          for (const [relPath, content] of entries) {
+            validateRelativeScenePath(relPath, `operation.files["${relPath}"]`);
+            if (typeof content !== 'string') {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                `operation.files["${relPath}"] must be a string.`,
+                'protocol',
+                -32602,
+              );
+            }
+            totalBytes += utf8ByteLength(content);
+          }
+        }
+        if (totalBytes > SCENE_WRITE_HTML_MAX_BYTES) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE,
+            'HTML scene payload exceeds 2 MiB limit.',
+            'protocol',
+            -32602,
+          );
         }
       }
       if (typeof candidate.scultaInlineSource === 'string') {
@@ -1394,12 +1498,14 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
   {
     name: 'joy_project_inspect',
     description:
-      'Inspect a saved JOY Media project structure including revision, tracks, clips, visual objects, captions, scenes, and assets.',
+      'Inspect a saved JOY Media project structure including revision, tracks, clips, visual objects, captions, scenes, assets, and optional bounded compact grounding.',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', minLength: 1, maxLength: 256 },
         projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
+        compact: { type: 'boolean' },
+        budgetTier: { enum: ['4k', 'standard'] },
       },
       oneOf: [{ required: ['projectId'] }, { required: ['projectPath'] }],
       additionalProperties: false,
@@ -1503,14 +1609,7 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
         expectedRevision: { type: 'string', minLength: 1, maxLength: 256 },
         idempotencyKey: { type: 'string', minLength: 1, maxLength: 256 },
       },
-      anyOf: [
-        { required: ['projectId', 'expectedRevision', 'idempotencyKey'] },
-        {
-          properties: { deliver: { const: true } },
-          required: ['projectId', 'deliver', 'jobId'],
-        },
-      ],
-      required: ['projectId'],
+      required: ['projectId', 'expectedRevision', 'idempotencyKey'],
       additionalProperties: false,
     },
     annotations: {
@@ -1663,6 +1762,7 @@ const SCENE_WRITE_HTML_TOOL_DEFINITION: JoyMcpToolDefinition = {
       durationUs: { type: 'integer', minimum: 1 },
       trackId: { type: 'string', minLength: 1, maxLength: 256 },
       transparentBackground: { type: 'boolean' },
+      placeOnTimeline: { type: 'boolean' },
     },
     required: ['projectId', 'expectedRevision', 'idempotencyKey', 'title', 'html', 'durationUs'],
     additionalProperties: false,
@@ -1972,6 +2072,7 @@ export function createJoyMcpServer(
       const height = normalized.height as number | undefined;
       const fps = normalized.fps as number | undefined;
       const transparentBackground = normalized.transparentBackground as boolean | undefined;
+      const placeOnTimeline = normalized.placeOnTimeline as boolean | undefined;
 
       if (
         !isSafeId(projectId) ||
@@ -2085,13 +2186,19 @@ export function createJoyMcpServer(
         ...(startUs === undefined ? {} : { startUs }),
         ...(trackId === undefined ? {} : { trackId }),
         ...(transparentBackground === undefined ? {} : { transparentBackground }),
+        ...(placeOnTimeline === undefined ? {} : { placeOnTimeline }),
       });
       return {
         ok: true,
         sceneId: result.sceneId,
         clipId: result.clipId,
         ...(result.visualObjectId === undefined ? {} : { visualObjectId: result.visualObjectId }),
+        ...(result.trackId === undefined ? {} : { trackId: result.trackId }),
         ...(result.revision === undefined ? {} : { revision: result.revision }),
+        ...(result.contentRevision === undefined
+          ? {}
+          : { contentRevision: result.contentRevision }),
+        ...(result.replayed === undefined ? {} : { replayed: result.replayed }),
         consoleErrors: result.consoleErrors,
         missingAssets: result.missingAssets,
         orphanedOverrideSelectors: result.orphanedOverrideSelectors,
@@ -2326,8 +2433,63 @@ export function createJoyMcpServer(
       }
       case 'joy_project_inspect': {
         const query = await resolveQuery(args);
-        const inspection = await adapter.inspectProject(query);
-        return { ok: true, ...inspection };
+        const compact = args.compact === true;
+        const budgetTier = args.budgetTier as CompactGroundingBudgetTier | undefined;
+        const inspection = await adapter.inspectProject({
+          ...query,
+          ...(compact ? { compact: true } : {}),
+          ...(budgetTier === undefined ? {} : { budgetTier }),
+        });
+        if (!compact || inspection.compactGrounding !== undefined) {
+          return { ok: true, ...inspection };
+        }
+        const clipsByTrack = new Map<
+          string,
+          Array<{
+            readonly id: string;
+            readonly startUs: number;
+            readonly durationUs: number;
+            readonly kind: string;
+            readonly label?: string;
+          }>
+        >();
+        const objectTextById = new Map<string, string>();
+        for (const obj of inspection.visualObjects) {
+          if (typeof obj.text === 'string' && obj.text.trim().length > 0) {
+            objectTextById.set(obj.id, obj.text);
+          }
+        }
+        for (const clip of inspection.clips) {
+          const list = clipsByTrack.get(clip.trackId) ?? [];
+          const label =
+            clip.visualObjectId !== undefined ? objectTextById.get(clip.visualObjectId) : undefined;
+          list.push({
+            id: clip.id,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            kind: clip.kind,
+            ...(label === undefined ? {} : { label }),
+          });
+          clipsByTrack.set(clip.trackId, list);
+        }
+        const compactGrounding = buildTimelineCompact(
+          {
+            projectId: inspection.projectId,
+            revision: inspection.revision,
+            width: inspection.composition.width,
+            height: inspection.composition.height,
+            fps: { num: Math.round(inspection.composition.fps * 1000), den: 1000 },
+            durationUs: inspection.composition.durationUs,
+            tracks: inspection.tracks.map((track) => ({
+              id: track.id,
+              kind: track.family,
+              label: track.name,
+              clips: clipsByTrack.get(track.id) ?? [],
+            })),
+          },
+          { budgetTier: budgetTier ?? 'standard' },
+        );
+        return { ok: true, ...inspection, compactGrounding };
       }
       case 'joy_targets_discover': {
         const kind = (args.kind as JoyMcpTargetKind | undefined) ?? 'all';
@@ -2758,9 +2920,40 @@ export function createJoyMcpServer(
     }
 
     if (request.method === 'ping') {
+      const params = request.params;
+      if (params !== undefined) {
+        if (
+          !isPlainRecord(params) ||
+          Object.keys(params).some((key) => key !== '_meta') ||
+          (params._meta !== undefined && !isPlainRecord(params._meta))
+        ) {
+          return rpcError(
+            id,
+            -32602,
+            'Invalid ping parameters',
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          );
+        }
+      }
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (request.method === 'tools/list') {
+      const params = request.params;
+      if (params !== undefined) {
+        if (
+          !isPlainRecord(params) ||
+          Object.keys(params).some((key) => key !== 'cursor' && key !== '_meta') ||
+          (params.cursor !== undefined && typeof params.cursor !== 'string') ||
+          (params._meta !== undefined && !isPlainRecord(params._meta))
+        ) {
+          return rpcError(
+            id,
+            -32602,
+            'Invalid tools/list parameters',
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          );
+        }
+      }
       return { jsonrpc: '2.0', id, result: { tools: activeTools } };
     }
     if (request.method === 'tools/call') {
@@ -2768,7 +2961,10 @@ export function createJoyMcpServer(
       if (
         !isPlainRecord(params) ||
         typeof params.name !== 'string' ||
-        Object.keys(params).some((key) => key !== 'name' && key !== 'arguments')
+        Object.keys(params).some(
+          (key) => key !== 'name' && key !== 'arguments' && key !== '_meta',
+        ) ||
+        (params._meta !== undefined && !isPlainRecord(params._meta))
       ) {
         return rpcError(
           id,

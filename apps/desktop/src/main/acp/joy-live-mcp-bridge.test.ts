@@ -3663,4 +3663,112 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('BUG-P15-JC-02 & CLI-V123-07: exposes joy_capabilities with _meta support and compact grounding on joy_project_inspect', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const win = createMockWindow();
+    coordinator.bindWindow({
+      windowId: 505,
+      projectId: 'proj-live-cap',
+      title: 'JOY Media — Compact Test',
+      workspaceState: 'Writable',
+      browserWindow: win,
+    });
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc: {
+        inspectProject: async () => ({
+          ok: true,
+          projectId: 'proj-live-cap',
+          revision: 'rev-7',
+          width: 1080,
+          height: 1920,
+          frameRate: { num: 30, den: 1 },
+          durationUs: 6_000_000,
+          tracks: [
+            {
+              id: 'track-0',
+              name: 'V1',
+              family: 'visual',
+              clipsCount: 1,
+              clips: [
+                {
+                  id: 'clip-fa',
+                  kind: 'text',
+                  startUs: 0,
+                  durationUs: 3_000_000,
+                  text: 'داستان کوتاه آغاز می\u200cشود',
+                },
+              ],
+            },
+          ],
+          markers: [{ id: 'm1', timeUs: 1_500_000, label: 'Beat' }],
+        }),
+        discoverTargets: async () => ({ ok: true }),
+        applyEdit: async () => ({ ok: true }),
+        undoEdit: async () => ({ ok: true }),
+      },
+    });
+    try {
+      const listRes = await rpcCall(bridge, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      const toolNames = (listRes.json['result'] as { tools: Array<{ name: string }> }).tools.map(
+        (t) => t.name,
+      );
+      expect(toolNames).toContain('joy_capabilities');
+
+      const capRes = await rpcCall(bridge, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'joy_capabilities',
+          arguments: {},
+          _meta: { progressToken: 'tok-1' },
+        },
+      });
+      const capPayload = JSON.parse(
+        (capRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+      ) as Record<string, unknown>;
+      expect(capPayload).toMatchObject({
+        ok: true,
+        joyVersion: '1.2.3',
+        mcpProtocolVersions: ['2025-03-26'],
+        activeWindow: { windowId: 505, projectId: 'proj-live-cap' },
+        renderProfiles: ['encode', 'master', 'draft'],
+        capabilities: {
+          supports3dScenes: true,
+          supportsHtmlScenes: true,
+          maxBatchOperations: 32,
+          maxUndoDepth: 32,
+        },
+      });
+      expect(capPayload['supportedOperations']).toEqual(
+        expect.arrayContaining([
+          'visualObject.remove',
+          'timeline.addTrack',
+          'scene.importAndPlace',
+        ]),
+      );
+
+      const inspectRes = await rpcCall(bridge, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'joy_project_inspect',
+          arguments: { compact: true, budgetTier: '4k' },
+          _meta: { progressToken: 'tok-2' },
+        },
+      });
+      const inspectPayload = JSON.parse(
+        (inspectRes.json['result'] as { content: Array<{ text: string }> }).content[0]!.text,
+      ) as { compactGrounding?: string };
+      expect(typeof inspectPayload.compactGrounding).toBe('string');
+      expect(inspectPayload.compactGrounding).toContain('[TIMELINE GROUNDED');
+      expect(inspectPayload.compactGrounding).toContain('می\u200cشود');
+      expect(Buffer.byteLength(inspectPayload.compactGrounding!, 'utf8')).toBeLessThanOrEqual(560);
+    } finally {
+      await bridge.close();
+    }
+  });
 });

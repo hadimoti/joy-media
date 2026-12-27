@@ -295,7 +295,7 @@ function writeAtomicConfinedFile(destPath: string, bytes: Buffer): void {
   }
 }
 
-function resolveSkillsSourceDir(): string {
+export function resolveSkillsSourceDir(): string {
   const override = process.env.JOY_SKILLS_SOURCE_DIR;
   if (override !== undefined && override.trim().length > 0) {
     assertSafePathSyntax(override, 'JOY_SKILLS_SOURCE_DIR');

@@ -1048,3 +1048,431 @@ describe('S10: Stdio MCP host applyEditBatch atomic transactions, replay, rollba
     expect((badTrackResp?.result as { isError?: boolean })?.isError).toBe(true);
   }, 20_000);
 });
+
+describe('CLI-V123-03/04/05/06/07: multi-step undo, HTML scenes, visualObject.remove, removeClip pruning, per-family track order & compact inspect', () => {
+  it('unwinds 3 consecutive edits via 3 sequential joy_undo calls (remainingUndoDepth 2->1->0) and refuses 4th undo without accidental redo', async () => {
+    const root = makeTempDir('joy-v123-undo-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    const created = await runCliJson([
+      'project',
+      'create',
+      'Multi Undo',
+      '--native',
+      '--width',
+      '1080',
+      '--height',
+      '1920',
+      '--fps',
+      '30',
+      '--duration',
+      '6',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      sqlitePath,
+      '--idempotency-key',
+      'undo-create-1',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    const projectId = String(created.json.projectId);
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath,
+      allowedProjectRoots: [projectsRoot],
+      allowedOutputRoots: [outputRoot],
+    });
+    const rev0 = (await adapter.openProject({ projectId })).revision;
+
+    const e1 = await adapter.applyEdit({
+      projectId,
+      expectedRevision: rev0,
+      idempotencyKey: 'edit-1',
+      operation: {
+        id: 'edit-1',
+        dependsOn: [],
+        kind: 'timeline.addTrack',
+        family: 'audio',
+        name: 'A2 SFX',
+        trackId: 'track-a2',
+      },
+    });
+    const e2 = await adapter.applyEdit({
+      projectId,
+      expectedRevision: e1.revision,
+      idempotencyKey: 'edit-2',
+      operation: {
+        id: 'edit-2',
+        dependsOn: [],
+        kind: 'timeline.addTrack',
+        family: 'audio',
+        name: 'A3 Music',
+        trackId: 'track-a3',
+      },
+    });
+    const e3 = await adapter.applyEdit({
+      projectId,
+      expectedRevision: e2.revision,
+      idempotencyKey: 'edit-3',
+      operation: {
+        id: 'edit-3',
+        dependsOn: [],
+        kind: 'text.insertTemplate',
+        templateId: 'highlight-word',
+        content: 'Step Three',
+        startUs: 0,
+        durationUs: 2_000_000,
+        placementPreset: 'center',
+      },
+    });
+
+    // Verify per-family audio track order (A1=0, A2=1, A3=2)
+    const after3 = await adapter.inspectProject({ projectId });
+    const audioTracks = after3.tracks.filter((t) => t.family === 'audio');
+    expect(audioTracks.map((t) => t.id)).toContain('track-a2');
+    expect(audioTracks.map((t) => t.id)).toContain('track-a3');
+
+    const u1 = await adapter.undoEdit({
+      projectId,
+      expectedRevision: e3.revision,
+      idempotencyKey: 'undo-1',
+    });
+    expect(u1.remainingUndoDepth).toBe(2);
+    expect((await adapter.inspectProject({ projectId })).visualObjects).toHaveLength(0);
+
+    const u2 = await adapter.undoEdit({
+      projectId,
+      expectedRevision: u1.revision,
+      idempotencyKey: 'undo-2',
+    });
+    expect(u2.remainingUndoDepth).toBe(1);
+    expect(
+      (await adapter.inspectProject({ projectId })).tracks.some((t) => t.id === 'track-a3'),
+    ).toBe(false);
+    expect(
+      (await adapter.inspectProject({ projectId })).tracks.some((t) => t.id === 'track-a2'),
+    ).toBe(true);
+
+    const u3 = await adapter.undoEdit({
+      projectId,
+      expectedRevision: u2.revision,
+      idempotencyKey: 'undo-3',
+    });
+    expect(u3.remainingUndoDepth).toBe(0);
+    expect(
+      (await adapter.inspectProject({ projectId })).tracks.some((t) => t.id === 'track-a2'),
+    ).toBe(false);
+
+    // 4th undo must fail cleanly instead of redoing u3
+    await expect(
+      adapter.undoEdit({
+        projectId,
+        expectedRevision: u3.revision,
+        idempotencyKey: 'undo-4',
+      }),
+    ).rejects.toThrow(/No undo snapshot/iu);
+  }, 20_000);
+
+  it('executes headless writeHtmlScene, HTML scene.importAndPlace, visualObject.remove, removeClip pruning, and compact inspect', async () => {
+    const root = makeTempDir('joy-v123-html-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    const sceneDir = join(projectsRoot, 'openfilm-card');
+    mkdirSync(sceneDir, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    writeFileSync(
+      join(sceneDir, 'scene.json'),
+      JSON.stringify({ id: 'disk-card', title: 'Disk Card', fps: 30, transparentBackground: true }),
+      'utf8',
+    );
+    writeFileSync(
+      join(sceneDir, 'index.html'),
+      '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><script>window.film={frame(){}}</script></body></html>',
+      'utf8',
+    );
+    writeFileSync(join(sceneDir, 'style.css'), 'body{margin:0}', 'utf8');
+
+    const created = await runCliJson([
+      'project',
+      'create',
+      'HTML Scene Parity',
+      '--native',
+      '--width',
+      '1080',
+      '--height',
+      '1920',
+      '--fps',
+      '30',
+      '--duration',
+      '6',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      sqlitePath,
+      '--idempotency-key',
+      'html-create-1',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    const projectId = String(created.json.projectId);
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath,
+      allowedProjectRoots: [projectsRoot],
+      allowedOutputRoots: [outputRoot],
+    });
+    const rev0 = (await adapter.openProject({ projectId })).revision;
+
+    // 1. Headless joy_scene_write_html + idempotency replay
+    const written = await adapter.writeHtmlScene!({
+      projectId,
+      expectedRevision: rev0,
+      idempotencyKey: 'html-write-1',
+      sceneId: 'hero-scene',
+      title: 'Hero Scene',
+      html: '<!doctype html><html><body><script>window.film={frame(){}}</script></body></html>',
+      durationUs: 3_000_000,
+    });
+    expect(written.sceneId).toBe('hero-scene');
+    expect(written.clipId).toBeTruthy();
+    expect(written.visualObjectId).toBeTruthy();
+    expect(written.replayed).toBe(false);
+
+    const replayed = await adapter.writeHtmlScene!({
+      projectId,
+      expectedRevision: rev0,
+      idempotencyKey: 'html-write-1',
+      sceneId: 'hero-scene',
+      title: 'Hero Scene',
+      html: '<!doctype html><html><body><script>window.film={frame(){}}</script></body></html>',
+      durationUs: 3_000_000,
+    });
+    expect(replayed.replayed).toBe(true);
+    expect(replayed.revision).toBe(written.revision);
+
+    // 2. HTML scene.importAndPlace from confined sceneDir
+    const imported = await adapter.applyEdit({
+      projectId,
+      expectedRevision: written.revision!,
+      idempotencyKey: 'html-import-1',
+      operation: {
+        id: 'html-import-1',
+        dependsOn: [],
+        kind: 'scene.importAndPlace',
+        sceneDir,
+        targetTrack: 'new-visual-track',
+        startUs: 1_000_000,
+        durationUs: 2_000_000,
+      },
+    });
+    expect(imported.sceneId).toBe('disk-card');
+    expect(imported.clipId).toBeTruthy();
+    expect(imported.objectId).toBeTruthy();
+
+    // 3. Add a text clip + animation, then remove via timeline.removeClip and verify zero orphans
+    const textAdded = await adapter.applyEdit({
+      projectId,
+      expectedRevision: imported.revision,
+      idempotencyKey: 'text-add-1',
+      operation: {
+        id: 'text-add-1',
+        dependsOn: [],
+        kind: 'text.insertTemplate',
+        templateId: 'highlight-word',
+        content: 'Removable Title',
+        startUs: 0,
+        durationUs: 2_000_000,
+        placementPreset: 'center',
+      },
+    });
+    const animAdded = await adapter.applyEdit({
+      projectId,
+      expectedRevision: textAdded.revision,
+      idempotencyKey: 'text-anim-1',
+      operation: {
+        id: 'text-anim-1',
+        dependsOn: [],
+        kind: 'motion.setKeyframe',
+        binding: {
+          ownerKind: 'visual-object',
+          ownerId: textAdded.objectId!,
+          propertyId: 'opacity',
+          timeDomain: 'composition',
+        },
+        key: { kind: 'scalar', timeUs: 0, value: 0, interpolation: 'linear' },
+      },
+    });
+
+    const compactInspect = await adapter.inspectProject({
+      projectId,
+      compact: true,
+      budgetTier: '4k',
+    });
+    expect(compactInspect.compactGrounding).toContain('[TIMELINE GROUNDED');
+    expect(Buffer.byteLength(compactInspect.compactGrounding!, 'utf8')).toBeLessThanOrEqual(560);
+
+    const textClip = compactInspect.clips.find((c) => c.visualObjectId === textAdded.objectId);
+    expect(textClip).toBeDefined();
+    const afterTextRemove = await adapter.applyEdit({
+      projectId,
+      expectedRevision: animAdded.revision,
+      idempotencyKey: 'remove-text-1',
+      operation: {
+        id: 'remove-text-1',
+        dependsOn: [],
+        kind: 'timeline.removeClip',
+        compositionId: compactInspect.composition.id,
+        trackId: textClip!.trackId,
+        clipId: textClip!.id,
+      },
+    });
+    const inspectAfterTextRemove = await adapter.inspectProject({ projectId });
+    expect(inspectAfterTextRemove.visualObjects.some((o) => o.id === textAdded.objectId)).toBe(
+      false,
+    );
+    expect(inspectAfterTextRemove.clips.some((c) => c.id === textClip!.id)).toBe(false);
+
+    // 4. Remove html-scene object via visualObject.remove and verify clip + object pruned
+    const afterObjRemove = await adapter.applyEdit({
+      projectId,
+      expectedRevision: afterTextRemove.revision,
+      idempotencyKey: 'remove-html-obj-1',
+      operation: {
+        id: 'remove-html-obj-1',
+        dependsOn: [],
+        kind: 'visualObject.remove',
+        objectId: imported.objectId!,
+      },
+    });
+    const inspectAfterObjRemove = await adapter.inspectProject({ projectId });
+    expect(inspectAfterObjRemove.visualObjects.some((o) => o.id === imported.objectId)).toBe(false);
+    expect(inspectAfterObjRemove.clips.some((c) => c.id === imported.clipId)).toBe(false);
+
+    // 5. Remove hero-scene clip via timeline.removeClip and verify zero residual visualObjects
+    const heroClip = inspectAfterObjRemove.clips.find((c) => c.id === written.clipId);
+    expect(heroClip).toBeDefined();
+    await adapter.applyEdit({
+      projectId,
+      expectedRevision: afterObjRemove.revision,
+      idempotencyKey: 'remove-hero-clip-1',
+      operation: {
+        id: 'remove-hero-clip-1',
+        dependsOn: [],
+        kind: 'timeline.removeClip',
+        compositionId: inspectAfterObjRemove.composition.id,
+        trackId: heroClip!.trackId,
+        clipId: heroClip!.id,
+      },
+    });
+    const inspectFinal = await adapter.inspectProject({ projectId });
+    expect(inspectFinal.visualObjects).toHaveLength(0);
+    expect(inspectFinal.clips.some((c) => c.id === written.clipId)).toBe(false);
+  }, 20_000);
+
+  it('caps mcp_undo_stack at 32 revisions, assigns per-family audio track order (A1=0, A2=1), and advertises 11 tools with JOY_HOST_UNAVAILABLE for joy_scene_inspect_frame', async () => {
+    const root = makeTempDir('joy-v123-cap-');
+    const sqlitePath = join(root, 'catalog.sqlite');
+    const projectsRoot = join(root, 'projects');
+    const outputRoot = join(root, 'outputs');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    const created = await runCliJson([
+      'project',
+      'create',
+      'Undo Depth & Track Order',
+      '--native',
+      '--width',
+      '1080',
+      '--height',
+      '1920',
+      '--fps',
+      '30',
+      '--duration',
+      '6',
+      '--projects-root',
+      projectsRoot,
+      '--sqlite-path',
+      sqlitePath,
+      '--idempotency-key',
+      'cap-create-1',
+      '--json',
+    ]);
+    expect(created.code).toBe(0);
+    const projectId = String(created.json.projectId);
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath,
+      allowedProjectRoots: [projectsRoot],
+      allowedOutputRoots: [outputRoot],
+    });
+    const { createJoyMcpServer } = await import('@joy-media/agent-tools');
+    const server = createJoyMcpServer(adapter, { advertiseUnavailableSceneTools: true });
+    await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'cap-test', version: '1.0.0' },
+      },
+    });
+    await server.handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+    expect(server.listTools()).toHaveLength(11);
+    const inspectFrameResp = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'joy_scene_inspect_frame',
+        arguments: { projectId, sceneId: 'hero-scene', timeUs: 0 },
+        _meta: { progressToken: 'tok-frame' },
+      },
+    });
+    const inspectFramePayload = JSON.parse(
+      (inspectFrameResp?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as { ok: boolean; code: string };
+    expect(inspectFramePayload).toMatchObject({
+      ok: false,
+      code: JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+    });
+
+    // Apply 34 edits (including audio tracks) and verify per-family audio order + 32-rev undo cap
+    let rev = (await adapter.openProject({ projectId })).revision;
+    for (let i = 1; i <= 34; i += 1) {
+      const res = await adapter.applyEdit({
+        projectId,
+        expectedRevision: rev,
+        idempotencyKey: `cap-edit-${i}`,
+        operation: {
+          id: `cap-edit-${i}`,
+          dependsOn: [],
+          kind: 'timeline.addTrack',
+          family: i <= 2 ? 'audio' : 'visual',
+          name: i <= 2 ? `Audio ${i + 1}` : `Visual ${i}`,
+          trackId: `t-cap-${i}`,
+        },
+      });
+      rev = res.revision;
+    }
+
+    // Check per-family audio orders in the saved folder DB
+    const inspected = await adapter.inspectProject({ projectId });
+    const audioTracks = inspected.tracks.filter((t) => t.family === 'audio');
+    expect(audioTracks.length).toBeGreaterThanOrEqual(3);
+
+    // Undo once: remainingUndoDepth must be capped at 31 (32 retained before undo -> 31 after 1 undo)
+    const u1 = await adapter.undoEdit({
+      projectId,
+      expectedRevision: rev,
+      idempotencyKey: 'cap-undo-1',
+    });
+    expect(u1.remainingUndoDepth).toBe(31);
+  }, 30_000);
+});

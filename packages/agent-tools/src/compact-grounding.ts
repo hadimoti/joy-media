@@ -11,6 +11,12 @@
  *   multi-byte characters and literal `U+200C` ZWNJ are never corrupted.
  */
 
+import {
+  buildBeatEnvelope,
+  extractAudioObservationWindow,
+  MAX_AUDIO_ENVELOPE_SAMPLE_VISITS,
+} from '@joy-media/audio-core';
+
 export const COMPACT_BEAT_DEFAULT_MAX_BYTES = 320 as const;
 export const COMPACT_TIMELINE_4K_MAX_BYTES = 560 as const;
 export const COMPACT_TIMELINE_DEFAULT_MAX_BYTES = 1100 as const;
@@ -67,6 +73,14 @@ export interface CompactMarkerSummary {
   readonly label?: string | undefined;
 }
 
+export interface CompactWavAudioSourceInput {
+  readonly label?: string | undefined;
+  readonly wavBytes: Uint8Array;
+  readonly sourceStartUs?: number | undefined;
+  readonly durationUs?: number | undefined;
+  readonly compositionStartUs?: number | undefined;
+}
+
 export interface CompactTimelineGroundingInput {
   readonly projectId?: string | undefined;
   readonly revision?: string | undefined;
@@ -78,6 +92,7 @@ export interface CompactTimelineGroundingInput {
   readonly tracks?: readonly CompactTrackSummary[] | undefined;
   readonly markers?: readonly CompactMarkerSummary[] | undefined;
   readonly beat?: CompactBeatEnvelopeInput | readonly CompactBeatEnvelopeInput[] | undefined;
+  readonly wavSources?: readonly CompactWavAudioSourceInput[] | undefined;
 }
 
 export type CompactGroundingBudgetTier = '4k' | 'standard';
@@ -566,6 +581,175 @@ function buildBeatLinesWithinBudget(
   return lines;
 }
 
+function readAscii4(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    bytes[offset] ?? 0,
+    bytes[offset + 1] ?? 0,
+    bytes[offset + 2] ?? 0,
+    bytes[offset + 3] ?? 0,
+  );
+}
+
+/**
+ * Decodes an in-memory PCM RIFF/WAVE buffer (8/16/24-bit integer PCM or 32-bit
+ * IEEE float PCM) into a bounded mono observation window (`<= MAX_AUDIO_ENVELOPE_SAMPLE_VISITS`)
+ * and extracts a deterministic `CompactBeatEnvelopeInput` via `@joy-media/audio-core`.
+ * Returns `undefined` when `wavBytes` is not a valid readable PCM WAV buffer.
+ */
+export function extractBeatEnvelopeFromPcmWavBytes(
+  wavBytes: Uint8Array,
+  options: {
+    readonly label?: string | undefined;
+    readonly sourceStartUs?: number | undefined;
+    readonly durationUs?: number | undefined;
+    readonly compositionStartUs?: number | undefined;
+  } = {},
+): CompactBeatEnvelopeInput | undefined {
+  if (wavBytes.byteLength < 44) return undefined;
+  if (readAscii4(wavBytes, 0) !== 'RIFF' || readAscii4(wavBytes, 8) !== 'WAVE') {
+    return undefined;
+  }
+  const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  let cursor = 12;
+  while (cursor + 8 <= wavBytes.byteLength) {
+    const chunkId = readAscii4(wavBytes, cursor);
+    const chunkSize = view.getUint32(cursor + 4, true);
+    const bodyStart = cursor + 8;
+    const boundedSize = Math.min(chunkSize, Math.max(0, wavBytes.byteLength - bodyStart));
+    if (chunkId === 'fmt ' && boundedSize >= 16) {
+      audioFormat = view.getUint16(bodyStart, true);
+      numChannels = view.getUint16(bodyStart + 2, true);
+      sampleRate = view.getUint32(bodyStart + 4, true);
+      bitsPerSample = view.getUint16(bodyStart + 14, true);
+      if (audioFormat === 0xfffe && boundedSize >= 40) {
+        audioFormat = view.getUint16(bodyStart + 24, true);
+      }
+    } else if (chunkId === 'data') {
+      dataOffset = bodyStart;
+      dataSize = boundedSize;
+      break;
+    }
+    const paddedSize = chunkSize + (chunkSize & 1);
+    if (paddedSize < 0 || bodyStart + paddedSize <= cursor) break;
+    cursor = bodyStart + paddedSize;
+  }
+
+  if (
+    dataOffset < 0 ||
+    dataSize <= 0 ||
+    numChannels < 1 ||
+    numChannels > 16 ||
+    sampleRate < 8_000 ||
+    sampleRate > 384_000
+  ) {
+    return undefined;
+  }
+  const isIntPcm =
+    audioFormat === 1 && (bitsPerSample === 8 || bitsPerSample === 16 || bitsPerSample === 24);
+  const isFloatPcm = audioFormat === 3 && bitsPerSample === 32;
+  if (!isIntPcm && !isFloatPcm) return undefined;
+
+  const bytesPerSample = bitsPerSample / 8;
+  const blockAlign = bytesPerSample * numChannels;
+  if (blockAlign <= 0) return undefined;
+  const totalFrames = Math.floor(dataSize / blockAlign);
+  if (totalFrames <= 0) return undefined;
+
+  const sourceStartUs =
+    typeof options.sourceStartUs === 'number' &&
+    Number.isFinite(options.sourceStartUs) &&
+    options.sourceStartUs > 0
+      ? Math.floor(options.sourceStartUs)
+      : 0;
+  const startFrame = Math.min(totalFrames, Math.floor((sourceStartUs * sampleRate) / 1_000_000));
+  const availableFrames = totalFrames - startFrame;
+  if (availableFrames <= 0) return undefined;
+
+  const requestedFrames =
+    typeof options.durationUs === 'number' &&
+    Number.isFinite(options.durationUs) &&
+    options.durationUs > 0
+      ? Math.min(
+          availableFrames,
+          Math.max(1, Math.floor((options.durationUs * sampleRate) / 1_000_000)),
+        )
+      : availableFrames;
+
+  // Strictly bound sample visits to MAX_AUDIO_ENVELOPE_SAMPLE_VISITS by striding deterministically.
+  const stride = Math.max(1, Math.ceil(requestedFrames / MAX_AUDIO_ENVELOPE_SAMPLE_VISITS));
+  const effectiveSampleRate = Math.max(1, Math.round(sampleRate / stride));
+  const outLen = Math.min(MAX_AUDIO_ENVELOPE_SAMPLE_VISITS, Math.ceil(requestedFrames / stride));
+  if (outLen <= 0) return undefined;
+
+  const mono = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i += 1) {
+    const frameIndex = startFrame + i * stride;
+    if (frameIndex >= totalFrames) break;
+    const frameByteOffset = dataOffset + frameIndex * blockAlign;
+    let sum = 0;
+    for (let ch = 0; ch < numChannels; ch += 1) {
+      const sampleOffset = frameByteOffset + ch * bytesPerSample;
+      if (sampleOffset + bytesPerSample > wavBytes.byteLength) break;
+      if (isFloatPcm) {
+        const s = view.getFloat32(sampleOffset, true);
+        sum += Number.isFinite(s) ? Math.max(-1, Math.min(1, s)) : 0;
+      } else if (bitsPerSample === 16) {
+        sum += view.getInt16(sampleOffset, true) / 32768;
+      } else if (bitsPerSample === 8) {
+        sum += (view.getUint8(sampleOffset) - 128) / 128;
+      } else if (bitsPerSample === 24) {
+        const b0 = wavBytes[sampleOffset] ?? 0;
+        const b1 = wavBytes[sampleOffset + 1] ?? 0;
+        const b2 = wavBytes[sampleOffset + 2] ?? 0;
+        let v = b0 | (b1 << 8) | (b2 << 16);
+        if (v & 0x800000) v |= ~0xffffff;
+        sum += v / 8388608;
+      }
+    }
+    mono[i] = sum / numChannels;
+  }
+
+  const windowDurationUs = Math.max(1, Math.round((outLen / effectiveSampleRate) * 1_000_000));
+  const compositionStartUs =
+    typeof options.compositionStartUs === 'number' &&
+    Number.isFinite(options.compositionStartUs) &&
+    options.compositionStartUs >= 0
+      ? Math.floor(options.compositionStartUs)
+      : 0;
+  try {
+    const window = extractAudioObservationWindow(
+      { sampleRate: effectiveSampleRate, channelData: [mono], sourceOffsetUs: 0 },
+      { sourceStartUs: 0, durationUs: windowDurationUs },
+    );
+    const frameSizeSamples = Math.max(16, Math.min(2048, Math.round(effectiveSampleRate * 0.025)));
+    const hopSamples = Math.max(8, Math.round(frameSizeSamples / 2));
+    const estimate = buildBeatEnvelope(window, { frameSizeSamples, hopSamples });
+    return {
+      ...(options.label === undefined ? {} : { label: options.label }),
+      durationUs: windowDurationUs,
+      silent: estimate.silent,
+      hasBeatGrid: estimate.hasBeatGrid,
+      beatTimesUs: estimate.beatTimesUs.map((t) => t + compositionStartUs),
+      ...(estimate.beatIntervalUs === undefined ? {} : { beatIntervalUs: estimate.beatIntervalUs }),
+      confidence: estimate.confidence,
+      onsets: estimate.onsets.map((o) => ({
+        sourceTimeUs: o.sourceTimeUs + sourceStartUs,
+        compositionTimeUs: (o.compositionTimeUs ?? o.sourceTimeUs) + compositionStartUs,
+        strength: o.strength,
+      })),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Builds a bounded, grounded timeline + beat summary string for LLM prompts
  * (`<= 560` UTF-8 bytes for `'4k'` tier, `<= 1100` UTF-8 bytes for `'standard'`).
@@ -628,11 +812,33 @@ export function buildTimelineCompact(
   }
 
   // Reserve a fair slice for beat grounding first so huge clip lists never starve beat cues.
+  const derivedWavBeats: CompactBeatEnvelopeInput[] = [];
+  if (input.wavSources && input.wavSources.length > 0) {
+    for (const src of input.wavSources) {
+      const env = extractBeatEnvelopeFromPcmWavBytes(src.wavBytes, {
+        label: src.label,
+        sourceStartUs: src.sourceStartUs,
+        durationUs: src.durationUs,
+        compositionStartUs: src.compositionStartUs,
+      });
+      if (env !== undefined) derivedWavBeats.push(env);
+    }
+  }
+  const explicitBeats: readonly CompactBeatEnvelopeInput[] = input.beat
+    ? Array.isArray(input.beat)
+      ? input.beat
+      : [input.beat]
+    : [];
+  const combinedBeats =
+    explicitBeats.length > 0 || derivedWavBeats.length > 0
+      ? [...explicitBeats, ...derivedWavBeats]
+      : undefined;
+
   const remainingAfterHeader = maxBytes - usedBytes;
-  const beatReserve = input.beat
+  const beatReserve = combinedBeats
     ? Math.min(COMPACT_BEAT_DEFAULT_MAX_BYTES, Math.floor(remainingAfterHeader * 0.45))
     : 0;
-  const beatLines = buildBeatLinesWithinBudget(input.beat, beatReserve);
+  const beatLines = buildBeatLinesWithinBudget(combinedBeats, beatReserve);
   const beatTotalBytes = beatLines.length > 0 ? measureUtf8Bytes(beatLines.join('\n')) + 1 : 0;
 
   // Reserve a modest slice for markers so they are also represented when present.

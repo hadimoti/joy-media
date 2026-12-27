@@ -180,6 +180,9 @@ export interface CliFlags {
   loopDurationUs?: string | undefined;
   sceneId?: string | undefined;
   withCapabilities?: boolean | undefined;
+  compact?: boolean | undefined;
+  budget?: string | undefined;
+  noPlace?: boolean | undefined;
   job?: string | undefined;
   deliver?: boolean | undefined;
   cancel?: boolean | undefined;
@@ -350,6 +353,9 @@ export const CLI_OPTIONS = {
   'loop-duration-us': { type: 'string' },
   'scene-id': { type: 'string' },
   'with-capabilities': { type: 'boolean' },
+  compact: { type: 'boolean' },
+  budget: { type: 'string' },
+  'no-place': { type: 'boolean' },
   job: { type: 'string' },
   deliver: { type: 'boolean' },
   cancel: { type: 'boolean' },
@@ -447,9 +453,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   studio: {
     summary: 'Interactive local project editor and explicit local speech',
     usage:
-      'joy-media studio [--project <catalog-id>] | joy-media studio --desktop-profile <directory> | joy-media studio speech <status|transcribe|synthesize> [options]',
+      'joy-media studio [--project <catalog-id>] | joy-media studio --desktop-profile <directory> | joy-media studio speech <status|presets|transcribe|synthesize> [options]',
     subcommands: [
       ['speech status', 'Report local speech capability status; never dispatches a job'],
+      ['speech presets', 'List installed MIT voice presets without exposing host paths'],
       ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
       ['speech synthesize', 'Generate a new local WAV with explicit consent'],
       ['title', 'Prepare, review, and explicitly apply a clean title'],
@@ -515,7 +522,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['list', 'List local projects (default)'],
       ['create <title...>', 'Create a project'],
       ['show <id|file.json>', 'Show tracks and clips'],
-      ['inspect <id|file.json>', 'Inspect tracks, clips, capabilities, and project summary'],
+      [
+        'inspect <id|file.json> [--compact [--budget 4k|standard]]',
+        'Inspect tracks, clips, capabilities, project summary, or bounded compact grounding',
+      ],
       ['open <catalog-id>', 'Read the saved Desktop project revision and summary'],
       [
         'rename <catalog-id> <title...>',
@@ -650,6 +660,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Required before versioned project create; identifies approved project requests',
       ],
       ['--apply', 'Approve a supported project mutation'],
+      ['--compact', 'Emit bounded compact timeline grounding (project inspect / show)'],
+      ['--budget <4k|standard>', 'Compact grounding byte budget tier (requires --compact)'],
       [
         '--sqlite-path <path>',
         'Project database (default %APPDATA%\\@joy-media\\desktop\\joy-media.sqlite3; with JOY_MEDIA_HOME set, <JOY_MEDIA_HOME>\\desktop\\joy-media.sqlite3)',
@@ -675,10 +687,19 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   scene: {
     summary:
-      'Inspect saved 3D scene, generate/import GLB / stage presets onto timeline tracks, and inspect preview limits',
-    usage: 'joy-media scene inspect --project <catalog-id> [scene-id]',
+      'Inspect saved 3D/HTML scenes, validate or write openfilm-0.1 HTML scenes, generate/import GLB, and stage presets onto timeline tracks',
+    usage:
+      'joy-media scene <inspect|validate|write-html|import-glb|place-preset|generate-prop|export-glb|inspect-glb|check-resources> [options]',
     subcommands: [
       ['inspect [id]', 'Inspect one saved scene, camera and project render layers'],
+      [
+        'validate <file-or-dir-or-payload.json> [--json]',
+        'Offline pre-flight validation of openfilm-0.1 HTML scenes, directories, or MCP payloads',
+      ],
+      [
+        'write-html --project <id> --source <index.html|scene-dir> [--scene-id <id>] [--name <title>] [--track <trackId>] [--start-us <n>] [--duration-us <n>] [--no-place] --expected-revision <rev> --idempotency-key <key>',
+        'Validate, stage sidecars, and commit an openfilm-0.1 HTML scene under CAS',
+      ],
       [
         'generate-prop (--source <file> | --inline-source <text>) [--out <file.glb>] [--preset-fallback <id>]',
         'Run optional external sculta sidecar in supervised confinement with MIT preset fallback',
@@ -711,7 +732,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         '--project-folder <directory>',
         'Confine GLB/scene resource resolution to this project folder',
       ],
-      ['--source <file>', 'Confined sculta scene source file for scene generate-prop'],
+      [
+        '--source <file>',
+        'Confined sculta source file (generate-prop) or HTML file/dir (write-html)',
+      ],
+      [
+        '--no-place',
+        'Register HTML scene in visual.agentHtmlScenes without placing a timeline clip (write-html)',
+      ],
       ['--sculta-source <file>', 'Confined sculta scene source file for fused scene import-glb'],
       ['--inline-source <text>', 'Inline sculta scene source text (<= 256 KiB)'],
       [
@@ -797,12 +825,32 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['create <visual|audio> <name>', 'Add a new enabled visual or audio track row'],
     ],
   },
+  speech: {
+    summary: 'Local offline speech status, MIT voice presets, transcription, and synthesis',
+    usage: 'joy-media speech <status|presets|transcribe|synthesize|captions|evaluate> [options]',
+    subcommands: [
+      ['status', 'Report local speech capability status; never dispatches a job'],
+      [
+        'presets [--language en-US|fa-IR]',
+        'List installed MIT voice presets without leaking host paths',
+      ],
+      ['transcribe', 'Transcribe a registered project original to a new JSON file'],
+      ['synthesize', 'Generate a new local WAV with explicit consent'],
+      ['captions', 'Build or import bilingual speech captions'],
+      ['evaluate', 'Run local speech transcription evaluation'],
+    ],
+    options: [...SPEECH_HELP_OPTIONS, ['--json', 'One JSON document on stdout']],
+    notes: [
+      'Direct alias for local speech routes shared with joy-media worker speech and joy-media studio speech. No runtime or model is installed automatically.',
+    ],
+  },
   worker: {
     summary: 'Local AI worker & GPU inference',
     usage: 'joy-media worker <subcommand> [options]',
     subcommands: [
       ['status', 'GPU, AI environments and model weights (default)'],
       ['speech status', 'Versioned local speech engine preflight; does not dispatch jobs'],
+      ['speech presets', 'List installed MIT voice presets without leaking host paths'],
       ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
       ['speech synthesize', 'Generate a new local WAV with explicit consent'],
       ['upscale <input-image>', 'RealESRGAN upscale (--scale 1-16, default 4)'],
@@ -1436,7 +1484,7 @@ export function printHelp(): void {
     `    ${c('graph', 'cyan')} inspect --project <catalog-id>       Inspect saved workflow topology`,
   );
   console.log(
-    `    ${c('scene', 'cyan')} inspect --project <catalog-id>      Inspect a saved 3D scene`,
+    `    ${c('scene', 'cyan')} <inspect|validate|write-html|import-glb|place-preset> Inspect, validate, or place 3D & HTML scenes`,
   );
   console.log(
     `    ${c('workflow', 'cyan')} list | inspect <workflow-id>       Inspect bundled first-party workflows`,
@@ -1472,7 +1520,10 @@ export function printHelp(): void {
     `    ${c('track', 'cyan')} list --project <catalog-id>        Inspect saved timeline rows`,
   );
   console.log(
-    `    ${c('worker', 'cyan')} [status|upscale|denoise]            Local AI worker & GPU inference`,
+    `    ${c('speech', 'cyan')} <status|presets|transcribe|synthesize> Local speech readiness, MIT presets, STT & TTS`,
+  );
+  console.log(
+    `    ${c('worker', 'cyan')} [status|speech|upscale|denoise]     Local AI worker & GPU inference`,
   );
   console.log(
     `    ${c('render', 'cyan')} [plan|headless|encode|cover|gif|sequence|storyboard|bus] [options] Render saved-project artifacts, video, cover, stills, storyboard, or bus audio`,
@@ -1730,6 +1781,9 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     loopDurationUs: str('loop-duration-us'),
     sceneId: str('scene-id'),
     withCapabilities: v['with-capabilities'] === true,
+    compact: v.compact === true,
+    budget: str('budget'),
+    noPlace: v['no-place'] === true,
     job: str('job'),
     deliver: v.deliver === true,
     cancel: v.cancel === true,
@@ -2006,6 +2060,21 @@ async function dispatchParsed(
       return 2;
     }
     if (
+      (flags.compact === true || flags.budget !== undefined) &&
+      !(command === 'project' && (subArgs[0] === 'inspect' || subArgs[0] === 'show'))
+    ) {
+      reportUsageError(
+        command,
+        '--compact and --budget are supported only by project inspect and project show.',
+        flags.json,
+      );
+      return 2;
+    }
+    if (flags.noPlace === true && !(command === 'scene' && subArgs[0] === 'write-html')) {
+      reportUsageError(command, '--no-place is supported only by scene write-html.', flags.json);
+      return 2;
+    }
+    if (
       command === 'edit' &&
       (subArgs[0] === 'apply' || subArgs[0] === 'undo') &&
       parsed.repeatedOptions !== undefined
@@ -2071,7 +2140,8 @@ async function dispatchParsed(
       command === 'scene' &&
       (subArgs[0] === 'import-glb' ||
         subArgs[0] === 'place-preset' ||
-        subArgs[0] === 'generate-prop')
+        subArgs[0] === 'generate-prop' ||
+        subArgs[0] === 'write-html')
     ) &&
     !(
       command === 'project' &&
@@ -2190,7 +2260,8 @@ async function dispatchParsed(
           subArgs[0] === 'check-resources' ||
           subArgs[0] === 'import-glb' ||
           subArgs[0] === 'place-preset' ||
-          subArgs[0] === 'generate-prop'))
+          subArgs[0] === 'generate-prop' ||
+          subArgs[0] === 'write-html'))
     )
   ) {
     reportUsageError(command, '--project-folder is not supported for this command.', flags.json);
@@ -2293,6 +2364,10 @@ async function dispatchParsed(
           flags.json,
         );
         return 2;
+      }
+      case 'speech': {
+        const { handleSpeechCommand } = await import('./commands/speech-command.js');
+        return await handleSpeechCommand(subArgs, flags);
       }
       case 'worker': {
         const { handleWorkerCommand } = await import('./commands/worker-cmd.js');

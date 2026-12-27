@@ -1,9 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
+  buildTimelineCompact,
   createJoyMcpServer,
   JOY_MCP_ERROR_CODES,
   JOY_MCP_HOST_VERSION,
@@ -12,6 +23,7 @@ import {
   JoyMcpError,
   scrubMcpSecrets,
   validateConfinedPathSyntax,
+  type CompactGroundingBudgetTier,
   type JoyMcpEditBatchItemReceipt,
   type JoyMcpEditReceipt,
   type JoyMcpGeometrySidecarCapability,
@@ -22,6 +34,8 @@ import {
   type JoyMcpProjectQuery,
   type JoyMcpProjectSnapshot,
   type JoyMcpRenderReceipt,
+  type JoyMcpSceneWriteHtmlInput,
+  type JoyMcpSceneWriteHtmlResult,
   type JoyMcpStockProviderId,
   type JoyMcpStockProviderStatus,
   type JoyMcpTargetKind,
@@ -50,7 +64,13 @@ import {
   toPublicStockAssetItem,
   toSafeStockErrorMessage,
 } from '@joy-media/project-persistence/stock-providers';
-import { CONTENT_FONT_CATALOG } from '@joy-media/project-schema';
+import {
+  CONTENT_FONT_CATALOG,
+  normalizeUniversalTimeline,
+  type AgentHtmlSceneRecordV1,
+  type JsonValue,
+  type JoyProjectV1,
+} from '@joy-media/project-schema';
 import { resolveAssetLibraryDirectory } from '../commands/assets-cmd.js';
 import { compileMcpEditorOperation, precheckStockPlacementRequest } from '../commands/edit-cmd.js';
 import {
@@ -122,10 +142,28 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function readMcpOperationReplay<T extends { readonly replayed: boolean }>(
+export const JOY_MCP_MAX_UNDO_DEPTH = 32;
+
+function pruneMcpUndoStack(txDb: DatabaseSync, projectId: string): void {
+  txDb
+    .prepare(
+      `DELETE FROM mcp_undo_stack
+       WHERE project_id = ?
+         AND undone = 0
+         AND seq NOT IN (
+           SELECT seq FROM mcp_undo_stack
+           WHERE project_id = ? AND undone = 0
+           ORDER BY seq DESC
+           LIMIT ?
+         )`,
+    )
+    .run(projectId, projectId, JOY_MCP_MAX_UNDO_DEPTH);
+}
+
+function readMcpOperationReplay<T extends { readonly replayed?: boolean }>(
   db: DatabaseSync,
   projectId: string,
-  toolName: 'joy_edit' | 'joy_undo',
+  toolName: 'joy_edit' | 'joy_undo' | 'joy_scene_write_html',
   idempotencyKey: string,
   requestDigest: string,
   contextLabel: string,
@@ -319,6 +357,7 @@ function commitMcpEditTransaction(params: {
              VALUES (?, ?, ?, ?, 0)`,
           )
           .run(params.projectId, resultingRevision, params.head.revision, baseBundleJson);
+        pruneMcpUndoStack(txDb, params.projectId);
       },
     );
   } catch (error) {
@@ -617,10 +656,690 @@ function buildSnapshot(
   };
 }
 
+const MAX_COMPACT_WAV_BYTES = 16 * 1024 * 1024;
+const MAX_HTML_SCENE_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_HTML_SCENE_TOTAL_BYTES = 12 * 1024 * 1024;
+const MAX_HTML_SCENE_SIDECARS = 32;
+
+function readPlacedWavSourcesForCompact(
+  head: ProjectHead,
+  headDb: DatabaseSync,
+  projectPath?: string,
+): Array<{
+  readonly label?: string;
+  readonly wavBytes: Uint8Array;
+  readonly sourceStartUs?: number;
+  readonly durationUs?: number;
+  readonly compositionStartUs?: number;
+}> {
+  const { visual, timeline } = head.bundle;
+  const tlComp = timeline.compositions[timeline.rootCompositionId];
+  const rootComp = visual.compositions[visual.rootCompositionId];
+  const tracks = tlComp?.tracks ?? rootComp?.tracks ?? [];
+  const results: Array<{
+    readonly label?: string;
+    readonly wavBytes: Uint8Array;
+    readonly sourceStartUs?: number;
+    readonly durationUs?: number;
+    readonly compositionStartUs?: number;
+  }> = [];
+
+  const resolveWavPath = (assetId: string, sha256?: string): string | undefined => {
+    if (projectPath !== undefined) {
+      const mediaDir = join(projectPath, 'media');
+      if (existsSync(mediaDir)) {
+        try {
+          for (const entry of readdirSync(mediaDir)) {
+            if (!entry.toLowerCase().endsWith('.wav')) continue;
+            if (
+              entry.includes(assetId) ||
+              (sha256 !== undefined &&
+                entry.toLowerCase().includes(sha256.toLowerCase().slice(0, 16)))
+            ) {
+              return join(mediaDir, entry);
+            }
+          }
+        } catch {
+          // ignore unreadable media dir
+        }
+      }
+    }
+    try {
+      const table = headDb
+        .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'local_assets'`)
+        .get() as { readonly ok?: number } | undefined;
+      if (table !== undefined) {
+        const row = headDb
+          .prepare(`SELECT original_path FROM local_assets WHERE asset_id = ? LIMIT 1`)
+          .get(assetId) as { readonly original_path?: string } | undefined;
+        if (typeof row?.original_path === 'string' && row.original_path.trim().length > 0) {
+          return row.original_path;
+        }
+      }
+    } catch {
+      // ignore local_assets lookup failures
+    }
+    return undefined;
+  };
+
+  for (const track of tracks) {
+    if (results.length >= 2) break;
+    const isAudio = track.family === 'audio' || track.kind === 'audio';
+    for (const clip of track.clips) {
+      if (results.length >= 2) break;
+      if (clip.kind !== 'video') continue;
+      const asset = visual.assets[clip.assetId];
+      if (!asset) continue;
+      if (!isAudio && asset.kind !== 'audio') continue;
+      const isWavName =
+        asset.displayName.toLowerCase().endsWith('.wav') ||
+        asset.descriptor?.mimeType?.toLowerCase().includes('wav') === true;
+      if (!isWavName) continue;
+      const filePath = resolveWavPath(asset.id, asset.sha256);
+      if (!filePath || !existsSync(filePath)) continue;
+      try {
+        const st = lstatSync(filePath);
+        if (
+          st.isSymbolicLink() ||
+          !st.isFile() ||
+          st.size < 44 ||
+          st.size > MAX_COMPACT_WAV_BYTES
+        ) {
+          continue;
+        }
+        const bytes = readFileSync(filePath);
+        results.push({
+          label: asset.displayName,
+          wavBytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          sourceStartUs: clip.sourceInUs,
+          durationUs: clip.durationUs,
+          compositionStartUs: clip.startUs,
+        });
+      } catch {
+        // ignore unreadable audio files during read-only inspection
+      }
+    }
+  }
+  return results;
+}
+
+function collectMissingHtmlAssets(
+  html: string,
+  inlineFiles: Readonly<Record<string, string>>,
+): readonly string[] {
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  const refRe = /(?:src|href)\s*=\s*["']([^"']+)["']/giu;
+  let match: RegExpExecArray | null;
+  while ((match = refRe.exec(html)) !== null) {
+    const raw = (match[1] ?? '').trim();
+    if (
+      raw.length === 0 ||
+      raw.startsWith('#') ||
+      raw.startsWith('data:') ||
+      raw.startsWith('blob:') ||
+      /^[a-z][a-z0-9+.-]*:/iu.test(raw) ||
+      raw.startsWith('//')
+    ) {
+      continue;
+    }
+    const cleaned = raw.split(/[?#]/u)[0]?.replace(/^\.\//u, '').replace(/^\/+/u, '') ?? '';
+    if (cleaned.length === 0 || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    if (!Object.hasOwn(inlineFiles, cleaned)) {
+      missing.push(cleaned);
+    }
+  }
+  return missing;
+}
+
+function normalizeRelativeSidecarPath(rawPath: string, contextLabel: string): string {
+  const normalized = rawPath.trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
+  if (
+    normalized.length === 0 ||
+    normalized.includes('\0') ||
+    normalized.includes(':') ||
+    normalized.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      `Invalid relative sidecar path "${rawPath}" in ${contextLabel}.`,
+      'protocol',
+      -32602,
+    );
+  }
+  return normalized;
+}
+
+function loadConfinedHtmlSceneFromDisk(
+  rawSceneSourcePath: string,
+  allowedProjectRoots: readonly string[],
+): {
+  readonly html: string;
+  readonly entryPath: string;
+  readonly inlineFiles: Record<string, string>;
+  readonly manifestTitle?: string;
+  readonly manifestSceneId?: string;
+  readonly manifestFps?: number;
+  readonly manifestTransparentBackground?: boolean;
+} {
+  const resolvedSrc = resolveConfinedNodePath(rawSceneSourcePath, allowedProjectRoots, 'project');
+  if (!existsSync(resolvedSrc)) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+      `HTML scene path does not exist: "${resolvedSrc}".`,
+      'tool',
+      -32002,
+    );
+  }
+  const srcStat = lstatSync(resolvedSrc);
+  if (srcStat.isSymbolicLink()) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      'scene.importAndPlace rejects symlinks.',
+      'protocol',
+      -32602,
+    );
+  }
+  const canonicalSrc = realpathSync.native(resolvedSrc);
+  const assertRegularBounded = (
+    targetPath: string,
+    label: string,
+    canonicalRoot?: string,
+  ): number => {
+    const st = lstatSync(targetPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        `scene.importAndPlace rejects symlinks and non-regular ${label} files.`,
+        'protocol',
+        -32602,
+      );
+    }
+    if (st.size > MAX_HTML_SCENE_FILE_BYTES) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        `scene.importAndPlace ${label} file exceeds ${MAX_HTML_SCENE_FILE_BYTES} byte limit.`,
+        'tool',
+        -32002,
+      );
+    }
+    if (canonicalRoot !== undefined) {
+      const realFile = realpathSync.native(targetPath);
+      if (!isPathInsideRoot(realFile, canonicalRoot, false)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+          `scene.importAndPlace ${label} path escapes scene directory.`,
+          'protocol',
+          -32602,
+        );
+      }
+    }
+    return st.size;
+  };
+
+  let entryPath = 'index.html';
+  let entryHtmlPath: string | undefined;
+  let manifestTitle: string | undefined;
+  let manifestSceneId: string | undefined;
+  let manifestFps: number | undefined;
+  let manifestTransparentBackground: boolean | undefined;
+  const inlineFiles: Record<string, string> = {};
+
+  if (srcStat.isDirectory()) {
+    const defaultIndex = join(resolvedSrc, 'index.html');
+    if (existsSync(defaultIndex)) {
+      assertRegularBounded(defaultIndex, 'entry', canonicalSrc);
+      entryHtmlPath = defaultIndex;
+    }
+    const manifestPath = join(resolvedSrc, 'scene.json');
+    if (existsSync(manifestPath)) {
+      assertRegularBounded(manifestPath, 'manifest', canonicalSrc);
+      try {
+        const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+        if (typeof manifest['title'] === 'string' && manifest['title'].trim().length > 0) {
+          manifestTitle = manifest['title'].trim();
+        }
+        if (typeof manifest['id'] === 'string' && manifest['id'].trim().length > 0) {
+          manifestSceneId = manifest['id'].trim();
+        }
+        if (
+          typeof manifest['fps'] === 'number' &&
+          Number.isFinite(manifest['fps']) &&
+          manifest['fps'] > 0
+        ) {
+          manifestFps = manifest['fps'];
+        }
+        if (typeof manifest['transparentBackground'] === 'boolean') {
+          manifestTransparentBackground = manifest['transparentBackground'];
+        }
+        if (typeof manifest['entry'] === 'string' && manifest['entry'].trim().length > 0) {
+          const relEntry = normalizeRelativeSidecarPath(manifest['entry'], 'scene.json');
+          const candidate = resolve(resolvedSrc, relEntry);
+          if (existsSync(candidate)) {
+            assertRegularBounded(candidate, 'entry', canonicalSrc);
+            entryHtmlPath = candidate;
+            entryPath = relEntry;
+          }
+        }
+      } catch (err) {
+        if (err instanceof JoyMcpError) throw err;
+      }
+    }
+
+    let sidecarCount = 0;
+    let sidecarTotalBytes = 0;
+    const collectSidecars = (dirPath: string, relPrefix: string, depth: number): void => {
+      if (depth > 3 || sidecarCount >= MAX_HTML_SCENE_SIDECARS) return;
+      const entries = readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const item of entries) {
+        if (sidecarCount >= MAX_HTML_SCENE_SIDECARS) break;
+        if (item.isSymbolicLink()) continue;
+        const full = join(dirPath, item.name);
+        const relPath = relPrefix.length > 0 ? `${relPrefix}/${item.name}` : item.name;
+        if (item.isDirectory()) {
+          const realDir = realpathSync.native(full);
+          if (!isPathInsideRoot(realDir, canonicalSrc, false)) continue;
+          collectSidecars(full, relPath, depth + 1);
+          continue;
+        }
+        if (!item.isFile() || !/\.(?:html?|css|m?js|json|svg)$/iu.test(item.name)) continue;
+        const st = lstatSync(full);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_HTML_SCENE_FILE_BYTES) continue;
+        if (sidecarTotalBytes + st.size > MAX_HTML_SCENE_TOTAL_BYTES) continue;
+        const realFile = realpathSync.native(full);
+        if (!isPathInsideRoot(realFile, canonicalSrc, false)) continue;
+        inlineFiles[relPath] = readFileSync(full, 'utf8');
+        sidecarTotalBytes += st.size;
+        sidecarCount += 1;
+      }
+    };
+    collectSidecars(resolvedSrc, '', 0);
+  } else if (srcStat.isFile() && /\.(?:html?|htm)$/iu.test(resolvedSrc)) {
+    entryHtmlPath = resolvedSrc;
+  }
+
+  if (entryHtmlPath === undefined) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+      `scene.importAndPlace requires an HTML scene file or openfilm-0.1 directory with index.html ("${resolvedSrc}").`,
+      'tool',
+      -32002,
+    );
+  }
+  assertRegularBounded(entryHtmlPath, 'entry', srcStat.isDirectory() ? canonicalSrc : undefined);
+  const html = readFileSync(entryHtmlPath, 'utf8');
+  inlineFiles[entryPath] = html;
+  return {
+    html,
+    entryPath,
+    inlineFiles,
+    ...(manifestTitle === undefined ? { manifestTitle: basename(resolvedSrc) } : { manifestTitle }),
+    ...(manifestSceneId === undefined ? {} : { manifestSceneId }),
+    ...(manifestFps === undefined ? {} : { manifestFps }),
+    ...(manifestTransparentBackground === undefined ? {} : { manifestTransparentBackground }),
+  };
+}
+
+function applyHtmlSceneToBundle(
+  head: ProjectHead,
+  params: {
+    readonly sceneId: string;
+    readonly title: string;
+    readonly entryPath: string;
+    readonly html: string;
+    readonly inlineFiles: Readonly<Record<string, string>>;
+    readonly width?: number;
+    readonly height?: number;
+    readonly fps?: number;
+    readonly startUs: number;
+    readonly durationUs: number;
+    readonly trackId?: string;
+    readonly transparentBackground?: boolean;
+    readonly placeOnTimeline: boolean;
+    readonly idPrefix: string;
+    readonly clipIdOverride?: string;
+  },
+): {
+  readonly bundle: ProjectDocumentBundle;
+  readonly sceneId: string;
+  readonly clipId: string;
+  readonly visualObjectId?: string;
+  readonly trackId?: string;
+  readonly contentRevision: number;
+  readonly missingAssets: readonly string[];
+} {
+  const bundle = structuredClone(head.bundle);
+  const { visual, timeline } = bundle;
+  const compId = visual.rootCompositionId;
+  const tlComp = timeline.compositions[compId];
+  const visComp = visual.compositions[compId];
+  if (tlComp === undefined || visComp === undefined) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+      'Project root composition is unavailable.',
+      'tool',
+      -32002,
+    );
+  }
+
+  const visualWithHtmlScenes = visual as JoyProjectV1 & {
+    readonly agentHtmlScenes?: Readonly<Record<string, AgentHtmlSceneRecordV1>>;
+  };
+  const existingScenes = (visualWithHtmlScenes.agentHtmlScenes ?? {}) as Record<
+    string,
+    AgentHtmlSceneRecordV1
+  >;
+  const priorScene = existingScenes[params.sceneId];
+  const compFps = visComp.frameRate.den > 0 ? visComp.frameRate.num / visComp.frameRate.den : 30;
+  const width = params.width ?? priorScene?.width ?? visComp.width;
+  const height = params.height ?? priorScene?.height ?? visComp.height;
+  const fps = params.fps ?? priorScene?.fps ?? compFps;
+  const transparentBackground =
+    params.transparentBackground ?? priorScene?.transparentBackground ?? true;
+  const priorRev = priorScene?.contentRevision ?? 0;
+  const contentRevision = Number.isSafeInteger(priorRev) && priorRev > 0 ? priorRev + 1 : 1;
+  const nowIso = new Date().toISOString();
+
+  const mergedInlineFiles: Record<string, string> = {
+    ...params.inlineFiles,
+    [params.entryPath]: params.html,
+  };
+
+  const sceneRecord: AgentHtmlSceneRecordV1 = {
+    id: params.sceneId,
+    title: params.title,
+    runtime: 'openfilm-0.1',
+    entryPath: params.entryPath,
+    inlineFiles: mergedInlineFiles,
+    width,
+    height,
+    fps,
+    durationUs: params.durationUs,
+    transparentBackground,
+    contentRevision,
+    updatedAtIso: nowIso,
+  };
+
+  const nextAgentHtmlScenes: Record<string, AgentHtmlSceneRecordV1> = {
+    ...existingScenes,
+    [params.sceneId]: sceneRecord,
+  };
+
+  const missingAssets = collectMissingHtmlAssets(params.html, mergedInlineFiles);
+
+  const existingObj = Object.values(visual.visualObjects).find(
+    (obj) => obj.kind === 'html-scene' && obj.agentSceneId === params.sceneId,
+  );
+  const existingClipObjects =
+    typeof visual.pluginData['joy.clipObjects'] === 'object' &&
+    visual.pluginData['joy.clipObjects'] !== null &&
+    !Array.isArray(visual.pluginData['joy.clipObjects'])
+      ? { ...(visual.pluginData['joy.clipObjects'] as Record<string, string>) }
+      : {};
+  const existingClipId =
+    existingObj === undefined
+      ? undefined
+      : Object.entries(existingClipObjects).find(([, oid]) => oid === existingObj.id)?.[0];
+
+  const shouldPlaceClip =
+    params.placeOnTimeline &&
+    (existingObj === undefined || existingClipId === undefined || params.trackId !== undefined);
+
+  if (!shouldPlaceClip) {
+    const updatedVisual = {
+      ...visual,
+      agentHtmlScenes: nextAgentHtmlScenes,
+      updatedAt: nowIso,
+    };
+    return {
+      bundle: { ...bundle, visual: updatedVisual },
+      sceneId: params.sceneId,
+      clipId: existingClipId ?? '',
+      ...(existingObj === undefined ? {} : { visualObjectId: existingObj.id }),
+      contentRevision,
+      missingAssets,
+    };
+  }
+
+  const isAudioTrack = (t: { readonly family?: string; readonly kind?: string }): boolean =>
+    t.family === 'audio' || t.kind === 'audio';
+
+  const tlTracks = [...tlComp.tracks];
+  const visTracks = [...visComp.tracks];
+  const deckRows = [...(visual.timelineTrackDeck?.rows ?? [])];
+
+  let targetTlTrack =
+    params.trackId !== undefined && params.trackId !== 'new-visual-track'
+      ? tlTracks.find((t) => t.id === params.trackId)
+      : params.trackId === 'new-visual-track'
+        ? undefined
+        : tlTracks.find((t) => !isAudioTrack(t));
+
+  if (targetTlTrack === undefined) {
+    const newTrackId =
+      params.trackId !== undefined && params.trackId !== 'new-visual-track'
+        ? params.trackId
+        : `track-scene-${params.idPrefix}`;
+    const maxVisualOrder = tlTracks.reduce((max, t) => {
+      if (isAudioTrack(t)) return max;
+      return Math.max(max, t.order);
+    }, -1);
+    const visualCount = tlTracks.filter((t) => !isAudioTrack(t)).length;
+    const newOrder = maxVisualOrder + 1;
+    const newName = `V${visualCount + 1}`;
+    const createdTlTrack = {
+      id: newTrackId,
+      kind: 'video' as const,
+      family: 'visual' as const,
+      name: newName,
+      order: newOrder,
+      enabled: true,
+      locked: false,
+      clips: [],
+    };
+    tlTracks.push(createdTlTrack);
+    visTracks.push({ ...createdTlTrack, clips: [] });
+    deckRows.push({
+      compositionId: compId,
+      trackId: newTrackId,
+      family: 'visual',
+      name: newName,
+      order: newOrder,
+      enabled: true,
+      locked: false,
+    });
+    targetTlTrack = createdTlTrack;
+  } else {
+    if (isAudioTrack(targetTlTrack)) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        `Track "${targetTlTrack.id}" is an audio track and cannot hold an html-scene clip.`,
+        'tool',
+        -32002,
+      );
+    }
+    const visTrackCheck = visTracks.find((t) => t.id === targetTlTrack!.id);
+    const deckLocked = deckRows.some(
+      (r) => r.compositionId === compId && r.trackId === targetTlTrack!.id && r.locked === true,
+    );
+    if (targetTlTrack.locked === true || visTrackCheck?.locked === true || deckLocked) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        `Unlock track "${targetTlTrack.id}" before placing an html-scene clip.`,
+        'tool',
+        -32002,
+      );
+    }
+  }
+
+  const targetTrackId = targetTlTrack.id;
+  const clipId = params.clipIdOverride ?? `clip-scene-${params.idPrefix}`;
+  const objectId = `obj-scene-${params.idPrefix}`;
+  const assetId = `scene-asset-${params.sceneId.replace(/[^A-Za-z0-9._-]/gu, '-')}`;
+  const htmlBytes = Buffer.byteLength(params.html, 'utf8');
+  const htmlSha256 = sha256Hex(params.html);
+
+  const nextAssets = {
+    ...visual.assets,
+    ...(Object.hasOwn(visual.assets, assetId)
+      ? {}
+      : {
+          [assetId]: {
+            id: assetId,
+            kind: 'other' as const,
+            displayName: params.title,
+            mimeType: 'text/html',
+            bytes: htmlBytes,
+            sha256: htmlSha256,
+          },
+        }),
+  };
+
+  const nextVisualObjects = {
+    ...visual.visualObjects,
+    [objectId]: {
+      id: objectId,
+      kind: 'html-scene' as const,
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      agentSceneId: params.sceneId,
+    },
+  };
+
+  const tlClip = {
+    id: clipId,
+    kind: 'video' as const,
+    assetId,
+    startUs: params.startUs,
+    durationUs: params.durationUs,
+    sourceInUs: 0,
+  };
+
+  const nextTlTracks = tlTracks.map((t) =>
+    t.id === targetTrackId ? { ...t, clips: [...t.clips, tlClip] } : t,
+  );
+  const hasVisTrack = visTracks.some((t) => t.id === targetTrackId);
+  const nextVisTracks = hasVisTrack
+    ? visTracks.map((t) =>
+        t.id === targetTrackId ? { ...t, clips: [...t.clips, { ...tlClip }] } : t,
+      )
+    : [
+        ...visTracks,
+        {
+          id: targetTrackId,
+          kind: 'video' as const,
+          family: 'visual' as const,
+          name: targetTlTrack.name ?? targetTrackId,
+          order: targetTlTrack.order,
+          enabled: targetTlTrack.enabled,
+          locked: targetTlTrack.locked === true,
+          clips: [{ ...tlClip }],
+        },
+      ];
+
+  const existingElementKinds =
+    typeof visual.pluginData['joy.timelineElementKinds'] === 'object' &&
+    visual.pluginData['joy.timelineElementKinds'] !== null &&
+    !Array.isArray(visual.pluginData['joy.timelineElementKinds'])
+      ? { ...(visual.pluginData['joy.timelineElementKinds'] as Record<string, JsonValue>) }
+      : {};
+  existingClipObjects[clipId] = objectId;
+  existingElementKinds[clipId] = 'html-scene';
+
+  const normalizedUt = normalizeUniversalTimeline(visual).document;
+  const nextItems = [
+    ...normalizedUt.items,
+    {
+      id: clipId,
+      compositionId: compId,
+      trackId: targetTrackId,
+      elementKind: 'html-scene' as const,
+      startUs: params.startUs,
+      durationUs: params.durationUs,
+      source: { kind: 'object' as const, id: objectId },
+      withinTrackOrder: normalizedUt.items.filter(
+        (item) => item.compositionId === compId && item.trackId === targetTrackId,
+      ).length,
+    },
+  ];
+
+  const endUs = params.startUs + params.durationUs;
+  const nextTlDuration = Math.max(tlComp.durationUs, endUs);
+  const nextVisDuration = Math.max(visComp.durationUs, endUs);
+
+  const nextTimeline = {
+    ...timeline,
+    compositions: {
+      ...timeline.compositions,
+      [compId]: {
+        ...tlComp,
+        durationUs: nextTlDuration,
+        tracks: nextTlTracks,
+      },
+    },
+  };
+  const nextVisual = {
+    ...visual,
+    assets: nextAssets,
+    visualObjects: nextVisualObjects,
+    agentHtmlScenes: nextAgentHtmlScenes,
+    compositions: {
+      ...visual.compositions,
+      [compId]: {
+        ...visComp,
+        durationUs: nextVisDuration,
+        tracks: nextVisTracks,
+      },
+    },
+    pluginData: {
+      ...visual.pluginData,
+      ['joy.clipObjects']: existingClipObjects,
+      ['joy.timelineElementKinds']: existingElementKinds,
+    },
+    universalTimeline: {
+      ...normalizedUt,
+      items: nextItems,
+    },
+    ...(deckRows.length > 0
+      ? { timelineTrackDeck: { schemaVersion: 1 as const, rows: deckRows } }
+      : {}),
+    updatedAt: nowIso,
+  };
+
+  return {
+    bundle: {
+      ...bundle,
+      timeline: nextTimeline,
+      visual: nextVisual,
+    },
+    sceneId: params.sceneId,
+    clipId,
+    visualObjectId: objectId,
+    trackId: targetTrackId,
+    contentRevision,
+    missingAssets,
+  };
+}
+
 function buildInspection(
   head: ProjectHead,
   sourceKind: JoyMcpProjectSnapshot['sourceKind'],
   geometryCapability: JoyMcpGeometrySidecarCapability,
+  compactOptions?: {
+    readonly budgetTier?: CompactGroundingBudgetTier;
+    readonly headDb: DatabaseSync;
+    readonly projectPath?: string;
+  },
 ): JoyMcpProjectInspection {
   const { visual, timeline } = head.bundle;
   const rootComp = visual.compositions[visual.rootCompositionId];
@@ -679,7 +1398,7 @@ function buildInspection(
     rtlCapable: font.scripts.includes('Persian') || font.scripts.includes('Arabic'),
   }));
 
-  return {
+  const inspection: JoyMcpProjectInspection = {
     ...snapshot,
     composition: {
       id: rootComp?.id ?? visual.rootCompositionId,
@@ -705,6 +1424,71 @@ function buildInspection(
       geometry: geometryCapability,
     },
     fonts,
+  };
+
+  if (compactOptions === undefined) return inspection;
+
+  const objectTextById = new Map<string, string>();
+  for (const obj of visualObjects) {
+    if (typeof obj.text === 'string' && obj.text.trim().length > 0) {
+      objectTextById.set(obj.id, obj.text);
+    }
+  }
+  const clipsByTrack = new Map<
+    string,
+    Array<{
+      readonly id: string;
+      readonly startUs: number;
+      readonly durationUs: number;
+      readonly kind: string;
+      readonly label?: string;
+    }>
+  >();
+  for (const clip of clips) {
+    const list = clipsByTrack.get(clip.trackId) ?? [];
+    const label =
+      clip.visualObjectId !== undefined ? objectTextById.get(clip.visualObjectId) : undefined;
+    list.push({
+      id: clip.id,
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+      kind: clip.kind,
+      ...(label === undefined ? {} : { label }),
+    });
+    clipsByTrack.set(clip.trackId, list);
+  }
+  const wavSources = readPlacedWavSourcesForCompact(
+    head,
+    compactOptions.headDb,
+    compactOptions.projectPath,
+  );
+  const compactGrounding = buildTimelineCompact(
+    {
+      projectId: head.projectId,
+      revision: head.revision,
+      width: snapshot.summary.width,
+      height: snapshot.summary.height,
+      fps: rootComp?.frameRate ?? { num: Math.round(snapshot.summary.fps * 1000), den: 1000 },
+      durationUs: snapshot.summary.durationUs,
+      tracks: tracks.map((t) => ({
+        id: t.id,
+        kind: t.family,
+        label: t.name,
+        clips: clipsByTrack.get(t.id) ?? [],
+      })),
+      markers: visual.markers.map((m) => ({
+        id: m.id,
+        timeUs: m.timeUs,
+        label: m.label,
+      })),
+      ...(wavSources.length > 0 ? { wavSources } : {}),
+    },
+    { budgetTier: compactOptions.budgetTier ?? 'standard' },
+  );
+
+  return {
+    ...inspection,
+    compactGrounding,
   };
 }
 
@@ -1262,22 +2046,33 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           projectRoots: [...resolveEffectiveProjectRoots(), ...allowedOutputRoots],
         });
         const geometryCapability = toMcpGeometrySidecarCapability(geometryDiscovery);
-        return await withProjectStore(query, 'read-only', ({ projectId, projectPath, store }) => {
-          const head = store.readHead(projectId);
-          if (head === undefined) {
-            throw new JoyMcpError(
-              JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
-              `Project "${projectId}" was not found.`,
-              'tool',
-              -32002,
+        return await withProjectStore(
+          query,
+          'read-only',
+          ({ projectId, projectPath, headDb, store }) => {
+            const head = store.readHead(projectId);
+            if (head === undefined) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+                `Project "${projectId}" was not found.`,
+                'tool',
+                -32002,
+              );
+            }
+            return buildInspection(
+              head,
+              projectPath ? 'joyproj-folder' : 'sqlite-native',
+              geometryCapability,
+              query.compact === true
+                ? {
+                    ...(query.budgetTier === undefined ? {} : { budgetTier: query.budgetTier }),
+                    headDb,
+                    ...(projectPath === undefined ? {} : { projectPath }),
+                  }
+                : undefined,
             );
-          }
-          return buildInspection(
-            head,
-            projectPath ? 'joyproj-folder' : 'sqlite-native',
-            geometryCapability,
-          );
-        });
+          },
+        );
       } catch (error) {
         translateHostError(error);
       }
@@ -1334,8 +2129,121 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     async applyEdit(input): Promise<JoyMcpEditReceipt> {
       try {
         if (input.operation.kind.startsWith('scene.')) {
-          const op = input.operation as unknown as ScenePlacementOperationSpec;
           const effectiveRoots = resolveEffectiveProjectRoots();
+          if (input.operation.kind === 'scene.importAndPlace') {
+            const htmlOp = input.operation as Extract<
+              JoyMcpOperation,
+              { readonly kind: 'scene.importAndPlace' }
+            >;
+            const rawHtmlPath =
+              htmlOp.sceneDir ?? htmlOp.htmlPath ?? htmlOp.filePath ?? htmlOp.path;
+            const isHtmlSceneOp =
+              htmlOp.html !== undefined || htmlOp.files !== undefined || rawHtmlPath !== undefined;
+            if (isHtmlSceneOp) {
+              const loaded =
+                htmlOp.html === undefined && rawHtmlPath !== undefined
+                  ? loadConfinedHtmlSceneFromDisk(rawHtmlPath, effectiveRoots)
+                  : undefined;
+              const entryPath = htmlOp.entryPath ?? loaded?.entryPath ?? 'index.html';
+              const htmlContent = htmlOp.html ?? loaded?.html;
+              if (htmlContent === undefined || htmlContent.trim().length === 0) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                  'scene.importAndPlace requires non-empty html or a valid confined HTML scene path.',
+                  'tool',
+                  -32002,
+                );
+              }
+              const inlineFiles: Record<string, string> = {
+                ...(loaded?.inlineFiles ?? {}),
+                [entryPath]: htmlContent,
+              };
+              if (htmlOp.files !== undefined) {
+                for (const [relPath, fileBody] of Object.entries(htmlOp.files)) {
+                  const safeRel = normalizeRelativeSidecarPath(relPath, 'scene.importAndPlace');
+                  inlineFiles[safeRel] = fileBody;
+                }
+              }
+              const idPrefix =
+                input.idempotencyKey.replace(/[^A-Za-z0-9_-]/gu, '').slice(-10) ||
+                randomUUID().slice(0, 8);
+              const sceneId = htmlOp.sceneId ?? loaded?.manifestSceneId ?? `scene-${idPrefix}`;
+              const title = htmlOp.title ?? loaded?.manifestTitle ?? sceneId;
+              const targetTrackId =
+                htmlOp.trackId ??
+                (htmlOp.targetTrack === 'new-visual-track'
+                  ? 'new-visual-track'
+                  : htmlOp.targetTrack);
+              return await withProjectStore(
+                { projectId: input.projectId },
+                'write',
+                ({ projectId, headDb, store }) => {
+                  const savedHead = store.readHead(projectId);
+                  const requestDigest = sha256Hex(
+                    stableJson({
+                      expectedRevision: input.expectedRevision,
+                      operation: input.operation,
+                    }),
+                  );
+                  const replay = readMcpOperationReplay<JoyMcpEditReceipt>(
+                    headDb,
+                    projectId,
+                    'joy_edit',
+                    input.idempotencyKey,
+                    requestDigest,
+                    'joy_edit',
+                  );
+                  if (replay !== undefined) return replay;
+
+                  const head = checkProjectHead(savedHead, projectId, input.expectedRevision);
+                  const resolvedFps = htmlOp.fps ?? loaded?.manifestFps;
+                  const resolvedTransparent =
+                    htmlOp.transparentBackground ?? loaded?.manifestTransparentBackground;
+                  const applied = applyHtmlSceneToBundle(head, {
+                    sceneId,
+                    title,
+                    entryPath,
+                    html: htmlContent,
+                    inlineFiles,
+                    ...(htmlOp.width === undefined ? {} : { width: htmlOp.width }),
+                    ...(htmlOp.height === undefined ? {} : { height: htmlOp.height }),
+                    ...(resolvedFps === undefined ? {} : { fps: resolvedFps }),
+                    startUs: htmlOp.startUs,
+                    durationUs: htmlOp.durationUs,
+                    ...(targetTrackId === undefined ? {} : { trackId: targetTrackId }),
+                    ...(resolvedTransparent === undefined
+                      ? {}
+                      : { transparentBackground: resolvedTransparent }),
+                    placeOnTimeline: true,
+                    idPrefix,
+                    ...(htmlOp.clipId === undefined ? {} : { clipIdOverride: htmlOp.clipId }),
+                  });
+                  return commitMcpEditTransaction({
+                    headDb,
+                    store,
+                    projectId,
+                    head,
+                    expectedRevision: input.expectedRevision,
+                    idempotencyKey: input.idempotencyKey,
+                    requestDigest,
+                    operationKind: input.operation.kind,
+                    operationDigest: sha256Hex(stableJson(input.operation)),
+                    bundle: applied.bundle,
+                    extraReceiptFields: {
+                      sceneId: applied.sceneId,
+                      clipId: applied.clipId,
+                      ...(applied.visualObjectId === undefined
+                        ? {}
+                        : { objectId: applied.visualObjectId }),
+                      ...(applied.trackId === undefined ? {} : { trackId: applied.trackId }),
+                      mode: 'imported',
+                    },
+                  });
+                },
+              );
+            }
+          }
+          const op = input.operation as unknown as ScenePlacementOperationSpec;
           if (op.kind === 'scene.importAndPlace') {
             if (typeof op.glbPath === 'string') {
               validateConfinedPathSyntax(op.glbPath, effectiveRoots, 'project');
@@ -1397,6 +2305,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                   ? {}
                   : { sidecarMetadata: resolvedIntake.sidecarMetadata }),
               });
+              pruneMcpUndoStack(headDb, projectId);
               return formatSceneReceiptForMcp(receipt);
             },
           );
@@ -1861,10 +2770,16 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                 : (JSON.parse(stackRow.base_bundle_json) as ProjectDocumentBundle);
 
             if (baseBundle === undefined || baseRevision === undefined) {
-              const nativeUndo = store.readUndoHead(projectId, input.expectedRevision);
-              if (nativeUndo !== undefined) {
-                baseRevision = nativeUndo.revision;
-                baseBundle = nativeUndo.bundle;
+              const hasMcpUndoHistory =
+                headDb
+                  .prepare('SELECT 1 AS ok FROM mcp_undo_stack WHERE project_id = ? LIMIT 1')
+                  .get(projectId) !== undefined;
+              if (!hasMcpUndoHistory) {
+                const nativeUndo = store.readUndoHead(projectId, input.expectedRevision);
+                if (nativeUndo !== undefined) {
+                  baseRevision = nativeUndo.revision;
+                  baseBundle = nativeUndo.bundle;
+                }
               }
             }
 
@@ -1898,6 +2813,29 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                     .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
                     .get(projectId) as { readonly revision: string } | undefined;
                   const resultingRevision = row?.revision ?? '';
+                  if (stackRow !== undefined) {
+                    txDb
+                      .prepare('UPDATE mcp_undo_stack SET undone = 1 WHERE seq = ?')
+                      .run(stackRow.seq);
+                    txDb
+                      .prepare(
+                        `UPDATE mcp_undo_stack
+                         SET applied_revision = ?
+                         WHERE seq = (
+                           SELECT seq FROM mcp_undo_stack
+                           WHERE project_id = ? AND applied_revision = ? AND undone = 0
+                           ORDER BY seq DESC LIMIT 1
+                         )`,
+                      )
+                      .run(resultingRevision, projectId, baseRevision);
+                  }
+                  const remainingRow = txDb
+                    .prepare(
+                      `SELECT count(*) AS count FROM mcp_undo_stack
+                       WHERE project_id = ? AND undone = 0`,
+                    )
+                    .get(projectId) as { readonly count?: number } | undefined;
+                  const remainingUndoDepth = Number(remainingRow?.count ?? 0);
                   const receipt: JoyMcpUndoReceipt = {
                     projectId,
                     previousRevision: input.expectedRevision,
@@ -1906,6 +2844,7 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                     restoredRevision: baseRevision,
                     receiptId: `undo-${resultingRevision}`,
                     replayed: false,
+                    remainingUndoDepth,
                   };
                   const inserted = txDb
                     .prepare(
@@ -1923,11 +2862,6 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                   if (inserted.changes === 0) {
                     // Roll back the head change before resolving the already-persisted receipt.
                     throw new Error('Undo receipt already exists.');
-                  }
-                  if (stackRow !== undefined) {
-                    txDb
-                      .prepare('UPDATE mcp_undo_stack SET undone = 1 WHERE seq = ?')
-                      .run(stackRow.seq);
                   }
                   receiptOut = receipt;
                 },
@@ -2481,6 +3415,172 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
       }
     },
 
+    async writeHtmlScene(input: JoyMcpSceneWriteHtmlInput): Promise<JoyMcpSceneWriteHtmlResult> {
+      try {
+        return await withProjectStore(
+          { projectId: input.projectId },
+          'write',
+          ({ projectId, headDb, store }) => {
+            const requestDigest = sha256Hex(
+              stableJson({
+                expectedRevision: input.expectedRevision,
+                sceneId: input.sceneId ?? null,
+                title: input.title,
+                entryPath: input.entryPath ?? 'index.html',
+                htmlSha256: sha256Hex(input.html),
+                files: input.files ?? null,
+                width: input.width ?? null,
+                height: input.height ?? null,
+                fps: input.fps ?? null,
+                startUs: input.startUs ?? 0,
+                durationUs: input.durationUs,
+                trackId: input.trackId ?? null,
+                transparentBackground: input.transparentBackground ?? true,
+                placeOnTimeline: input.placeOnTimeline ?? true,
+              }),
+            );
+            const readReplay = () =>
+              readMcpOperationReplay<JoyMcpSceneWriteHtmlResult>(
+                headDb,
+                projectId,
+                'joy_scene_write_html',
+                input.idempotencyKey,
+                requestDigest,
+                'joy_scene_write_html',
+              );
+            const existing = readReplay();
+            if (existing !== undefined) return existing;
+
+            const savedHead = store.readHead(projectId);
+            const head = checkProjectHead(savedHead, projectId, input.expectedRevision);
+            const entryPath = input.entryPath ?? 'index.html';
+            const inlineFiles: Record<string, string> = { [entryPath]: input.html };
+            if (input.files !== undefined) {
+              for (const [relPath, fileBody] of Object.entries(input.files)) {
+                const safeRel = normalizeRelativeSidecarPath(relPath, 'joy_scene_write_html');
+                inlineFiles[safeRel] = fileBody;
+              }
+            }
+            const idPrefix =
+              input.idempotencyKey.replace(/[^A-Za-z0-9_-]/gu, '').slice(-10) ||
+              randomUUID().slice(0, 8);
+            const sceneId = input.sceneId ?? `scene-${idPrefix}`;
+            const applied = applyHtmlSceneToBundle(head, {
+              sceneId,
+              title: input.title,
+              entryPath,
+              html: input.html,
+              inlineFiles,
+              ...(input.width === undefined ? {} : { width: input.width }),
+              ...(input.height === undefined ? {} : { height: input.height }),
+              ...(input.fps === undefined ? {} : { fps: input.fps }),
+              startUs: input.startUs ?? 0,
+              durationUs: input.durationUs,
+              ...(input.trackId === undefined ? {} : { trackId: input.trackId }),
+              ...(input.transparentBackground === undefined
+                ? {}
+                : { transparentBackground: input.transparentBackground }),
+              placeOnTimeline: input.placeOnTimeline !== false,
+              idPrefix,
+            });
+
+            const baseBundleJson = JSON.stringify(head.bundle);
+            const attribution: { disposition?: 'new' | 'replay' } = {};
+            let resultOut: JoyMcpSceneWriteHtmlResult | undefined;
+            try {
+              store.commitWithUndo(
+                {
+                  projectId,
+                  requestKey: `mcp-html-scene:${input.idempotencyKey}`,
+                  expectedRevision: input.expectedRevision,
+                  bundle: applied.bundle,
+                  policyDigest: PREPARED_EDIT_POLICY,
+                  operationDigest: requestDigest,
+                },
+                undefined,
+                attribution,
+                (txDb) => {
+                  const row = txDb
+                    .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+                    .get(projectId) as { readonly revision: string } | undefined;
+                  const resultingRevision = row?.revision ?? '';
+                  const result: JoyMcpSceneWriteHtmlResult = {
+                    sceneId: applied.sceneId,
+                    clipId: applied.clipId,
+                    ...(applied.visualObjectId === undefined
+                      ? {}
+                      : { visualObjectId: applied.visualObjectId }),
+                    ...(applied.trackId === undefined ? {} : { trackId: applied.trackId }),
+                    revision: resultingRevision,
+                    contentRevision: applied.contentRevision,
+                    replayed: false,
+                    consoleErrors: [],
+                    missingAssets: applied.missingAssets,
+                    orphanedOverrideSelectors: [],
+                  };
+                  const inserted = txDb
+                    .prepare(
+                      `INSERT OR IGNORE INTO mcp_operation_receipts
+                       (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
+                       VALUES (?, 'joy_scene_write_html', ?, ?, ?, ?)`,
+                    )
+                    .run(
+                      projectId,
+                      input.idempotencyKey,
+                      requestDigest,
+                      JSON.stringify(result),
+                      Date.now(),
+                    );
+                  if (inserted.changes === 0) {
+                    throw new Error('HTML scene receipt already exists.');
+                  }
+                  txDb
+                    .prepare(
+                      `INSERT INTO mcp_undo_stack
+                       (project_id, applied_revision, base_revision, base_bundle_json, undone)
+                       VALUES (?, ?, ?, ?, 0)`,
+                    )
+                    .run(projectId, resultingRevision, head.revision, baseBundleJson);
+                  pruneMcpUndoStack(txDb, projectId);
+                  resultOut = result;
+                },
+              );
+            } catch (error) {
+              const replay = readReplay();
+              if (replay !== undefined) return replay;
+              if (error instanceof ProjectHeadRequestConflictError) {
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.IDEMPOTENCY_CONFLICT,
+                  `idempotencyKey "${input.idempotencyKey}" was already used with different joy_scene_write_html arguments.`,
+                  'tool',
+                  -32002,
+                );
+              }
+              if (error instanceof StaleProjectHeadError) {
+                const actualRevision = store.readHead(projectId)?.revision ?? null;
+                throw new JoyMcpError(
+                  JOY_MCP_ERROR_CODES.REVISION_CONFLICT,
+                  `Concurrent edit conflict: expected "${input.expectedRevision}", actual is "${actualRevision}".`,
+                  'tool',
+                  -32002,
+                  { expectedRevision: input.expectedRevision, actualRevision },
+                );
+              }
+              throw error;
+            }
+            if (attribution.disposition === 'replay' || resultOut === undefined) {
+              const replay = readReplay();
+              if (replay !== undefined) return replay;
+              throw new Error('Persisted HTML scene receipt is missing.');
+            }
+            return resultOut;
+          },
+        );
+      } catch (error) {
+        translateHostError(error);
+      }
+    },
+
     async cancelJob({ jobId }): Promise<JoyMcpJobCancelReceipt> {
       try {
         const active = activeJobs.get(jobId);
@@ -2604,7 +3704,7 @@ export async function serveStdioMcp(
   options: JoyStdioMcpHostOptions = {},
 ): Promise<void> {
   const adapter = createNodeJoyMcpAdapter(options);
-  const server = createJoyMcpServer(adapter);
+  const server = createJoyMcpServer(adapter, { advertiseUnavailableSceneTools: true });
 
   let buffer: Buffer = Buffer.alloc(0);
   let writeChain = Promise.resolve();

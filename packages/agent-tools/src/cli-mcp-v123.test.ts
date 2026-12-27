@@ -1016,3 +1016,142 @@ describe('BUG-P12-CLI-01, 02, 03 & 06: batch dependsOn DAG, optional placementPr
     });
   });
 });
+
+describe('CLI-V123-01/04/06/07: _meta support, joy_undo schema, visualObject.remove, HTML scene.importAndPlace, and compact inspect', () => {
+  it('BUG-P15-JC-02: accepts params._meta on tools/call, tools/list, and ping, and rejects non-object _meta', async () => {
+    const server = await createReadyServer(createStubAdapter());
+
+    const capsRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'tools/call',
+      params: {
+        name: 'joy_capabilities',
+        arguments: {},
+        _meta: { progressToken: 'tok-1' },
+      },
+    });
+    expect(capsRes?.error).toBeUndefined();
+    const caps = JSON.parse(
+      (capsRes?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as Record<string, unknown>;
+    expect(caps.ok).toBe(true);
+    expect(
+      (caps.operations as Array<{ id: string }>).some((op) => op.id === 'visualObject.remove'),
+    ).toBe(true);
+
+    const listOpsRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: {
+        name: 'joy_list_operations',
+        arguments: {},
+        _meta: { progressToken: 'tok-2' },
+      },
+    });
+    expect(listOpsRes?.error).toBeUndefined();
+
+    const toolsListRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 103,
+      method: 'tools/list',
+      params: { _meta: { progressToken: 'tok-3' } },
+    });
+    expect(toolsListRes?.error).toBeUndefined();
+    const tools = (
+      toolsListRes?.result as {
+        tools: Array<{ name: string; inputSchema: Record<string, unknown> }>;
+      }
+    ).tools;
+    const undoTool = tools.find((t) => t.name === 'joy_undo');
+    expect(undoTool?.inputSchema.required).toEqual([
+      'projectId',
+      'expectedRevision',
+      'idempotencyKey',
+    ]);
+    expect(undoTool?.inputSchema.anyOf).toBeUndefined();
+
+    const pingRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 104,
+      method: 'ping',
+      params: { _meta: { progressToken: 'tok-4' } },
+    });
+    expect(pingRes).toEqual({ jsonrpc: '2.0', id: 104, result: {} });
+
+    const badMetaRes = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 105,
+      method: 'tools/call',
+      params: {
+        name: 'joy_capabilities',
+        arguments: {},
+        _meta: 'not-an-object',
+      },
+    });
+    expect(badMetaRes?.error).toMatchObject({
+      code: -32602,
+      data: { code: JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS },
+    });
+  });
+
+  it('validates visualObject.remove and openfilm-0.1 HTML scene.importAndPlace inputs', () => {
+    const removeOp = validateJoyMcpOperation({
+      kind: 'visualObject.remove',
+      objectId: 'obj-html-1',
+    });
+    expect(removeOp).toMatchObject({ kind: 'visualObject.remove', objectId: 'obj-html-1' });
+
+    const htmlInline = validateJoyMcpOperation({
+      kind: 'scene.importAndPlace',
+      sceneId: 'hero-html',
+      title: 'Hero HTML',
+      html: '<!doctype html>\n<html><body><script>window.film={frame(){}}</script></body></html>',
+      files: { 'style.css': 'body { margin: 0;\n color: #fff; }' },
+      trackId: 'track-0',
+      startUs: 0,
+      durationUs: 4_000_000,
+    });
+    expect(htmlInline).toMatchObject({
+      kind: 'scene.importAndPlace',
+      sceneId: 'hero-html',
+      targetTrack: 'track-0',
+      startUs: 0,
+      durationUs: 4_000_000,
+    });
+
+    expect(() =>
+      validateJoyMcpOperation({
+        kind: 'scene.importAndPlace',
+        sceneDir: '..\\outside\\scene',
+        targetTrack: 'new-visual-track',
+        startUs: 0,
+        durationUs: 2_000_000,
+      }),
+    ).toThrow(/confined path/iu);
+  });
+
+  it('attaches bounded compactGrounding on joy_project_inspect({ compact: true, budgetTier: "4k" })', async () => {
+    const server = await createReadyServer(createStubAdapter());
+    const res = await server.handleRequest({
+      jsonrpc: '2.0',
+      id: 106,
+      method: 'tools/call',
+      params: {
+        name: 'joy_project_inspect',
+        arguments: { projectId: 'proj-1', compact: true, budgetTier: '4k' },
+        _meta: { progressToken: 'tok-compact' },
+      },
+    });
+    expect(res?.error).toBeUndefined();
+    const payload = JSON.parse(
+      (res?.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as { ok: boolean; compactGrounding?: string };
+    expect(payload.ok).toBe(true);
+    expect(typeof payload.compactGrounding).toBe('string');
+    expect(payload.compactGrounding).toContain('[TIMELINE GROUNDED');
+    expect(payload.compactGrounding).toContain('COMP: 1080x1920@30fps');
+    expect(new TextEncoder().encode(payload.compactGrounding!).byteLength).toBeLessThanOrEqual(560);
+  });
+});

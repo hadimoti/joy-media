@@ -940,4 +940,71 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
     expect(redPx).toBeGreaterThanOrEqual(3300);
     expect(redPx).toBeLessThanOrEqual(4100);
   });
+
+  it('CLI-V123-04: skips orphaned html-scene visualObjects with no timeline clip binding during composition', () => {
+    const base = makeBundle({
+      projectId: 'orphan-html-skip',
+      width: 320,
+      height: 180,
+      fps: 30,
+      compDurationUs: 4_000_000,
+      clipDurationUs: 4_000_000,
+    });
+    const rootId = base.visual.rootCompositionId;
+    const bundle = {
+      ...base,
+      visual: {
+        ...base.visual,
+        compositions: {
+          ...base.visual.compositions,
+          [rootId]: {
+            ...base.visual.compositions[rootId]!,
+            tracks: [],
+          },
+        },
+        visualObjects: {
+          'orphan-html-1': {
+            id: 'orphan-html-1',
+            kind: 'html-scene' as const,
+            agentSceneId: 'removed-scene',
+            transform: {
+              x: 40,
+              y: 40,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
+          },
+        },
+      },
+      timeline: {
+        ...base.timeline,
+        compositions: {
+          ...base.timeline.compositions,
+          [rootId]: {
+            ...base.timeline.compositions[rootId]!,
+            tracks: [],
+          },
+        },
+      },
+    };
+    const plan = planFilmProgramAndRange(bundle as never, { preset: 'master' });
+    const frame = composeFilmFrameAtIndex(
+      bundle as never,
+      plan,
+      { images: new Map(), sceneTextures: new Map(), audioStereo: new Map() },
+      [],
+      15, // 0.5s — previously inside the bogus 0..4s fallback window
+    );
+    // Expect pure black canvas (no ghost indigo/dark-slate overlay rectangle drawn).
+    let nonBlackPixels = 0;
+    for (let i = 0; i < frame.rgba.length; i += 4) {
+      if (frame.rgba[i]! > 0 || frame.rgba[i + 1]! > 0 || frame.rgba[i + 2]! > 0) {
+        nonBlackPixels += 1;
+      }
+    }
+    expect(nonBlackPixels).toBe(0);
+  });
 });

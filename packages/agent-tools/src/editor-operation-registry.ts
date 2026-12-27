@@ -190,6 +190,12 @@ const MCP_ONLY_OPERATION_EVIDENCE: Readonly<
     source: 'apps/cli/src/commands/edit-cmd.ts',
     tests: ['apps/cli/src/cli-mcp-v123.test.ts'],
   },
+  'visualObject.remove': {
+    id: 'joy-mcp.visual-object-remove',
+    status: 'verified',
+    source: 'apps/cli/src/commands/edit-cmd.ts',
+    tests: ['apps/cli/src/cli-mcp-v123.test.ts'],
+  },
 };
 
 function createOperationInputSchema(
@@ -607,6 +613,19 @@ const OPERATION_INPUT_SCHEMAS = {
       },
       expectedSha256: { type: 'string', minLength: 64, maxLength: 64 },
       sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      html: { type: 'string', minLength: 1 },
+      files: { type: 'object' },
+      sceneDir: { type: 'string', minLength: 1, maxLength: 4096 },
+      htmlPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      filePath: { type: 'string', minLength: 1, maxLength: 4096 },
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
+      title: { type: 'string', minLength: 1, maxLength: 200 },
+      entryPath: { type: 'string', minLength: 1, maxLength: 256 },
+      transparentBackground: { type: 'boolean' },
+      width: { type: 'integer', minimum: 2, maximum: 7680 },
+      height: { type: 'integer', minimum: 2, maximum: 7680 },
+      fps: { type: 'number', minimum: 1, maximum: 240 },
+      trackId: { type: 'string', minLength: 1, maxLength: 256 },
       ...createSceneCommonProperties(),
     },
     ['targetTrack', 'startUs', 'durationUs'],
@@ -669,6 +688,13 @@ const MCP_ONLY_OPERATION_INPUT_SCHEMAS = {
       compositionId: { type: 'string', minLength: 1, maxLength: 128 },
     },
     ['family'],
+  ),
+  'visualObject.remove': createOperationInputSchema(
+    'visualObject.remove',
+    {
+      objectId: { type: 'string', minLength: 1, maxLength: 256 },
+    },
+    ['objectId'],
   ),
 } satisfies Readonly<Record<JoyMcpOnlyOperationKind, JoyEditorOperationModelInputSchema>>;
 
@@ -844,6 +870,14 @@ const mcpOnlySeeds = [
     'Add a new visual or audio track lane to the root composition.',
     ['family'],
     ['trackId'],
+  ],
+  [
+    'visualObject.remove',
+    'timeline',
+    'inspector',
+    'Remove a visual object (text, html-scene, or bound object) and cleanly prune its clip bindings, universal timeline items, and property animations.',
+    ['objectId'],
+    [],
   ],
 ] satisfies readonly DefinitionSeed<JoyMcpOnlyOperationKind>[];
 

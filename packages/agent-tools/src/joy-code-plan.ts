@@ -37,6 +37,7 @@ export const JOY_MCP_ONLY_OPERATION_KINDS = [
   'stock.importAndPlace',
   'text.setStyle',
   'timeline.addTrack',
+  'visualObject.remove',
 ] as const;
 export type JoyMcpOnlyOperationKind = (typeof JOY_MCP_ONLY_OPERATION_KINDS)[number];
 export const JOY_MCP_OPERATION_KINDS = [
@@ -316,6 +317,19 @@ export interface JoyCodeSceneImportAndPlaceOperationV1 extends JoyCodeOperationB
   readonly presetFallback?: JoyCodeScenePresetIdV1;
   readonly expectedSha256?: string;
   readonly sceneId?: string;
+  readonly html?: string;
+  readonly files?: Readonly<Record<string, string>>;
+  readonly sceneDir?: string;
+  readonly htmlPath?: string;
+  readonly filePath?: string;
+  readonly path?: string;
+  readonly title?: string;
+  readonly entryPath?: string;
+  readonly transparentBackground?: boolean;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly trackId?: string;
   readonly compositionId?: string;
   readonly targetTrack: string;
   readonly startUs: number;
@@ -449,6 +463,13 @@ export interface JoyMcpAddTrackOperationV1 {
   readonly compositionId?: string;
 }
 
+export interface JoyMcpRemoveVisualObjectOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'visualObject.remove';
+  readonly objectId: string;
+}
+
 export type JoyCodePlanOperationV1 =
   | JoyCodeTrimClipOperationV1
   | JoyCodeSplitClipOperationV1
@@ -476,7 +497,8 @@ export type JoyMcpOperation =
   | JoyCodePlanOperationV1
   | JoyStockImportAndPlaceOperationV1
   | JoyMcpSetTextStyleOperationV1
-  | JoyMcpAddTrackOperationV1;
+  | JoyMcpAddTrackOperationV1
+  | JoyMcpRemoveVisualObjectOperationV1;
 
 export interface JoyCodeModelPlanV1 {
   readonly schemaVersion: typeof JOY_CODE_PLAN_SCHEMA_VERSION;

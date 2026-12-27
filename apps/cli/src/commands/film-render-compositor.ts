@@ -1199,7 +1199,7 @@ function renderHtmlSceneOverlays(
   for (const obj of Object.values(visual.visualObjects)) {
     if (obj.kind !== 'html-scene') continue;
     const range = objRanges.get(obj.id);
-    if (range !== undefined && (timeUs < range.startUs || timeUs >= range.endUs)) {
+    if (range === undefined || timeUs < range.startUs || timeUs >= range.endUs) {
       continue;
     }
     const t = evaluateUniversalCameraTransform(
@@ -1212,8 +1212,8 @@ function renderHtmlSceneOverlays(
     ).transform;
     const w = 420 * scaleX * Math.abs(t.scaleX);
     const h = 100 * scaleY * Math.abs(t.scaleY);
-    const startUs = range?.startUs ?? 0;
-    const endUs = range?.endUs ?? 4_000_000;
+    const startUs = range.startUs;
+    const endUs = range.endUs;
     activeOverlays.push({
       id: obj.id,
       startUs,

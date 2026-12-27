@@ -39,6 +39,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   profile: ['apply', 'undo'],
   worker: ['speech'],
   studio: ['speech'],
+  speech: ['status', 'presets', 'transcribe', 'synthesize', 'captions', 'evaluate'],
   project: [
     'list',
     'create',
@@ -59,7 +60,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   graph: ['inspect'],
-  scene: ['inspect', 'import-glb', 'place-preset', 'generate-prop'],
+  scene: ['inspect', 'import-glb', 'place-preset', 'generate-prop', 'validate', 'write-html'],
   workflow: ['list', 'inspect'],
   edit: [
     'looks',
@@ -801,6 +802,10 @@ const SPECIFIC_FAILURES = new Set([
   'SCENE_SCULTA_SOURCE_NOT_FOUND',
   'SCENE_SCULTA_CONFLICT',
   'SCENE_SOURCE_CONFLICT',
+  'SCENE_VALIDATION_FAILED',
+  'SCENE_HTML_INVALID',
+  'SCENE_PATH_UNSAFE',
+  'SCENE_PATH_CONFINEMENT_VIOLATION',
 ]);
 
 const PROFILE_FAILURE_CODES: readonly string[] = [
@@ -863,7 +868,12 @@ function createRecovery(
 
 function errorDetail(value: unknown, code: number): MachineError {
   const outer = record(value);
-  const details = outer?.kind === 'speech-job-error' ? record(outer.error) : outer;
+  const details =
+    outer?.kind === 'speech-job-error' ||
+    outer?.kind === 'speech-capability-status-error' ||
+    outer?.kind === 'speech-presets-error'
+      ? record(outer.error)
+      : outer;
   const raw =
     typeof details?.code === 'string' ? details.code.toLowerCase().replace(/-/gu, '_') : '';
   const key = raw === 'usage_error' ? 'usage' : raw;
@@ -984,12 +994,15 @@ export async function runMachineCommand(
     typeof values['request-id'] === 'string' && REQUEST_ID.test(values['request-id'])
       ? values['request-id']
       : randomUUID();
-  const isSpeechRoute = (entry === 'worker' || entry === 'studio') && action === 'speech';
-  const isSpeechStatusRoute = isSpeechRoute && positionals[2] === 'status';
+  const isSpeechRoute =
+    entry === 'speech' || ((entry === 'worker' || entry === 'studio') && action === 'speech');
+  const speechSub = entry === 'speech' ? action : positionals[2];
+  const isSpeechReadOnlyRoute =
+    isSpeechRoute && (speechSub === 'status' || speechSub === 'presets');
   const isSpeechDispatchRoute =
-    isSpeechRoute && (positionals[2] === 'transcribe' || positionals[2] === 'synthesize');
+    isSpeechRoute && (speechSub === 'transcribe' || speechSub === 'synthesize');
   const projectId =
-    !isSpeechStatusRoute && typeof values.project === 'string' && ID.test(values.project)
+    !isSpeechReadOnlyRoute && typeof values.project === 'string' && ID.test(values.project)
       ? values.project
       : undefined;
   const streaming = values.format === 'ndjson';
@@ -1118,7 +1131,10 @@ export async function runMachineCommand(
     const timelineRead = command === 'timeline query' || command === 'track list';
     const graphRead = command === 'graph inspect';
     const sceneRead = command === 'scene inspect';
-    const scenePlacement = command === 'scene import-glb' || command === 'scene place-preset';
+    const scenePlacement =
+      command === 'scene import-glb' ||
+      command === 'scene place-preset' ||
+      command === 'scene write-html';
     const pagedRead =
       timelineRead ||
       graphRead ||

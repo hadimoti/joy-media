@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { validateAndPrepareLiveRenderOutputPath } from '../live-headless-render.js';
@@ -436,9 +436,24 @@ export function evaluatePaQSpendGate(
 
 const LIVE_MCP_TOOLS = Object.freeze([
   {
+    name: 'joy_capabilities',
+    description:
+      'List JOY Media Desktop live host version, MCP protocol support, active window/project binding, supported edit operations, and render profiles.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
     name: 'joy_project_inspect',
-    description: 'Inspect the live open JOY Media Desktop project state (including unsaved edits).',
-    inputSchema: { type: 'object', properties: { projectId: { type: 'string' } } },
+    description:
+      'Inspect the live open JOY Media Desktop project state (including unsaved edits and optional bounded compact grounding).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        compact: { type: 'boolean' },
+        budgetTier: { type: 'string', enum: ['4k', 'standard'] },
+      },
+    },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -705,6 +720,36 @@ export async function startJoyLiveMcpBridge(
     rawArgs: Record<string, unknown>,
   ): Promise<Record<string, unknown>> => {
     const active = options.coordinator.getActiveWindowBinding();
+
+    if (name === 'joy_capabilities') {
+      return toolResultPayload(
+        {
+          ok: true,
+          joyVersion: '1.2.3',
+          mcpProtocolVersions: [JOY_LIVE_MCP_PROTOCOL_VERSION],
+          ...(active
+            ? {
+                activeWindow: {
+                  windowId: active.windowId,
+                  projectId: active.projectId,
+                  title: active.title,
+                  workspaceState: active.workspaceState,
+                },
+              }
+            : { activeWindow: null }),
+          supportedOperations: [...LIVE_EDIT_SUPPORTED_OPERATIONS],
+          renderProfiles: ['encode', 'master', 'draft'],
+          capabilities: {
+            supports3dScenes: true,
+            supportsHtmlScenes: true,
+            maxBatchOperations: MAX_LIVE_EDIT_BATCH_OPS,
+            maxUndoDepth: 32,
+          },
+        },
+        false,
+      );
+    }
+
     if (!active) {
       return toolResultPayload(
         {
@@ -866,6 +911,11 @@ export async function startJoyLiveMcpBridge(
               signal,
             ),
         });
+        if (rawArgs['compact'] === true && typeof data['compactGrounding'] !== 'string') {
+          const budgetTier = rawArgs['budgetTier'] === '4k' ? '4k' : 'standard';
+          const compactGrounding = buildLiveCompactTimelineGrounding(data, budgetTier);
+          return toolResultPayload({ ...data, compactGrounding }, false);
+        }
         return toolResultPayload(data, false);
       } catch (error) {
         return formatBridgeError(error, active.projectId);
@@ -1018,7 +1068,9 @@ export async function startJoyLiveMcpBridge(
                 run: (signal) => {
                   if (name === 'joy_scene_write_html') {
                     if (!options.rpc.writeHtmlScene) {
-                      throw new Error('joy_scene_write_html is unavailable in this Desktop session.');
+                      throw new Error(
+                        'joy_scene_write_html is unavailable in this Desktop session.',
+                      );
                     }
                     return options.rpc.writeHtmlScene({ ...rawArgs, projectId }, signal);
                   }
@@ -1353,6 +1405,198 @@ function canonicalJson(value: unknown): string {
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
+}
+
+const LIVE_COMPACT_HEADER =
+  '[TIMELINE GROUNDED — ground cuts, motion cues, and openfilm-0.1 beat sync in these exact IDs and measured timestamps; do not invent unmeasured beats]' as const;
+
+function sanitizeLiveGroundingLabel(raw: string, maxChars = 48): string {
+  let cleaned = '';
+  let lastWasSpace = false;
+  for (const ch of raw) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (cp === 0x200c || cp === 0x200d) {
+      cleaned += ch;
+      lastWasSpace = false;
+      continue;
+    }
+    if (
+      cp === 0x09 ||
+      cp === 0x0a ||
+      cp === 0x0b ||
+      cp === 0x0c ||
+      cp === 0x0d ||
+      cp === 0x20 ||
+      cp === 0x2028 ||
+      cp === 0x2029
+    ) {
+      if (!lastWasSpace && cleaned.length > 0) {
+        cleaned += ' ';
+        lastWasSpace = true;
+      }
+      continue;
+    }
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) continue;
+    cleaned += ch;
+    lastWasSpace = false;
+  }
+  if (lastWasSpace && cleaned.endsWith(' ')) cleaned = cleaned.slice(0, -1);
+  let out = '';
+  let count = 0;
+  for (const ch of cleaned) {
+    if (count >= maxChars) break;
+    out += ch;
+    count += 1;
+  }
+  return out.trim();
+}
+
+function truncateLiveUtf8CodePoints(text: string, maxBytes: number, suffix = '...'): string {
+  if (maxBytes <= 0 || text.length === 0) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+  const useSuffix = suffix.length > 0 && suffixBytes < maxBytes;
+  const bodyBudget = useSuffix ? maxBytes - suffixBytes : maxBytes;
+  let out = '';
+  let used = 0;
+  for (const ch of text) {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (used + b > bodyBudget) break;
+    out += ch;
+    used += b;
+  }
+  return useSuffix ? `${out}${suffix}` : out;
+}
+
+function buildLiveCompactTimelineGrounding(
+  inspection: Readonly<Record<string, unknown>>,
+  budgetTier: '4k' | 'standard',
+): string {
+  const maxBytes = budgetTier === '4k' ? 560 : 1100;
+  const lines: string[] = [];
+  let usedBytes = 0;
+  const pushLine = (line: string): boolean => {
+    const nl = lines.length > 0 ? 1 : 0;
+    const len = Buffer.byteLength(line, 'utf8');
+    if (usedBytes + nl + len > maxBytes) return false;
+    lines.push(line);
+    usedBytes += nl + len;
+    return true;
+  };
+  if (!pushLine(LIVE_COMPACT_HEADER)) {
+    return truncateLiveUtf8CodePoints(LIVE_COMPACT_HEADER, maxBytes);
+  }
+  const width = typeof inspection['width'] === 'number' ? Math.round(inspection['width']) : 1920;
+  const height = typeof inspection['height'] === 'number' ? Math.round(inspection['height']) : 1080;
+  const fr = isPlainRecord(inspection['frameRate']) ? inspection['frameRate'] : undefined;
+  const fpsNum = typeof fr?.['num'] === 'number' ? fr['num'] : 30;
+  const fpsDen = typeof fr?.['den'] === 'number' && fr['den'] > 0 ? fr['den'] : 1;
+  const fpsVal = fpsNum / fpsDen;
+  const fpsText =
+    Math.abs(fpsVal - Math.round(fpsVal)) < 1e-6
+      ? `${Math.round(fpsVal)}fps`
+      : `${fpsVal.toFixed(2).replace(/\.?0+$/, '')}fps`;
+  const durationUs =
+    typeof inspection['durationUs'] === 'number' && Number.isFinite(inspection['durationUs'])
+      ? Math.max(0, inspection['durationUs'])
+      : 0;
+  const compParts = [
+    `COMP: ${width}x${height}@${fpsText}`,
+    `dur=${(durationUs / 1_000_000).toFixed(2)}s`,
+  ];
+  if (typeof inspection['projectId'] === 'string') {
+    const cleanId = sanitizeLiveGroundingLabel(inspection['projectId'], 32);
+    if (cleanId) compParts.push(`id=${cleanId}`);
+  }
+  if (typeof inspection['revision'] === 'string') {
+    const cleanRev = sanitizeLiveGroundingLabel(inspection['revision'], 24);
+    if (cleanRev) compParts.push(`rev=${cleanRev}`);
+  }
+  pushLine(truncateLiveUtf8CodePoints(compParts.join(' '), Math.max(0, maxBytes - usedBytes - 1)));
+
+  const rawTracks = Array.isArray(inspection['tracks'])
+    ? (inspection['tracks'] as Array<Record<string, unknown>>)
+    : [];
+  let tracksShown = 0;
+  for (let i = 0; i < rawTracks.length; i += 1) {
+    const track = rawTracks[i]!;
+    const trackId = sanitizeLiveGroundingLabel(String(track['id'] ?? 'T'), 24) || 'T';
+    const clips = Array.isArray(track['clips'])
+      ? (track['clips'] as Array<Record<string, unknown>>)
+      : [];
+    const avail = maxBytes - usedBytes - 1;
+    if (avail <= 8) break;
+    let line = `${trackId}:`;
+    if (clips.length === 0) {
+      line = `${trackId}:(empty)`;
+    } else {
+      let shown = 0;
+      for (const clip of clips) {
+        const cid = sanitizeLiveGroundingLabel(String(clip['id'] ?? 'clip'), 32) || 'clip';
+        const s = typeof clip['startUs'] === 'number' ? Math.max(0, clip['startUs']) : 0;
+        const d = typeof clip['durationUs'] === 'number' ? Math.max(0, clip['durationUs']) : 0;
+        const rawLabel =
+          typeof clip['text'] === 'string'
+            ? clip['text']
+            : typeof clip['displayName'] === 'string'
+              ? clip['displayName']
+              : '';
+        const cleanLabel = rawLabel
+          ? sanitizeLiveGroundingLabel(rawLabel, 36).replace(/"/g, "'")
+          : '';
+        const token = cleanLabel
+          ? `${cid}@${(s / 1_000_000).toFixed(2)}..${((s + d) / 1_000_000).toFixed(2)}s "${cleanLabel}"`
+          : `${cid}@${(s / 1_000_000).toFixed(2)}..${((s + d) / 1_000_000).toFixed(2)}s`;
+        const sepStr = shown > 0 ? '; ' : '';
+        const rem = clips.length - (shown + 1);
+        const tail = rem > 0 ? ` (+${rem})` : '';
+        if (Buffer.byteLength(`${line}${sepStr}${token}${tail}`, 'utf8') > avail) break;
+        line = `${line}${sepStr}${token}`;
+        shown += 1;
+      }
+      if (shown === 0) {
+        line = `${trackId}:(+${clips.length})`;
+      } else if (clips.length > shown) {
+        line = `${line} (+${clips.length - shown})`;
+      }
+    }
+    if (pushLine(line)) tracksShown += 1;
+    else break;
+  }
+  if (rawTracks.length > tracksShown) {
+    pushLine(`TRACKS: +${rawTracks.length - tracksShown} more`);
+  }
+
+  const rawMarkers = Array.isArray(inspection['markers'])
+    ? (inspection['markers'] as Array<Record<string, unknown>>)
+    : [];
+  if (rawMarkers.length > 0 && usedBytes + 16 < maxBytes) {
+    const avail = maxBytes - usedBytes - 1;
+    let mLine = 'MARKERS: ';
+    let shown = 0;
+    for (const marker of rawMarkers) {
+      const t = typeof marker['timeUs'] === 'number' ? Math.max(0, marker['timeUs']) : 0;
+      const lbl =
+        typeof marker['label'] === 'string'
+          ? sanitizeLiveGroundingLabel(marker['label'], 28).replace(/"/g, "'")
+          : '';
+      const token = lbl
+        ? `${(t / 1_000_000).toFixed(2)}s "${lbl}"`
+        : `${(t / 1_000_000).toFixed(2)}s`;
+      const sepStr = shown > 0 ? ', ' : '';
+      const rem = rawMarkers.length - (shown + 1);
+      const tail = rem > 0 ? `, +${rem}` : '';
+      if (Buffer.byteLength(`${mLine}${sepStr}${token}${tail}`, 'utf8') > avail) break;
+      mLine = `${mLine}${sepStr}${token}`;
+      shown += 1;
+    }
+    if (shown > 0) {
+      if (rawMarkers.length > shown) mLine = `${mLine}, +${rawMarkers.length - shown}`;
+      pushLine(mLine);
+    }
+  }
+  return truncateLiveUtf8CodePoints(lines.join('\n'), maxBytes);
 }
 
 function formatBridgeError(error: unknown, activeProjectId?: string): Record<string, unknown> {
@@ -1908,9 +2152,7 @@ function parseLiveTextGradientFill(raw: unknown): TextFillV1 | undefined {
   }
   if (stops.length < 2) return undefined;
   const angleDeg =
-    typeof raw['angleDeg'] === 'number' && Number.isFinite(raw['angleDeg'])
-      ? raw['angleDeg']
-      : 90;
+    typeof raw['angleDeg'] === 'number' && Number.isFinite(raw['angleDeg']) ? raw['angleDeg'] : 90;
   return { kind: 'linear-gradient', angleDeg, stops };
 }
 
@@ -2433,7 +2675,9 @@ export function mutateLiveBundleForOperation(
             (typeof row['trackId'] === 'string' && knownAudioIds.has(row['trackId'])))
         ) {
           const ord =
-            typeof row['order'] === 'number' && Number.isSafeInteger(row['order']) ? row['order'] : 0;
+            typeof row['order'] === 'number' && Number.isSafeInteger(row['order'])
+              ? row['order']
+              : 0;
           maxAudioOrder = Math.max(maxAudioOrder, ord);
         }
       }
@@ -2940,9 +3184,7 @@ export function mutateLiveBundleForOperation(
           const clips = Array.isArray(tr['clips'])
             ? (tr['clips'] as Array<Record<string, unknown>>)
             : [];
-          const next = clips.filter(
-            (c) => !objectBackedClipIdsToRemove.has(String(c['id'] ?? '')),
-          );
+          const next = clips.filter((c) => !objectBackedClipIdsToRemove.has(String(c['id'] ?? '')));
           if (next.length !== clips.length) tr['clips'] = next;
         }
       }
@@ -3744,7 +3986,7 @@ export function mutateLiveBundleForOperation(
     let sceneId =
       typeof rawOp['sceneId'] === 'string' && rawOp['sceneId'].trim().length > 0
         ? rawOp['sceneId'].trim()
-        : rawPresetId ?? `scene-${idPrefix}`;
+        : (rawPresetId ?? `scene-${idPrefix}`);
     let sceneFps =
       typeof visComp?.['frameRate'] === 'object' &&
       visComp['frameRate'] !== null &&
@@ -3840,7 +4082,11 @@ export function mutateLiveBundleForOperation(
             if (manifestId.length > 0 && !rawOp['sceneId']) {
               sceneId = manifestId;
             }
-            if (typeof manifest['fps'] === 'number' && Number.isFinite(manifest['fps']) && manifest['fps'] > 0) {
+            if (
+              typeof manifest['fps'] === 'number' &&
+              Number.isFinite(manifest['fps']) &&
+              manifest['fps'] > 0
+            ) {
               sceneFps = manifest['fps'];
             }
             if (typeof manifest['transparentBackground'] === 'boolean') {
@@ -3862,7 +4108,10 @@ export function mutateLiveBundleForOperation(
               }
             }
           } catch (err) {
-            if (err instanceof Error && /escapes|symlink|safe relative|byte limit/iu.test(err.message)) {
+            if (
+              err instanceof Error &&
+              /escapes|symlink|safe relative|byte limit/iu.test(err.message)
+            ) {
               throw err;
             }
             // Fall back to index.html if scene.json is malformed.
@@ -4010,8 +4259,10 @@ export function mutateLiveBundleForOperation(
     const isPresetPlacement = rawKind === 'scene.placePreset' && rawPresetId !== undefined;
     if (!isPresetPlacement && Object.keys(inlineFiles).length > 0) {
       const agentHtmlScenes = ((visual['agentHtmlScenes'] as
-        | Record<string, Record<string, unknown>>
-        | undefined) ?? {}) as Record<string, Record<string, unknown>>;
+        Record<string, Record<string, unknown>> | undefined) ?? {}) as Record<
+        string,
+        Record<string, unknown>
+      >;
       const priorRev = Number(agentHtmlScenes[sceneId]?.['contentRevision'] ?? 0);
       agentHtmlScenes[sceneId] = {
         id: sceneId,
@@ -4484,7 +4735,12 @@ export function createLiveProjectHeadRpcExecutor(deps: {
     | undefined;
 }): Pick<
   LiveEditorRpcAdapter,
-  'inspectProject' | 'discoverTargets' | 'applyEdit' | 'undoEdit' | 'renderProject' | 'writeHtmlScene'
+  | 'inspectProject'
+  | 'discoverTargets'
+  | 'applyEdit'
+  | 'undoEdit'
+  | 'renderProject'
+  | 'writeHtmlScene'
 > {
   const undoStacks = new Map<
     string,
@@ -4643,7 +4899,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         let importSourceFile = resolvedFile;
         let ext = extname(importSourceFile).toLowerCase();
         let tempTranscodePath: string | undefined;
-        let inferredKind: 'video' | 'audio' | 'image' =
+        const inferredKind: 'video' | 'audio' | 'image' =
           rawOp['mediaKind'] === 'audio' || /\.(?:wav|mp3|aac|flac|m4a|ogg|opus)$/i.test(ext)
             ? 'audio'
             : rawOp['mediaKind'] === 'image' || /\.(?:png|jpe?g|webp|gif)$/i.test(ext)
@@ -4758,216 +5014,220 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         const displayName = sanitizeLiveMediaDisplayName(rawOp['displayName'], resolvedFile);
         let stagedPath = importSourceFile;
         try {
-        const workingVisual = isPlainRecord(workingBundle['visual']) ? workingBundle['visual'] : {};
-        const rawVisualAssets = workingVisual['assets'];
-        const existingVisualAssets =
-          rawVisualAssets && typeof rawVisualAssets === 'object' && !Array.isArray(rawVisualAssets)
-            ? (rawVisualAssets as Record<string, unknown>)
+          const workingVisual = isPlainRecord(workingBundle['visual'])
+            ? workingBundle['visual']
             : {};
+          const rawVisualAssets = workingVisual['assets'];
+          const existingVisualAssets =
+            rawVisualAssets &&
+            typeof rawVisualAssets === 'object' &&
+            !Array.isArray(rawVisualAssets)
+              ? (rawVisualAssets as Record<string, unknown>)
+              : {};
 
-        const mintFreshAssetId = (): string => {
-          let candidate: string;
-          do {
-            candidate = `folder-import-${randomBytes(16).toString('hex')}`;
-          } while (Object.hasOwn(existingVisualAssets, candidate));
-          return candidate;
-        };
+          const mintFreshAssetId = (): string => {
+            let candidate: string;
+            do {
+              candidate = `folder-import-${randomBytes(16).toString('hex')}`;
+            } while (Object.hasOwn(existingVisualAssets, candidate));
+            return candidate;
+          };
 
-        let assetId: string | undefined;
-        let sha256: string | undefined;
-        let byteCount: number | undefined;
+          let assetId: string | undefined;
+          let sha256: string | undefined;
+          let byteCount: number | undefined;
 
-        // P3-1: Fast same-size/same-kind candidate check so duplicate re-imports reuse existing assets
-        // without re-invoking importLocalFile (and brand-new files still never read on the main thread).
-        const hasSameSizeCandidate = Object.values(existingVisualAssets).some((rawAsset) => {
-          if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) return false;
-          const assetRec = rawAsset as Record<string, unknown>;
-          return (
-            assetRec['bytes'] === effectiveSize &&
-            assetRec['kind'] === inferredKind &&
-            assetRec['originalIdentity'] === undefined
-          );
-        });
-
-        let cachedBytesBuf: Buffer | undefined;
-        const findReusableExistingAsset = async (): Promise<
-          | {
-              readonly assetId: string;
-              readonly sha256: string;
-              readonly bytes: number;
-              readonly stagedPath: string;
-            }
-          | undefined
-        > => {
-          if (!cachedBytesBuf) {
-            cachedBytesBuf = await fsp.readFile(importSourceFile);
-          }
-          const sourceByteCount = cachedBytesBuf.byteLength;
-          if (sourceByteCount < 1) {
-            throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
-          }
-          const digest = createHash('sha256').update(cachedBytesBuf).digest('hex');
-          for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
-            if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+          // P3-1: Fast same-size/same-kind candidate check so duplicate re-imports reuse existing assets
+          // without re-invoking importLocalFile (and brand-new files still never read on the main thread).
+          const hasSameSizeCandidate = Object.values(existingVisualAssets).some((rawAsset) => {
+            if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) return false;
             const assetRec = rawAsset as Record<string, unknown>;
-            if (
-              assetRec['sha256'] === digest &&
-              assetRec['bytes'] === sourceByteCount &&
+            return (
+              assetRec['bytes'] === effectiveSize &&
               assetRec['kind'] === inferredKind &&
               assetRec['originalIdentity'] === undefined
-            ) {
-              const folderAssetBinPath =
-                folderExists && folderRoot
-                  ? join(folderRoot, 'assets', `${digest}.bin`)
-                  : undefined;
-              if (folderAssetBinPath === undefined || existsSync(folderAssetBinPath)) {
-                return {
-                  assetId: existingId,
-                  sha256: digest,
-                  bytes: sourceByteCount,
-                  stagedPath: folderAssetBinPath ?? importSourceFile,
-                };
-              }
-            }
-          }
-          return undefined;
-        };
-
-        if (hasSameSizeCandidate) {
-          const reused = await findReusableExistingAsset();
-          if (reused) {
-            assetId = reused.assetId;
-            sha256 = reused.sha256;
-            byteCount = reused.bytes;
-            stagedPath = reused.stagedPath;
-          }
-        }
-
-        if (assetId === undefined && folderExists && folderRoot && deps.importLocalFile) {
-          // Fast zero-blocking single-pass worker import (S4): no main-thread file read or base64 IPC.
-          if (effectiveSize < 1) {
-            throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
-          }
-          const mintedId = mintFreshAssetId();
-          const imported = await deps.importLocalFile({
-            projectId,
-            expectedRevision: head.revision,
-            assetId: mintedId,
-            kind: inferredKind,
-            displayName,
-            mimeType,
-            filePath: importSourceFile,
-            folderRoot,
-          });
-          if (
-            imported.ok &&
-            imported.sha256 &&
-            typeof imported.bytes === 'number' &&
-            imported.bytes >= 1
-          ) {
-            assetId = imported.assetId ?? mintedId;
-            sha256 = imported.sha256;
-            byteCount = imported.bytes;
-            stagedPath = imported.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
-          } else if (!deps.stageFolderAsset) {
-            throw new Error(
-              imported.error ?? `Failed to import "${displayName}" into project folder.`,
             );
-          }
-        }
+          });
 
-        if (assetId === undefined || sha256 === undefined || byteCount === undefined) {
-          const bytesBuf = cachedBytesBuf ?? (await fsp.readFile(importSourceFile));
-          const sourceByteCount = bytesBuf.byteLength;
-          if (sourceByteCount < 1) {
-            throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
-          }
-          sha256 = createHash('sha256').update(bytesBuf).digest('hex');
-          let reusedAssetId: string | undefined;
-          for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
-            if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
-            const assetRec = rawAsset as Record<string, unknown>;
-            if (
-              assetRec['sha256'] === sha256 &&
-              assetRec['bytes'] === sourceByteCount &&
-              assetRec['kind'] === inferredKind &&
-              assetRec['originalIdentity'] === undefined
-            ) {
-              reusedAssetId = existingId;
-              break;
-            }
-          }
-          const folderAssetBinPath =
-            folderExists && folderRoot ? join(folderRoot, 'assets', `${sha256}.bin`) : undefined;
-          const canReuseExisting =
-            reusedAssetId !== undefined &&
-            (folderAssetBinPath === undefined || existsSync(folderAssetBinPath));
-          assetId = canReuseExisting ? reusedAssetId! : mintFreshAssetId();
-          if (canReuseExisting) {
-            if (folderAssetBinPath !== undefined) {
-              stagedPath = folderAssetBinPath;
-            }
-          } else if (folderExists && folderRoot) {
-            if (deps.stageFolderAsset) {
-              const staged = await deps.stageFolderAsset({
-                projectId,
-                expectedRevision: head.revision,
-                assetId,
-                kind: inferredKind,
-                displayName,
-                mimeType,
-                sha256,
-                bytes: sourceByteCount,
-                filePath: importSourceFile,
-                folderRoot,
-              });
-              if (!staged.ok) {
-                throw new Error(
-                  staged.error ?? `Failed to stage "${displayName}" into project folder.`,
-                );
+          let cachedBytesBuf: Buffer | undefined;
+          const findReusableExistingAsset = async (): Promise<
+            | {
+                readonly assetId: string;
+                readonly sha256: string;
+                readonly bytes: number;
+                readonly stagedPath: string;
               }
-              stagedPath = staged.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
-            } else {
-              stagedPath = stageFolderAssetDirectly({
-                folderRoot,
-                sourcePath: importSourceFile,
-                assetId,
-                kind: inferredKind,
-                displayName,
-                sha256,
-                bytes: sourceByteCount,
-                mimeType,
-              });
+            | undefined
+          > => {
+            if (!cachedBytesBuf) {
+              cachedBytesBuf = await fsp.readFile(importSourceFile);
+            }
+            const sourceByteCount = cachedBytesBuf.byteLength;
+            if (sourceByteCount < 1) {
+              throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+            }
+            const digest = createHash('sha256').update(cachedBytesBuf).digest('hex');
+            for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
+              if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+              const assetRec = rawAsset as Record<string, unknown>;
+              if (
+                assetRec['sha256'] === digest &&
+                assetRec['bytes'] === sourceByteCount &&
+                assetRec['kind'] === inferredKind &&
+                assetRec['originalIdentity'] === undefined
+              ) {
+                const folderAssetBinPath =
+                  folderExists && folderRoot
+                    ? join(folderRoot, 'assets', `${digest}.bin`)
+                    : undefined;
+                if (folderAssetBinPath === undefined || existsSync(folderAssetBinPath)) {
+                  return {
+                    assetId: existingId,
+                    sha256: digest,
+                    bytes: sourceByteCount,
+                    stagedPath: folderAssetBinPath ?? importSourceFile,
+                  };
+                }
+              }
+            }
+            return undefined;
+          };
+
+          if (hasSameSizeCandidate) {
+            const reused = await findReusableExistingAsset();
+            if (reused) {
+              assetId = reused.assetId;
+              sha256 = reused.sha256;
+              byteCount = reused.bytes;
+              stagedPath = reused.stagedPath;
             }
           }
-          byteCount = sourceByteCount;
-        }
 
-        deps.registerLocalAsset?.(
-          {
-            id: assetId,
+          if (assetId === undefined && folderExists && folderRoot && deps.importLocalFile) {
+            // Fast zero-blocking single-pass worker import (S4): no main-thread file read or base64 IPC.
+            if (effectiveSize < 1) {
+              throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+            }
+            const mintedId = mintFreshAssetId();
+            const imported = await deps.importLocalFile({
+              projectId,
+              expectedRevision: head.revision,
+              assetId: mintedId,
+              kind: inferredKind,
+              displayName,
+              mimeType,
+              filePath: importSourceFile,
+              folderRoot,
+            });
+            if (
+              imported.ok &&
+              imported.sha256 &&
+              typeof imported.bytes === 'number' &&
+              imported.bytes >= 1
+            ) {
+              assetId = imported.assetId ?? mintedId;
+              sha256 = imported.sha256;
+              byteCount = imported.bytes;
+              stagedPath = imported.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
+            } else if (!deps.stageFolderAsset) {
+              throw new Error(
+                imported.error ?? `Failed to import "${displayName}" into project folder.`,
+              );
+            }
+          }
+
+          if (assetId === undefined || sha256 === undefined || byteCount === undefined) {
+            const bytesBuf = cachedBytesBuf ?? (await fsp.readFile(importSourceFile));
+            const sourceByteCount = bytesBuf.byteLength;
+            if (sourceByteCount < 1) {
+              throw new Error(`Media file "${basename(resolvedFile)}" is empty (0 bytes).`);
+            }
+            sha256 = createHash('sha256').update(bytesBuf).digest('hex');
+            let reusedAssetId: string | undefined;
+            for (const [existingId, rawAsset] of Object.entries(existingVisualAssets)) {
+              if (!rawAsset || typeof rawAsset !== 'object' || Array.isArray(rawAsset)) continue;
+              const assetRec = rawAsset as Record<string, unknown>;
+              if (
+                assetRec['sha256'] === sha256 &&
+                assetRec['bytes'] === sourceByteCount &&
+                assetRec['kind'] === inferredKind &&
+                assetRec['originalIdentity'] === undefined
+              ) {
+                reusedAssetId = existingId;
+                break;
+              }
+            }
+            const folderAssetBinPath =
+              folderExists && folderRoot ? join(folderRoot, 'assets', `${sha256}.bin`) : undefined;
+            const canReuseExisting =
+              reusedAssetId !== undefined &&
+              (folderAssetBinPath === undefined || existsSync(folderAssetBinPath));
+            assetId = canReuseExisting ? reusedAssetId! : mintFreshAssetId();
+            if (canReuseExisting) {
+              if (folderAssetBinPath !== undefined) {
+                stagedPath = folderAssetBinPath;
+              }
+            } else if (folderExists && folderRoot) {
+              if (deps.stageFolderAsset) {
+                const staged = await deps.stageFolderAsset({
+                  projectId,
+                  expectedRevision: head.revision,
+                  assetId,
+                  kind: inferredKind,
+                  displayName,
+                  mimeType,
+                  sha256,
+                  bytes: sourceByteCount,
+                  filePath: importSourceFile,
+                  folderRoot,
+                });
+                if (!staged.ok) {
+                  throw new Error(
+                    staged.error ?? `Failed to stage "${displayName}" into project folder.`,
+                  );
+                }
+                stagedPath = staged.stagedPath ?? join(folderRoot, 'assets', `${sha256}.bin`);
+              } else {
+                stagedPath = stageFolderAssetDirectly({
+                  folderRoot,
+                  sourcePath: importSourceFile,
+                  assetId,
+                  kind: inferredKind,
+                  displayName,
+                  sha256,
+                  bytes: sourceByteCount,
+                  mimeType,
+                });
+              }
+            }
+            byteCount = sourceByteCount;
+          }
+
+          deps.registerLocalAsset?.(
+            {
+              id: assetId,
+              kind: inferredKind,
+              displayName,
+              sha256,
+              bytes: byteCount,
+              descriptor: { mimeType, source: 'joy-live-mcp' },
+            },
+            stagedPath,
+          );
+          return {
+            assetId,
             kind: inferredKind,
             displayName,
             sha256,
             bytes: byteCount,
-            descriptor: { mimeType, source: 'joy-live-mcp' },
-          },
-          stagedPath,
-        );
-        return {
-          assetId,
-          kind: inferredKind,
-          displayName,
-          sha256,
-          bytes: byteCount,
-          mimeType,
-          stagedPath,
-          ...(typeof rawOp['durationUs'] === 'number'
-            ? { durationUs: Math.trunc(rawOp['durationUs']) }
-            : {}),
-          ...(typeof rawOp['width'] === 'number' ? { width: Math.trunc(rawOp['width']) } : {}),
-          ...(typeof rawOp['height'] === 'number' ? { height: Math.trunc(rawOp['height']) } : {}),
-        };
+            mimeType,
+            stagedPath,
+            ...(typeof rawOp['durationUs'] === 'number'
+              ? { durationUs: Math.trunc(rawOp['durationUs']) }
+              : {}),
+            ...(typeof rawOp['width'] === 'number' ? { width: Math.trunc(rawOp['width']) } : {}),
+            ...(typeof rawOp['height'] === 'number' ? { height: Math.trunc(rawOp['height']) } : {}),
+          };
         } finally {
           if (
             tempTranscodePath !== undefined &&
@@ -5236,10 +5496,18 @@ export function createLiveProjectHeadRpcExecutor(deps: {
           : undefined;
         const written = agentHtmlScenes?.[sceneId];
         if (written) {
-          if (typeof args['width'] === 'number' && Number.isSafeInteger(args['width']) && args['width'] > 0) {
+          if (
+            typeof args['width'] === 'number' &&
+            Number.isSafeInteger(args['width']) &&
+            args['width'] > 0
+          ) {
             written['width'] = args['width'];
           }
-          if (typeof args['height'] === 'number' && Number.isSafeInteger(args['height']) && args['height'] > 0) {
+          if (
+            typeof args['height'] === 'number' &&
+            Number.isSafeInteger(args['height']) &&
+            args['height'] > 0
+          ) {
             written['height'] = args['height'];
           }
           if (typeof args['fps'] === 'number' && Number.isFinite(args['fps']) && args['fps'] > 0) {
@@ -5262,7 +5530,9 @@ export function createLiveProjectHeadRpcExecutor(deps: {
               normalizedRel.includes('\0') ||
               normalizedRel.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
             ) {
-              throw new Error(`Invalid relative sidecar path "${relPath}" in joy_scene_write_html.`);
+              throw new Error(
+                `Invalid relative sidecar path "${relPath}" in joy_scene_write_html.`,
+              );
             }
             inlineFiles[normalizedRel] = fileBody;
           }
@@ -5276,11 +5546,14 @@ export function createLiveProjectHeadRpcExecutor(deps: {
             undefined)
           : undefined;
         const agentHtmlScenes = ((visual['agentHtmlScenes'] as
-          | Record<string, Record<string, unknown>>
-          | undefined) ?? {}) as Record<string, Record<string, unknown>>;
+          Record<string, Record<string, unknown>> | undefined) ?? {}) as Record<
+          string,
+          Record<string, unknown>
+        >;
         const priorScene = agentHtmlScenes[sceneId];
         const compFrameRate = isPlainRecord(visComp?.['frameRate'])
-          ? Number(visComp!['frameRate']['num']) / Math.max(1, Number(visComp!['frameRate']['den'] ?? 1))
+          ? Number(visComp!['frameRate']['num']) /
+            Math.max(1, Number(visComp!['frameRate']['den'] ?? 1))
           : undefined;
         const resolvedTitle =
           typeof args['title'] === 'string' && args['title'].trim().length > 0
@@ -5289,7 +5562,9 @@ export function createLiveProjectHeadRpcExecutor(deps: {
               ? priorScene['title']
               : title;
         const compWidth =
-          typeof args['width'] === 'number' && Number.isSafeInteger(args['width']) && args['width'] > 0
+          typeof args['width'] === 'number' &&
+          Number.isSafeInteger(args['width']) &&
+          args['width'] > 0
             ? args['width']
             : typeof priorScene?.['width'] === 'number' && priorScene['width'] > 0
               ? priorScene['width']
@@ -5297,7 +5572,9 @@ export function createLiveProjectHeadRpcExecutor(deps: {
                 ? visComp['width']
                 : 1920;
         const compHeight =
-          typeof args['height'] === 'number' && Number.isSafeInteger(args['height']) && args['height'] > 0
+          typeof args['height'] === 'number' &&
+          Number.isSafeInteger(args['height']) &&
+          args['height'] > 0
             ? args['height']
             : typeof priorScene?.['height'] === 'number' && priorScene['height'] > 0
               ? priorScene['height']

@@ -50,7 +50,12 @@ import {
   normalizeUniversalTimeline,
   type JoyProjectV1,
 } from '@joy-media/project-schema';
-import { JOY_MCP_OPERATION_KINDS } from '@joy-media/agent-tools';
+import {
+  buildTimelineCompact,
+  JOY_MCP_OPERATION_KINDS,
+  type CompactGroundingBudgetTier,
+  type CompactTimelineGroundingInput,
+} from '@joy-media/agent-tools';
 import {
   discoverGeometrySidecar,
   toMcpGeometrySidecarCapability,
@@ -3168,6 +3173,15 @@ async function runShow(
   json: boolean,
   withCapabilities = false,
 ): Promise<number> {
+  if (flags.budget !== undefined) {
+    if (flags.compact !== true) {
+      throw usageFailure('--budget requires --compact.');
+    }
+    if (flags.budget !== '4k' && flags.budget !== 'standard') {
+      throw usageFailure('Use --budget 4k or --budget standard.');
+    }
+  }
+  const budgetTier: CompactGroundingBudgetTier = flags.budget === '4k' ? '4k' : 'standard';
   let id =
     flags.projectFolder !== undefined && args.length === 1 && flags.project === undefined
       ? undefined
@@ -3325,6 +3339,59 @@ async function runShow(
     }
   }
 
+  const buildCompactGrounding = (): string | undefined => {
+    if (flags.compact !== true) return undefined;
+    const compositionId = root?.id ?? res.project.rootCompositionId;
+    const { clips: projectedClips, visualObjects: projectedObjects } =
+      projectInspectClipsAndObjects(res.project, root?.tracks ?? [], compositionId);
+    const clipById = new Map(projectedClips.map((clip) => [clip.id, clip]));
+    const objectById = new Map(projectedObjects.map((obj) => [obj.id, obj]));
+    const agentHtmlScenes =
+      (
+        res.project as JoyProjectV1 & {
+          readonly agentHtmlScenes?: Readonly<Record<string, { readonly title?: string }>>;
+        }
+      ).agentHtmlScenes ?? {};
+
+    const compactInput: CompactTimelineGroundingInput = {
+      projectId: res.project.id,
+      revision: String(res.revision),
+      width: root?.width ?? 1080,
+      height: root?.height ?? 1920,
+      fps: root?.frameRate ?? { num: 30, den: 1 },
+      durationUs: root?.durationUs ?? 0,
+      tracks: tracks.map((track) => ({
+        id: track.id,
+        kind: track.family,
+        label: track.name,
+        clips: track.clips.map((clip) => {
+          const projected = clipById.get(clip.id);
+          const objId = projected?.visualObjectId;
+          const rawObj = objId !== undefined ? res.project.visualObjects?.[objId] : undefined;
+          const projectedObj = objId !== undefined ? objectById.get(objId) : undefined;
+          const sceneTitle =
+            rawObj?.kind === 'html-scene' && rawObj.agentSceneId !== undefined
+              ? agentHtmlScenes[rawObj.agentSceneId]?.title
+              : undefined;
+          const assetName =
+            typeof clip.assetId === 'string'
+              ? res.project.assets?.[clip.assetId]?.displayName
+              : undefined;
+          const label = projectedObj?.text ?? rawObj?.text ?? sceneTitle ?? assetName;
+          return {
+            id: clip.id,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            ...(projected?.kind === undefined ? {} : { kind: projected.kind }),
+            ...(label === undefined || label.length === 0 ? {} : { label }),
+          };
+        }),
+      })),
+    };
+    return buildTimelineCompact(compactInput, { budgetTier });
+  };
+  const compactGrounding = buildCompactGrounding();
+
   if (json) {
     const audioTracksCount = tracks.filter((track) => track.family === 'audio').length;
     const visualTracksCount = tracks.length - audioTracksCount;
@@ -3340,6 +3407,7 @@ async function runShow(
       durationUs: root?.durationUs ?? 0,
       assetCount: Object.keys(res.project.assets ?? {}).length,
       tracks,
+      ...(compactGrounding === undefined ? {} : { compactGrounding }),
     };
     if (!withCapabilities) {
       emitJson(basePayload);
@@ -3410,6 +3478,11 @@ async function runShow(
       },
       fonts,
     });
+    return 0;
+  }
+
+  if (compactGrounding !== undefined) {
+    console.log(compactGrounding);
     return 0;
   }
 

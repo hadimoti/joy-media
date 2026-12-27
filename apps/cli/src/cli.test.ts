@@ -859,4 +859,258 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
       }
     });
   });
+
+  describe('v1.2.3 CLI surfaces (compact inspect, top-level speech, scene validate, fresh bundle dispatch)', () => {
+    it('supports project inspect --compact [--budget 4k|standard] preserving Persian ZWNJ and enforcing byte ceilings', async () => {
+      const workDir = mkdtempSync(join(tmpdir(), 'joy-cli-compact-'));
+      const dbPath = join(workDir, 'compact.sqlite3');
+      const projectId = 'proj-compact-fa';
+      const pair = createEmptyEditorProject({
+        projectId,
+        title: 'Compact Grounding',
+        now: '2026-12-27T00:00:00Z',
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        durationUs: 6_000_000,
+      });
+      const zwnjText = 'استودیو جوی می‌سازد و می‌درخشد';
+      const visualWithText = {
+        ...pair.visual,
+        visualObjects: {
+          ...pair.visual.visualObjects,
+          'obj-fa-1': {
+            id: 'obj-fa-1',
+            kind: 'text' as const,
+            text: zwnjText,
+            transform: {
+              x: 0,
+              y: 0,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
+          },
+        },
+        pluginData: {
+          ...pair.visual.pluginData,
+          'joy.clipObjects': { 'clip-fa-1': 'obj-fa-1' },
+          'joy.timelineElementKinds': { 'clip-fa-1': 'text' },
+        },
+      };
+      const tlRoot = pair.timeline.compositions[pair.timeline.rootCompositionId]!;
+      const timelineWithClip = {
+        ...pair.timeline,
+        compositions: {
+          ...pair.timeline.compositions,
+          [pair.timeline.rootCompositionId]: {
+            ...tlRoot,
+            tracks: [
+              {
+                id: 'track-v1',
+                kind: 'video' as const,
+                name: 'V1',
+                family: 'visual' as const,
+                order: 0,
+                enabled: true,
+                locked: false,
+                clips: [
+                  {
+                    id: 'clip-fa-1',
+                    kind: 'video' as const,
+                    assetId: 'text-placeholder',
+                    startUs: 0,
+                    durationUs: 3_000_000,
+                    sourceInUs: 0,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+
+      const store = new SqliteProjectHeadStore(dbPath);
+      try {
+        store.commit({
+          projectId,
+          expectedRevision: null,
+          requestKey: 'seed-compact',
+          policyDigest: 'fixture',
+          operationDigest: 'seed-compact',
+          bundle: {
+            timeline: timelineWithClip,
+            visual: visualWithText,
+            lookInstances: { id: projectId, schemaVersion: 1, instances: {} },
+          },
+        });
+      } finally {
+        store.close();
+      }
+
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        // 1. JSON mode with --compact --budget 4k
+        expect(
+          await runCli([
+            'project',
+            'inspect',
+            projectId,
+            '--compact',
+            '--budget',
+            '4k',
+            '--sqlite-path',
+            dbPath,
+            '--json',
+          ]),
+        ).toBe(0);
+        const jsonPayload = JSON.parse(String(stdout.mock.calls.at(-1)?.[0])) as {
+          compactGrounding: string;
+        };
+        expect(typeof jsonPayload.compactGrounding).toBe('string');
+        expect(Buffer.byteLength(jsonPayload.compactGrounding, 'utf8')).toBeLessThanOrEqual(560);
+        expect(jsonPayload.compactGrounding).toContain('clip-fa-1@0.00..3.00s');
+        expect(jsonPayload.compactGrounding).toContain('\u200c');
+
+        // 2. Human mode prints compactGrounding directly
+        log.mockClear();
+        expect(
+          await runCli([
+            'project',
+            'inspect',
+            projectId,
+            '--compact',
+            '--budget',
+            'standard',
+            '--sqlite-path',
+            dbPath,
+          ]),
+        ).toBe(0);
+        const humanCompact = String(log.mock.calls.at(-1)?.[0]);
+        expect(humanCompact).toContain('COMP: 1080x1920@30fps');
+        expect(Buffer.byteLength(humanCompact, 'utf8')).toBeLessThanOrEqual(1100);
+
+        // 3. Invalid --budget or --budget without --compact fails with exit 2
+        expect(
+          await runCli([
+            'project',
+            'inspect',
+            projectId,
+            '--compact',
+            '--budget',
+            'huge',
+            '--sqlite-path',
+            dbPath,
+          ]),
+        ).toBe(2);
+        expect(
+          await runCli([
+            'project',
+            'inspect',
+            projectId,
+            '--budget',
+            '4k',
+            '--sqlite-path',
+            dbPath,
+          ]),
+        ).toBe(2);
+      } finally {
+        err.mockRestore();
+        log.mockRestore();
+        stdout.mockRestore();
+        rmSync(workDir, { recursive: true, force: true });
+      }
+    });
+
+    it('routes top-level joy-media speech status (legacy --json and machine --format json) and speech --help', async () => {
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        expect(await runCli(['speech', '--help'])).toBe(0);
+        expect(log.mock.calls.flat().join('\n')).toContain('joy-media speech <status|presets|');
+
+        log.mockClear();
+        expect(await runCli(['speech', 'status', '--json'])).toBe(0);
+        const legacyStatus = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as {
+          schemaVersion: number;
+          kind: string;
+        };
+        expect(legacyStatus.schemaVersion).toBe(1);
+        expect(legacyStatus.kind).toBe('speech-capability-status');
+
+        stdout.mockClear();
+        expect(await runCli(['speech', 'status', '--format', 'json'])).toBe(0);
+        const machineStatus = JSON.parse(String(stdout.mock.calls.at(-1)?.[0])) as {
+          ok: boolean;
+          command: string;
+          result: { kind: string };
+        };
+        expect(machineStatus.ok).toBe(true);
+        expect(machineStatus.command).toBe('speech status');
+        expect(machineStatus.result.kind).toBe('speech-capability-status');
+      } finally {
+        log.mockRestore();
+        stdout.mockRestore();
+      }
+    });
+
+    it('dispatches fresh dist/joy-media-bundle.mjs from bin/joy-media.mjs and falls back when stale or JOY_MEDIA_CLI_UNBUNDLED=1', async () => {
+      const { spawnSync } = await import('node:child_process');
+      const { copyFileSync, utimesSync } = await import('node:fs');
+      const { fileURLToPath } = await import('node:url');
+      const realLauncher = fileURLToPath(new URL('../bin/joy-media.mjs', import.meta.url));
+      const sandbox = mkdtempSync(join(tmpdir(), 'joy-bin-dispatch-'));
+      try {
+        mkdirSync(join(sandbox, 'bin'), { recursive: true });
+        mkdirSync(join(sandbox, 'dist'), { recursive: true });
+        const launcher = join(sandbox, 'bin', 'joy-media.mjs');
+        copyFileSync(realLauncher, launcher);
+        const bundlePath = join(sandbox, 'dist', 'joy-media-bundle.mjs');
+        const binPath = join(sandbox, 'dist', 'bin.js');
+        const tsbuildPath = join(sandbox, 'tsconfig.tsbuildinfo');
+
+        writeFileSync(bundlePath, 'console.log("USED_BUNDLE");\n', 'utf8');
+        writeFileSync(binPath, 'console.log("USED_UNBUNDLED");\n', 'utf8');
+        writeFileSync(tsbuildPath, '{}', 'utf8');
+
+        const older = new Date(Date.now() - 10_000);
+        const newer = new Date(Date.now());
+
+        // 1. Fresh bundle wins
+        utimesSync(binPath, older, older);
+        utimesSync(tsbuildPath, older, older);
+        utimesSync(bundlePath, newer, newer);
+        const freshRes = spawnSync(process.execPath, [launcher], {
+          encoding: 'utf8',
+          env: { ...process.env, JOY_MEDIA_CLI_UNBUNDLED: undefined },
+        });
+        expect(freshRes.status, freshRes.stderr).toBe(0);
+        expect(freshRes.stdout.trim()).toBe('USED_BUNDLE');
+
+        // 2. Escape hatch JOY_MEDIA_CLI_UNBUNDLED=1 forces dist/bin.js
+        const unbundledRes = spawnSync(process.execPath, [launcher], {
+          encoding: 'utf8',
+          env: { ...process.env, JOY_MEDIA_CLI_UNBUNDLED: '1' },
+        });
+        expect(unbundledRes.status, unbundledRes.stderr).toBe(0);
+        expect(unbundledRes.stdout.trim()).toBe('USED_UNBUNDLED');
+
+        // 3. Stale bundle (older than tsconfig.tsbuildinfo) falls back to dist/bin.js
+        utimesSync(bundlePath, older, older);
+        utimesSync(tsbuildPath, newer, newer);
+        const staleRes = spawnSync(process.execPath, [launcher], {
+          encoding: 'utf8',
+          env: { ...process.env, JOY_MEDIA_CLI_UNBUNDLED: undefined },
+        });
+        expect(staleRes.status, staleRes.stderr).toBe(0);
+        expect(staleRes.stdout.trim()).toBe('USED_UNBUNDLED');
+      } finally {
+        rmSync(sandbox, { recursive: true, force: true });
+      }
+    });
+  });
 });

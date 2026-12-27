@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const VALIDATOR_PATH = fileURLToPath(
@@ -566,5 +566,40 @@ window.film = { duration: 1, frame(t) { sampleBeatReaction(t, [0.5]); } };`,
     const res = runValidator([join(dir, 'does-not-exist.html')]);
     expect(res.status).toBe(2);
     expect(JSON.parse(res.stderr)).toMatchObject({ valid: false, code: 'INPUT_UNREADABLE' });
+  });
+
+  it('exports programmatic validateSceneTarget without running main() on import', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-validate-prog-'));
+    tempDirs.push(dir);
+    const htmlPath = join(dir, 'scene.html');
+    writeFileSync(htmlPath, VALID_OPENFILM_HTML, 'utf8');
+
+    const prevExitCode = process.exitCode;
+    const mod = (await import(pathToFileURL(VALIDATOR_PATH).href)) as {
+      validateSceneTarget: (
+        target: string,
+        opts?: { stdinText?: string },
+      ) => { exitCode: 0 | 1 | 2; payload: Record<string, unknown> };
+    };
+    expect(process.exitCode).toBe(prevExitCode);
+    expect(typeof mod.validateSceneTarget).toBe('function');
+
+    const ok = mod.validateSceneTarget(htmlPath);
+    expect(ok.exitCode).toBe(0);
+    expect(ok.payload).toMatchObject({ valid: true, kind: 'openfilm-html' });
+
+    const invalid = mod.validateSceneTarget('-', {
+      stdinText: '<!doctype html><html><body><p>no film contract</p></body></html>',
+    });
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.payload).toMatchObject({
+      valid: false,
+      kind: 'openfilm-html',
+      issues: expect.arrayContaining([expect.objectContaining({ code: 'SCENE_CONTRACT_MISSING' })]),
+    });
+
+    const missing = mod.validateSceneTarget(join(dir, 'nope.html'));
+    expect(missing.exitCode).toBe(2);
+    expect(missing.payload).toMatchObject({ valid: false, code: 'INPUT_UNREADABLE' });
   });
 });

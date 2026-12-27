@@ -119,6 +119,8 @@ describe('local MCP stdio handshake', () => {
       'joy_render',
       'joy_job_cancel',
       'joy_list_operations',
+      'joy_scene_write_html',
+      'joy_scene_inspect_frame',
     ]);
     expect(responses[3]).toEqual({
       jsonrpc: '2.0',

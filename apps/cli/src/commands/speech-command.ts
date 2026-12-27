@@ -28,13 +28,18 @@ import {
   type SpeechAvailability,
 } from '@joy-media/worker/speech-dispatch';
 import {
+  discoverSpeechPresetsV1,
+  speechPresetsSummaryLines,
   speechStatusFromEnvironment,
   speechStatusSummaryLines,
 } from '@joy-media/worker/speech-status';
 import type { CliFlags } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { logError, logLine, printJson } from '../utils/logger.js';
-import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
+import {
+  hasUnsupportedSpeechPresetsFlags,
+  hasUnsupportedSpeechStatusFlags,
+} from './speech-status-command.js';
 import {
   createSpeechWorkspace,
   readSpeechTextFile,
@@ -173,6 +178,38 @@ export async function handleSpeechCommand(
     const status = await speechStatusFromEnvironment(process.env);
     if (flags.json) printJson(status);
     else for (const line of speechStatusSummaryLines(status)) logLine(line);
+    return 0;
+  }
+
+  if (action === 'presets') {
+    const presetLanguage =
+      flags.language === 'en-US' || flags.language === 'fa-IR' ? flags.language : undefined;
+    if (
+      args.length !== 1 ||
+      hasUnsupportedSpeechPresetsFlags(flags) ||
+      (flags.language !== undefined && presetLanguage === undefined)
+    ) {
+      if (flags.json)
+        printJson({
+          schemaVersion: 1,
+          kind: 'speech-presets-list-error',
+          error: {
+            code: 'USAGE',
+            message: 'Invalid local speech presets invocation.',
+          },
+        });
+      else
+        logError(
+          'Use speech presets [--language en-US|fa-IR] [--json|--format=json|--format=ndjson].',
+        );
+      return 2;
+    }
+    const presets = discoverSpeechPresetsV1(
+      process.env,
+      presetLanguage === undefined ? undefined : { language: presetLanguage },
+    );
+    if (flags.json) printJson(presets);
+    else for (const line of speechPresetsSummaryLines(presets)) logLine(line);
     return 0;
   }
 

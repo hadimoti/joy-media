@@ -18,6 +18,7 @@ import {
   type CompactBeatEnvelopeInput,
   type CompactTimelineGroundingInput,
 } from './index.js';
+import { extractBeatEnvelopeFromPcmWavBytes } from './compact-grounding.js';
 
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).byteLength;
 
@@ -496,5 +497,81 @@ describe('snapTimeUsToBeatEnvelope', () => {
     expect(() => snapTimeUsToBeatEnvelope(125_000, regularEnvelope, { toleranceUs: 10.5 })).toThrow(
       RangeError,
     );
+  });
+});
+
+function buildPcm16MonoWav(
+  sampleRate: number,
+  durationSec: number,
+  impulseSeconds: readonly number[],
+): Uint8Array {
+  const frames = Math.round(sampleRate * durationSec);
+  const dataBytes = frames * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const bytes = new Uint8Array(buf);
+  const view = new DataView(buf);
+  const writeAscii = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) bytes[offset + i] = s.charCodeAt(i);
+  };
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  for (const sec of impulseSeconds) {
+    const center = Math.round(sec * sampleRate);
+    for (let d = 0; d < Math.max(1, Math.round(sampleRate * 0.01)); d += 1) {
+      const idx = center + d;
+      if (idx >= 0 && idx < frames) {
+        view.setInt16(44 + idx * 2, 30_000, true);
+      }
+    }
+  }
+  return bytes;
+}
+
+describe('extractBeatEnvelopeFromPcmWavBytes & wavSources grounding', () => {
+  it('extracts a 120 BPM beat grid from in-memory PCM16 WAV bytes and feeds buildTimelineCompact', () => {
+    const wav = buildPcm16MonoWav(8_000, 3.0, [0.125, 0.625, 1.125, 1.625, 2.125]);
+    const envelope = extractBeatEnvelopeFromPcmWavBytes(wav, {
+      label: 'bgm.wav',
+      compositionStartUs: 500_000,
+    });
+    expect(envelope).toBeDefined();
+    expect(envelope?.silent).toBe(false);
+    expect(envelope?.hasBeatGrid).toBe(true);
+    expect(envelope?.beatTimesUs[0]).toBeGreaterThanOrEqual(600_000);
+
+    const compact = buildTimelineCompact(
+      {
+        projectId: 'wav-test',
+        revision: 'rev-1',
+        width: 1080,
+        height: 1920,
+        fps: { num: 30, den: 1 },
+        durationUs: 3_000_000,
+        wavSources: [{ label: 'bgm.wav', wavBytes: wav }],
+      },
+      { budgetTier: 'standard' },
+    );
+    expect(compact).toContain('BEAT[bgm.wav]: 120 BPM');
+    expect(utf8Bytes(compact)).toBeLessThanOrEqual(COMPACT_TIMELINE_DEFAULT_MAX_BYTES);
+  });
+
+  it('reports silent WAV honestly and returns undefined for malformed buffers', () => {
+    const silentWav = buildPcm16MonoWav(8_000, 1.0, []);
+    const silentEnv = extractBeatEnvelopeFromPcmWavBytes(silentWav, { label: 'mute.wav' });
+    expect(silentEnv?.silent).toBe(true);
+    expect(formatBeatCompact(silentEnv!)).toBe('BEAT[mute.wav]: silent');
+
+    expect(extractBeatEnvelopeFromPcmWavBytes(new Uint8Array([1, 2, 3, 4]))).toBeUndefined();
   });
 });
