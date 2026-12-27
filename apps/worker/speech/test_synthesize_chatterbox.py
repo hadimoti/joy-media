@@ -148,13 +148,9 @@ class ChatterboxRunnerTests(unittest.TestCase):
                         pass
             self.assertFalse(copied.exists())
 
-    def test_persian_requires_consent_reference_tokenizer_and_base_files(self):
+    def test_persian_requires_reference_tokenizer_and_base_files_without_noncommercial_lock(self):
         self._persian_files(self.root / "chatterbox-english")
-        self.request.update(language="fa-IR", modelId="chatterbox-fa", referencePath=str(self.reference))
-        with self._patch_version(), self.assertRaisesRegex(ValueError, "non-commercial"):
-            runner.synthesize(self.request, self.output)
-        self.request["nonCommercial"] = True
-        self.request.pop("referencePath")
+        self.request.update(language="fa-IR", modelId="chatterbox-fa")
         with self._patch_version(), self.assertRaisesRegex(ValueError, "reference"):
             runner.synthesize(self.request, self.output)
         self.request["referencePath"] = str(self.reference)
@@ -171,6 +167,19 @@ class ChatterboxRunnerTests(unittest.TestCase):
         with patch.object(runner, "_load_engine") as load, self.assertRaisesRegex(ValueError, "en-US"):
             runner.synthesize(self.request, self.output)
         load.assert_not_called()
+
+    def test_local_preset_voice_resolves_reference_and_rejects_traversal(self):
+        base = self.root / "chatterbox-english"
+        self._persian_files(base)
+        preset_ref = self.root / "presets" / "chatterbox-fa" / "hadi-persian" / "reference_24k.wav"
+        touch(preset_ref, b"preset-wav")
+        self.request.update(language="fa-IR", modelId="chatterbox-fa", voiceId="hadi-persian", text="سلام")
+        engine = FakePersian()
+        with self._patch_version(), patch.object(runner, "_persian_package_overlay", return_value=nullcontext(self.root)), \
+                patch.object(runner, "_load_persian_engine", return_value=engine):
+            runner.synthesize(self.request, self.output)
+        self.assertEqual(engine.args[1], str(preset_ref))
+        self.assertIsNone(runner._resolve_preset_reference(self.model, "chatterbox-fa", "../escape"))
 
 
 if __name__ == "__main__":

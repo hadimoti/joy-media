@@ -245,8 +245,7 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     code: 'CONSENT_DENIED',
     message: 'Speech generation requires matching explicit consent.',
     retryable: false,
-    remediation:
-      'Provide --consent and the intended purpose; Persian requires personal-noncommercial.',
+    remediation: 'Provide --consent and the intended purpose (general or personal-noncommercial).',
   },
   source_unavailable: {
     code: 'SOURCE_UNAVAILABLE',

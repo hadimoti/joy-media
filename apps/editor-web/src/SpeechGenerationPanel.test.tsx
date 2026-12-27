@@ -152,7 +152,7 @@ describe('SpeechGenerationPanel', () => {
       route: 'local',
       options: {
         referenceAssetId: selected.id,
-        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+        consent: { acknowledged: true, purpose: 'general' },
       },
     });
   });
@@ -532,15 +532,15 @@ describe('SpeechGenerationPanel', () => {
         language: 'fa-IR',
         modelId: 'chatterbox-fa',
         text: persianText,
-        purpose: 'personal-noncommercial',
+        purpose: 'general',
       },
       options: {
         referenceAssetId: 'asset-voice-one',
-        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+        consent: { acknowledged: true, purpose: 'general' },
       },
     });
     const consentLabel = view.querySelector('input[type="checkbox"]')?.closest('label');
-    expect(consentLabel?.textContent).toContain('personal, non-commercial use only');
+    expect(consentLabel?.textContent).toContain('permission to use this reference voice');
   });
 
   it('sends only the selected text, bound profile and stock voice on the configured provider route', async () => {

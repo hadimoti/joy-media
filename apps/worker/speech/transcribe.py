@@ -37,10 +37,60 @@ CHUNK_DURATION_S = 30.0
 OVERLAP_S = 1.0
 WINDOW_SIZE_S = CHUNK_DURATION_S + OVERLAP_S  # 31.0 seconds
 SAMPLE_RATE = 16000
+FA_STT_MODEL_DIRNAME = "faster-whisper-large-v3-turbo-fa-joy"
 
 # A word piece that starts with one of these and has no leading space continues the previous word.
 _CONTINUATION_CHARS = "-‐‑‒–'’"
 _PUNCT_RE = re.compile(r"[\s\.,\/#!$%\^&\*;:{}=\-_`~()?'\"«»،؛؟\u200c\u200e\u200f]+")
+
+
+def is_persian_language(language: str) -> bool:
+    """Return True when the transcription language targets Persian / Farsi."""
+    normalized = language.strip().lower()
+    return (
+        normalized in ("fa", "fa-ir", "persian", "farsi")
+        or normalized.startswith("fa-")
+        or normalized.startswith("fa_")
+    )
+
+
+def normalize_whisper_language(language: str) -> Optional[str]:
+    """Map contract locale tags to faster-whisper ISO-639-1 language codes."""
+    normalized = language.strip().lower()
+    if normalized == "auto":
+        return None
+    if is_persian_language(normalized):
+        return "fa"
+    if normalized == "en-us":
+        return "en"
+    return language
+
+
+def resolve_model_path(
+    language: str,
+    model_path: Path,
+    env: Optional[Dict[str, str]] = None,
+) -> Path:
+    """Resolve the local Whisper model directory for the requested language.
+
+    Non-Persian and auto requests always keep model_path unchanged.
+    Persian requests prefer JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH when configured and
+    present, then automatic sibling faster-whisper-large-v3-turbo-fa-joy when
+    present, and otherwise fall back cleanly to model_path.
+    """
+    if not is_persian_language(language):
+        return model_path
+
+    env_map = os.environ if env is None else env
+    explicit_fa = env_map.get("JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH", "").strip()
+    if explicit_fa:
+        candidate = Path(explicit_fa)
+        return candidate if candidate.is_dir() else model_path
+
+    sibling = model_path.parent / FA_STT_MODEL_DIRNAME
+    if sibling.is_dir():
+        return sibling
+    return model_path
 
 
 def normalize_token(text: str) -> str:
@@ -296,8 +346,9 @@ def transcribe(request: dict, output_dir: Path) -> None:
         except ImportError:
             pass
 
+    resolved_model_path = resolve_model_path(language, model_path)
     model = whisper_cls(
-        str(model_path),
+        str(resolved_model_path),
         device="cuda",
         compute_type="float16",
         local_files_only=True,
@@ -358,10 +409,7 @@ def transcribe(request: dict, output_dir: Path) -> None:
                 break
 
             # Transcribe chunk
-            transcribe_lang = {
-                "en-US": "en",
-                "fa-IR": "fa",
-            }.get(language, language) if language != "auto" else None
+            transcribe_lang = normalize_whisper_language(language)
             segments, _info = model.transcribe(
                 str(chunk_wav),
                 language=transcribe_lang,

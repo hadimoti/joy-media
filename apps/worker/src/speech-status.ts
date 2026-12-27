@@ -20,11 +20,11 @@ export interface SpeechStatusModelV1 {
   readonly reasonCode?:
     SpeechSetupReasonCode | 'LOCAL_PREREQUISITES_NOT_CONFIRMED' | 'LOCAL_RUNNER_SCRIPT_UNAVAILABLE';
   readonly licenseReview: 'required-not-checked';
+  readonly persianModelReady?: boolean;
   readonly checkpointProvenance?: PersianCheckpointProvenance;
   readonly checkpointLicense?: 'MIT';
   readonly historicalLicense?: 'CC-BY-NC-4.0';
-  readonly knownUsageRestriction?: 'non-commercial-only';
-  readonly productUsagePolicy?: 'personal-noncommercial';
+  readonly productUsagePolicy?: 'general-commercial-mit';
 }
 
 export type PersianCheckpointProvenance =
@@ -184,7 +184,7 @@ function buildSpeechStatusV1(
   const models = MODEL_OPERATIONS.map(({ modelId, operation }): SpeechStatusModelV1 => {
     const ready =
       modelId === 'faster-whisper-large-v3-turbo'
-        ? availability.transcribe !== undefined
+        ? availability.transcribe !== undefined || availability.transcribeFa !== undefined
         : availability.synthesis[modelId] !== undefined;
     const setupReason =
       modelId === 'chatterbox-en' || modelId === 'chatterbox-fa'
@@ -220,6 +220,9 @@ function buildSpeechStatusV1(
             }
           : {}),
       licenseReview: 'required-not-checked',
+      ...(modelId === 'faster-whisper-large-v3-turbo' && availability.transcribeFa !== undefined
+        ? { persianModelReady: true }
+        : {}),
       ...(modelId === 'chatterbox-fa'
         ? {
             checkpointProvenance,
@@ -227,8 +230,7 @@ function buildSpeechStatusV1(
               ? { checkpointLicense: 'MIT' as const }
               : {}),
             historicalLicense: 'CC-BY-NC-4.0' as const,
-            knownUsageRestriction: 'non-commercial-only' as const,
-            productUsagePolicy: 'personal-noncommercial' as const,
+            productUsagePolicy: 'general-commercial-mit' as const,
           }
         : {}),
     };
@@ -269,7 +271,9 @@ export function speechStatusSummaryLines(status: SpeechStatusV1): readonly strin
         model.reasonCode === 'LOCAL_RUNNER_SCRIPT_UNAVAILABLE'
           ? '; configure JOY_MEDIA_SPEECH_SCRIPT_DIR with local JOY runner scripts'
           : '';
-      return `${model.modelId}: ${model.state}${reason}${probe}${guidance}`;
+      const persianNote =
+        model.persianModelReady === true ? '; Persian fine-tuned model ready' : '';
+      return `${model.modelId}: ${model.state}${reason}${probe}${persianNote}${guidance}`;
     }),
   ];
 }

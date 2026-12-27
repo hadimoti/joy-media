@@ -306,12 +306,6 @@ export function validateSpeechRequestCompatibility(input: SpeechCompatibilityInp
         `Model 'chatterbox-fa' supports only 'fa-IR', received '${input.language}'`,
       );
     }
-    if (input.purpose !== 'personal-noncommercial') {
-      throw new SpeechWorkerError(
-        'CONSENT_DENIED',
-        'Chatterbox Fa is restricted to personal noncommercial use',
-      );
-    }
     if (lowerVoice !== undefined && (isKokoroVoice || isOpenAiVoice)) {
       throw new SpeechWorkerError(
         'INCOMPATIBLE_REQUEST',

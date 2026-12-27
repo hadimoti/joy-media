@@ -74,6 +74,7 @@ export type {
 };
 
 export const SPEECH_TRANSCRIPT_MAX_BYTES = 8 * 1024 * 1024;
+export const PERSIAN_STT_MODEL_DIRNAME = 'faster-whisper-large-v3-turbo-fa-joy';
 
 export interface SpeechRunner {
   readonly command: string;
@@ -97,6 +98,7 @@ export type SpeechSetupReasonCode =
 
 export interface SpeechAvailability {
   readonly transcribe?: SpeechModelRunner;
+  readonly transcribeFa?: SpeechModelRunner;
   readonly synthesis: Readonly<
     Partial<Record<'kokoro-82m' | 'chatterbox-en' | 'chatterbox-fa', SpeechModelRunner>>
   >;
@@ -104,6 +106,30 @@ export interface SpeechAvailability {
     Partial<Record<'chatterbox-en' | 'chatterbox-fa', SpeechSetupReasonCode>>
   >;
   readonly runnerScripts?: Readonly<{ transcribe: boolean; kokoro: boolean; chatterbox: boolean }>;
+}
+
+/** Return true when a transcription or alignment language targets Persian / Farsi. */
+export function isPersianSpeechLanguage(language: string): boolean {
+  const normalized = language.trim().toLowerCase();
+  return (
+    normalized === 'fa' ||
+    normalized === 'fa-ir' ||
+    normalized.startsWith('fa-') ||
+    normalized.startsWith('fa_') ||
+    normalized === 'persian' ||
+    normalized === 'farsi'
+  );
+}
+
+/** Select the fine-tuned Persian Whisper runner for Persian audio, falling back to default STT. */
+export function selectTranscribeRunner(
+  availability: SpeechAvailability,
+  language: string,
+): SpeechModelRunner | undefined {
+  if (isPersianSpeechLanguage(language) && availability.transcribeFa !== undefined) {
+    return availability.transcribeFa;
+  }
+  return availability.transcribe;
 }
 
 export interface SpeechWorkerDerivative {
@@ -175,13 +201,32 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
   const transcribeModel =
     env.JOY_MEDIA_SPEECH_STT_MODEL_PATH?.trim() ||
     (modelDir ? resolve(modelDir, 'faster-whisper-large-v3-turbo') : '');
+  const explicitTranscribeFaModel = env.JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH?.trim() ?? '';
+  const siblingTranscribeFaModel = transcribeModel
+    ? resolve(dirname(transcribeModel), PERSIAN_STT_MODEL_DIRNAME)
+    : modelDir
+      ? resolve(modelDir, PERSIAN_STT_MODEL_DIRNAME)
+      : '';
+  const transcribeFaModel =
+    explicitTranscribeFaModel.length > 0
+      ? isLocalDirectory(explicitTranscribeFaModel)
+        ? explicitTranscribeFaModel
+        : ''
+      : isLocalDirectory(siblingTranscribeFaModel)
+        ? siblingTranscribeFaModel
+        : '';
   const transcribeScript = resolve(scriptDir, 'transcribe.py');
-  const transcribe =
+  const sttRuntimeReady =
     isLocalFile(sttPython) &&
-    isLocalDirectory(transcribeModel) &&
     isLocalFile(transcribeScript) &&
-    dependenciesAvailable(sttPython, ['faster_whisper', 'torch'])
+    dependenciesAvailable(sttPython, ['faster_whisper', 'torch']);
+  const transcribe =
+    sttRuntimeReady && isLocalDirectory(transcribeModel)
       ? modelRunner(sttPython, transcribeScript, transcribeModel, ffmpegPath, supervisorPython)
+      : undefined;
+  const transcribeFa =
+    sttRuntimeReady && isLocalDirectory(transcribeFaModel)
+      ? modelRunner(sttPython, transcribeScript, transcribeFaModel, ffmpegPath, supervisorPython)
       : undefined;
   const synthesis: Partial<
     Record<'kokoro-82m' | 'chatterbox-en' | 'chatterbox-fa', SpeechModelRunner>
@@ -242,6 +287,7 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
   }
   return {
     ...(transcribe === undefined ? {} : { transcribe }),
+    ...(transcribeFa === undefined ? {} : { transcribeFa }),
     synthesis,
     runnerScripts,
     ...(Object.keys(setupRequired).length === 0 ? {} : { setupRequired }),
@@ -362,7 +408,7 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
 
   const model =
     transcribe !== undefined
-      ? options.availability.transcribe
+      ? selectTranscribeRunner(options.availability, transcribe.language)
       : options.availability.synthesis[synthesize!.modelId];
   if (model === undefined)
     throw new SpeechWorkerError('SETUP_REQUIRED', 'Local speech model setup is required');
@@ -394,14 +440,6 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       options.isConsentRevoked?.() === true)
   )
     throw new SpeechWorkerError('CONSENT_DENIED', 'Speech synthesis consent is required');
-  if (
-    synthesize?.modelId === 'chatterbox-fa' &&
-    (purpose !== 'personal-noncommercial' || options.consent?.purpose !== 'personal-noncommercial')
-  )
-    throw new SpeechWorkerError(
-      'CONSENT_DENIED',
-      'Chatterbox Fa is restricted to personal noncommercial use',
-    );
   const hasReferenceSource =
     options.assetId !== undefined ||
     options.sourcePath !== undefined ||
@@ -540,7 +578,7 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
         ...(model.ffmpegPath === undefined ? {} : { ffmpegPath: model.ffmpegPath }),
         ...(isStt && transcribe.range !== undefined ? { range: transcribe.range } : {}),
         ...(synthesize === undefined ? {} : { text: synthesize.text }),
-        ...(synthesize?.modelId === 'chatterbox-fa' ? { nonCommercial: true } : {}),
+        ...(synthesize?.voiceId === undefined ? {} : { voiceId: synthesize.voiceId }),
       };
       writeFileSync(requestPath, JSON.stringify(request), { encoding: 'utf8', mode: 0o600 });
       if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
@@ -617,15 +655,19 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
         );
         if (parsedTiming === undefined || parsedTiming.durationUs !== durationUs)
           throw new Error('speech runner returned invalid timing metadata');
+        const alignmentRunner =
+          synthesize !== undefined
+            ? selectTranscribeRunner(options.availability, synthesize.language)
+            : undefined;
         if (
           parsedTiming.timingSource === 'unavailable' &&
-          options.availability.transcribe !== undefined &&
+          alignmentRunner !== undefined &&
           synthesize !== undefined
         ) {
           parsedTiming =
             (await alignSpeech(
               options,
-              options.availability.transcribe,
+              alignmentRunner,
               model.modelPath,
               outputPath,
               privateDir,

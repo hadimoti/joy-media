@@ -38,8 +38,7 @@ describe('standalone speech status descriptor', () => {
     expect(status.models[3]).toMatchObject({
       checkpointProvenance: 'not-checked',
       historicalLicense: 'CC-BY-NC-4.0',
-      knownUsageRestriction: 'non-commercial-only',
-      productUsagePolicy: 'personal-noncommercial',
+      productUsagePolicy: 'general-commercial-mit',
     });
     expect(status.models[3]?.checkpointLicense).toBeUndefined();
   });
@@ -129,5 +128,23 @@ describe('standalone speech status descriptor', () => {
     expect(speechStatusSummaryLines(status).join('\n')).toContain(
       'Preflight checks whether local runner scripts, model files and runtime dependencies are discoverable',
     );
+  });
+
+  it('reports Persian fine-tuned STT readiness without leaking local paths', () => {
+    const availability: SpeechAvailability = {
+      transcribe: fakeRunner,
+      transcribeFa: fakeRunner,
+      synthesis: {},
+    };
+
+    const status = createSpeechStatusV1(availability);
+
+    expect(status.models[0]).toMatchObject({
+      modelId: 'faster-whisper-large-v3-turbo',
+      state: 'preflight-ready',
+      persianModelReady: true,
+    });
+    expect(JSON.stringify(status)).not.toContain('C:/private');
+    expect(speechStatusSummaryLines(status).join('\n')).toContain('Persian fine-tuned model ready');
   });
 });

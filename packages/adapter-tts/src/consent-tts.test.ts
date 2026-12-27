@@ -547,7 +547,7 @@ describe('TTS with Consent', () => {
         author: 'Ramin Mahmoodi',
         upstreamMitCommit: PERSIAN_CHATTERBOX_MIT_COMMIT,
         historicalLicense: 'CC-BY-NC-4.0',
-        productUsagePolicy: 'personal-noncommercial',
+        productUsagePolicy: 'general-commercial-mit',
         diagnostics: [],
       });
       expect(PERSIAN_CHATTERBOX_LICENSE_METADATA.checkpointSha256).toBe(

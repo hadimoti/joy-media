@@ -531,6 +531,81 @@ class TestTranscribeRunner(unittest.TestCase):
         self.assertEqual(exit_code2, 0)
         self.assertTrue((out_dir2 / "transcript.json").is_file())
 
+    @patch("apps.worker.speech.transcribe.probe_duration_s", return_value=5.0)
+    @patch("apps.worker.speech.transcribe.decode_window_wav", return_value=True)
+    def test_persian_stt_model_selection_and_non_persian_isolation(self, _decode, _probe):
+        """Persian selects JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH or sibling fa-joy; non-Persian keeps base."""
+        explicit_fa_dir = self.test_dir / "custom-fa-joy"
+        explicit_fa_dir.mkdir(parents=True, exist_ok=True)
+        sibling_fa_dir = self.model_dir.parent / runner.FA_STT_MODEL_DIRNAME
+
+        # 1. No env var and no sibling -> Persian falls back cleanly to default modelPath
+        clean_env = {k: v for k, v in os.environ.items() if k != "JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            mock_model = MagicMock()
+            mock_model.transcribe.return_value = ([], MagicMock())
+            mock_cls = MagicMock(return_value=mock_model)
+            with patch.object(runner, "WhisperModel", mock_cls):
+                runner.transcribe(dict(self.base_request, language="fa-IR"), self.output_dir)
+            mock_cls.assert_called_once_with(
+                str(self.model_dir),
+                device="cuda",
+                compute_type="float16",
+                local_files_only=True,
+            )
+
+        # 2. Explicit JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH -> Persian uses it; en/auto keep default
+        with patch.dict(
+            os.environ,
+            {**clean_env, "JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH": str(explicit_fa_dir)},
+            clear=True,
+        ):
+            for lang, expected_whisper_lang in (("fa", "fa"), ("fa-IR", "fa"), ("persian", "fa")):
+                with self.subTest(persian_lang=lang):
+                    mock_model = MagicMock()
+                    mock_model.transcribe.return_value = ([], MagicMock())
+                    mock_cls = MagicMock(return_value=mock_model)
+                    with patch.object(runner, "WhisperModel", mock_cls):
+                        runner.transcribe(dict(self.base_request, language=lang), self.output_dir)
+                    mock_cls.assert_called_once_with(
+                        str(explicit_fa_dir),
+                        device="cuda",
+                        compute_type="float16",
+                        local_files_only=True,
+                    )
+                    self.assertEqual(mock_model.transcribe.call_args.kwargs["language"], expected_whisper_lang)
+
+            for non_persian in ("en", "en-US", "auto", "fr"):
+                with self.subTest(non_persian_lang=non_persian):
+                    mock_model = MagicMock()
+                    mock_model.transcribe.return_value = ([], MagicMock())
+                    mock_cls = MagicMock(return_value=mock_model)
+                    with patch.object(runner, "WhisperModel", mock_cls):
+                        runner.transcribe(dict(self.base_request, language=non_persian), self.output_dir)
+                    mock_cls.assert_called_once_with(
+                        str(self.model_dir),
+                        device="cuda",
+                        compute_type="float16",
+                        local_files_only=True,
+                    )
+
+        # 3. Missing explicit env path -> falls back cleanly to default modelPath
+        with patch.dict(
+            os.environ,
+            {**clean_env, "JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH": str(self.test_dir / "missing-fa")},
+            clear=True,
+        ):
+            self.assertEqual(runner.resolve_model_path("fa-IR", self.model_dir), self.model_dir)
+
+        # 4. Unset env var + existing sibling faster-whisper-large-v3-turbo-fa-joy -> sibling selected for Persian only
+        sibling_fa_dir.mkdir(parents=True, exist_ok=True)
+        with patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(runner.resolve_model_path("fa-IR", self.model_dir), sibling_fa_dir)
+            self.assertEqual(runner.resolve_model_path("fa", self.model_dir), sibling_fa_dir)
+            self.assertEqual(runner.resolve_model_path("persian", self.model_dir), sibling_fa_dir)
+            self.assertEqual(runner.resolve_model_path("en-US", self.model_dir), self.model_dir)
+            self.assertEqual(runner.resolve_model_path("auto", self.model_dir), self.model_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -249,8 +249,7 @@ export function SpeechGenerationPanel({
         engineChoices[0])
       : undefined;
   const selectedEngineStatus = modelStatus.find((model) => model.modelId === selectedEngine);
-  const purpose: SpeechConsentRequest['purpose'] =
-    route === 'local' && selectedEngine === 'chatterbox-fa' ? 'personal-noncommercial' : 'general';
+  const purpose: SpeechConsentRequest['purpose'] = 'general';
   useEffect(() => {
     setReferenceAssetId('');
     setConsent(false);
@@ -831,7 +830,7 @@ export function SpeechGenerationPanel({
             <span>
               {route === 'configured-provider'
                 ? 'I authorize sending this text to the selected provider for speech generation. No reference audio is sent.'
-                : `I have permission to use this reference voice and consent to generating this text${purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}`}
+                : 'I have permission to use this reference voice and consent to generating this text.'}
             </span>
           </label>
         </div>

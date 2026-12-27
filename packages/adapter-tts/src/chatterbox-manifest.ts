@@ -58,7 +58,7 @@ export interface ChatterboxLicenseMetadata {
   readonly upstreamMitNoticeSha256: typeof PERSIAN_CHATTERBOX_MIT_NOTICE_SHA256;
   readonly historicalLicense: 'CC-BY-NC-4.0';
   readonly historicalUsageRestriction: 'non-commercial-only';
-  readonly productUsagePolicy: 'personal-noncommercial';
+  readonly productUsagePolicy: 'general-commercial-mit';
   readonly attributionNotice: string;
 }
 
@@ -76,7 +76,7 @@ export const PERSIAN_CHATTERBOX_LICENSE_METADATA: ChatterboxLicenseMetadata = {
   upstreamMitNoticeSha256: PERSIAN_CHATTERBOX_MIT_NOTICE_SHA256,
   historicalLicense: 'CC-BY-NC-4.0',
   historicalUsageRestriction: 'non-commercial-only',
-  productUsagePolicy: 'personal-noncommercial',
+  productUsagePolicy: 'general-commercial-mit',
   attributionNotice: PERSIAN_CHATTERBOX_MIT_ATTRIBUTION_TEXT,
 };
 
@@ -94,7 +94,7 @@ export interface NoticeReconciliationResult {
   readonly author: 'Ramin Mahmoodi';
   readonly upstreamMitCommit: string;
   readonly historicalLicense: 'CC-BY-NC-4.0';
-  readonly productUsagePolicy: 'personal-noncommercial';
+  readonly productUsagePolicy: 'general-commercial-mit';
   readonly diagnostics: readonly string[];
 }
 

@@ -18,6 +18,7 @@ import {
   parseSpeechTranscript,
   runConfiguredSpeechTts,
   runSpeechJob,
+  selectTranscribeRunner,
   speechAvailabilityFromEnvironment,
   SPEECH_TEXT_MAX_BYTES,
   SPEECH_WAV_MAX_BYTES,
@@ -292,14 +293,10 @@ export async function handleSpeechCommand(
     let consent: SpeechConsentRequest | undefined;
     if (synthesis) {
       const purpose = flags.purpose ?? 'general';
-      if (
-        flags.consent !== true ||
-        (purpose !== 'general' && purpose !== 'personal-noncommercial') ||
-        (modelId === 'chatterbox-fa' && purpose !== 'personal-noncommercial')
-      )
+      if (flags.consent !== true || (purpose !== 'general' && purpose !== 'personal-noncommercial'))
         throw new SpeechCommandError(
           'CONSENT_DENIED',
-          'Acknowledge the generation and reference rights with --consent; Persian requires --purpose personal-noncommercial.',
+          'Acknowledge the generation and reference rights with --consent.',
         );
       consent = { acknowledged: true, purpose };
       if (flags.start !== undefined || flags.end !== undefined || flags.textFile === undefined)
@@ -520,7 +517,7 @@ export async function handleSpeechCommand(
     const availability = (services.availability ?? speechAvailabilityFromEnvironment)(process.env);
     const ready =
       payload.modelId === 'faster-whisper-large-v3-turbo'
-        ? availability.transcribe
+        ? selectTranscribeRunner(availability, payload.language)
         : availability.synthesis[payload.modelId];
     if (ready === undefined) {
       throw new SpeechCommandError(
@@ -810,7 +807,7 @@ async function handleSpeechCaptions(
       const availability = (services.availability ?? speechAvailabilityFromEnvironment)(
         process.env,
       );
-      const ready = availability.transcribe;
+      const ready = selectTranscribeRunner(availability, language);
       if (ready === undefined) {
         const diag = await buildUnavailableRuntimeDiagnostic({
           language,
@@ -988,7 +985,7 @@ async function handleSpeechEvaluate(
     });
   } else {
     const availability = (services.availability ?? speechAvailabilityFromEnvironment)(process.env);
-    const ready = availability.transcribe;
+    const ready = selectTranscribeRunner(availability, evalFixture.language);
     if (ready === undefined) {
       const diag = await buildUnavailableRuntimeDiagnostic({
         language: evalFixture.language,

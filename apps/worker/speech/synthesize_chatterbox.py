@@ -62,8 +62,6 @@ def _validate_request(request: dict[str, Any]) -> tuple[str, str, Path, Path | N
             raise ValueError("referencePath must be a local audio file path")
         reference_path = Path(raw_reference).expanduser()
 
-    if language == "fa-IR" and request.get("nonCommercial") is not True:
-        raise ValueError("Persian Chatterbox requires the trusted non-commercial flag")
     base_path = None
     raw_base = request.get("basePath")
     if raw_base is not None:
@@ -284,9 +282,21 @@ def _generate_audio(
     return _as_mono_samples(audio), sample_rate
 
 
+def _resolve_preset_reference(model_dir: Path, model_id: str, voice_id: Any) -> Path | None:
+    if not isinstance(voice_id, str):
+        return None
+    slug = voice_id.strip()
+    if not re.match(r"^[a-z0-9][a-z0-9-]{0,63}$", slug):
+        return None
+    candidate = model_dir.parent / "presets" / model_id / slug / "reference_24k.wav"
+    return candidate if _nonempty_file(candidate) else None
+
+
 def synthesize(request: dict[str, Any], output_dir: Path) -> None:
     text, language, model_dir, reference_path, base_path = _validate_request(request)
     resolved_base = _verify_local_setup(model_dir, language, base_path)
+    if reference_path is None:
+        reference_path = _resolve_preset_reference(model_dir, str(request.get("modelId", "")), request.get("voiceId"))
     if language == "fa-IR" and reference_path is None:
         raise ValueError("Persian Chatterbox requires a staged reference audio file")
     if reference_path is not None and (

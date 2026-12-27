@@ -1,7 +1,10 @@
 /** Local speech command API. Configuration is supplied by the trusted process environment. */
 export {
+  isPersianSpeechLanguage,
+  PERSIAN_STT_MODEL_DIRNAME,
   runSpeechJob,
   readSpeechDerivative,
+  selectTranscribeRunner,
   speechAvailabilityFromEnvironment,
   SpeechWorkerError,
   SPEECH_WAV_MAX_BYTES,

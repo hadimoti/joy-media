@@ -393,7 +393,7 @@ const SPEECH_HELP_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ],
   [
     '--purpose general|personal-noncommercial',
-    'Persian requires explicit personal-noncommercial purpose',
+    'Intended synthesis purpose (defaults to general; MIT Persian allows commercial use)',
   ],
   ['--output <new.json|new.wav>', 'Verified speech output; existing files are never overwritten'],
   ['--start <seconds> --end <seconds>', 'Optional transcription range; supply both'],
