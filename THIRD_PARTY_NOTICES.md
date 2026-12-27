@@ -190,6 +190,17 @@ defined by ADR-0033.
 - `apps/site/assets/fonts/Vazirmatn-VF.woff2` — Vazirmatn Variable v33.003 by Saber Rastikerdar, licensed under the SIL Open Font License 1.1 (OFL-1.1).
 - `apps/site/assets/video/joy-media-v120-showcase.webm` soundtrack — music by Sascha Ende (`https://ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
 
+## Adapted Google Creative Lab GemJam patterns
+
+- Project: [googlecreativelab/agent-skills](https://github.com/googlecreativelab/agent-skills/tree/main/gemjam) (`gemjam/`)
+- Source commit: `837d0592e5c22efb611826f5cc3ddb150f5eae91`
+- License: Apache License, Version 2.0 (`Copyright 2026 Google LLC`)
+- Apache-2.0 Section 4 Notice of Modifications (patterns re-authored for JOY Media's offline deterministic video/timeline architecture):
+  - `packages/html-scene-runtime/src/beat-reactive.ts` — re-authored as pure, stateless `f(t)` TypeScript and browser ESM (`/__joy/libs/beat-reactive.js`) visual reaction envelopes and beat-grid helpers from `visual-stage.ts`, `gestures.ts`, `audio-harmonic-analysis`, and `symbolic-midi-and-theory`, with zero mutable state, zero wall-clock timers, and zero Web Audio APIs.
+  - `packages/agent-tools/src/compact-grounding.ts` — adapted from `formatClipCompact` and `buildSongContext` for JOY Media integer `TimeUs` timestamps, honest beat-grid reporting, UTF-8 code-point-safe byte budgets, and Persian `U+200C` ZWNJ preservation.
+  - `skills/joy-media-desktop/scripts/validate-scene.mjs` and the 4-layer skill structure under `skills/joy-media-desktop/` — adapted from `validate-clip.mjs` and GemJam's progressive-disclosure skill layout for offline `openfilm-0.1` scene validation (see `skills/joy-media-desktop/NOTICE.md`).
+- Scope boundary: Zero `Tone.js`, `VexFlow`, `Essentia.js` (`AGPL-3.0`), or third-party sample recordings/models are included.
+
 ## Release note (`v1.2.1`)
 
 No new third-party runtime dependencies or bundled assets were introduced in JOY Media `v1.2.1`. All licenses and attributions above continue to apply.

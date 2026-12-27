@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
@@ -185,6 +185,11 @@ async function assembleUnpacked() {
     );
   }
 
+  const shippedSkillCompanionSubdirs = [
+    ['references', '.md'],
+    ['resources', '.json'],
+    ['scripts', '.mjs'],
+  ];
   for (const shippedSkill of [
     'joy-media-desktop',
     'joy-media-cli',
@@ -195,8 +200,25 @@ async function assembleUnpacked() {
     const destinationSkillDir = resolve(unpackedDir, 'skills', shippedSkill);
     await mkdir(destinationSkillDir, { recursive: true });
     for (const entry of await readdir(sourceSkillDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith('.md')) {
+      if (entry.isFile() && entry.name.endsWith('.md') && !/\.test\./iu.test(entry.name)) {
         await cp(resolve(sourceSkillDir, entry.name), resolve(destinationSkillDir, entry.name));
+      }
+    }
+    for (const [subDirName, ext] of shippedSkillCompanionSubdirs) {
+      const sourceSubDir = resolve(sourceSkillDir, subDirName);
+      if (!existsSync(sourceSubDir)) continue;
+      const subStat = await lstat(sourceSubDir);
+      if (subStat.isSymbolicLink() || !subStat.isDirectory()) {
+        throw new Error(
+          `Shipped skill subdirectory ${sourceSubDir} must be a regular directory (no symlinks).`,
+        );
+      }
+      const destSubDir = resolve(destinationSkillDir, subDirName);
+      for (const entry of await readdir(sourceSubDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith(ext) && !/\.test\./iu.test(entry.name)) {
+          await mkdir(destSubDir, { recursive: true });
+          await cp(resolve(sourceSubDir, entry.name), resolve(destSubDir, entry.name));
+        }
       }
     }
   }

@@ -355,6 +355,12 @@ function resolveSelectedSkills(rawSkill: string | undefined): readonly ShippedSk
   return [rawSkill as ShippedSkillName];
 }
 
+const SKILL_COMPANION_SUBDIRS = [
+  ['references', '.md'],
+  ['resources', '.json'],
+  ['scripts', '.mjs'],
+] as const;
+
 function collectSkillMarkdownFiles(sourceRoot: string, skill: ShippedSkillName): readonly string[] {
   const skillDir = join(sourceRoot, skill);
   if (!existsSync(skillDir)) {
@@ -372,19 +378,12 @@ function collectSkillMarkdownFiles(sourceRoot: string, skill: ShippedSkillName):
       1,
     );
   }
-  const entries = readdirSync(skillDir, { withFileTypes: true })
-    .filter((entry) => entry.name.endsWith('.md'))
-    .map((entry) => entry.name)
-    .sort();
-  if (!entries.includes('SKILL.md')) {
-    throw new SkillInstallerError(
-      'SKILLS_SOURCE_NOT_FOUND',
-      `Shipped skill "${skill}" is missing SKILL.md.`,
-      1,
-    );
-  }
-  for (const fileName of entries) {
-    const filePath = join(skillDir, fileName);
+  const realSkillDir = realpathSync.native(skillDir);
+  const collected: string[] = [];
+
+  for (const entry of readdirSync(skillDir, { withFileTypes: true })) {
+    if (!entry.name.endsWith('.md') || /\.test\./iu.test(entry.name)) continue;
+    const filePath = join(skillDir, entry.name);
     const st = lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile()) {
       throw new SkillInstallerError(
@@ -393,8 +392,59 @@ function collectSkillMarkdownFiles(sourceRoot: string, skill: ShippedSkillName):
         1,
       );
     }
+    collected.push(entry.name);
   }
-  return entries;
+
+  for (const [subDirName, ext] of SKILL_COMPANION_SUBDIRS) {
+    const subDirPath = join(skillDir, subDirName);
+    if (!existsSync(subDirPath)) continue;
+    const subStat = lstatSync(subDirPath);
+    if (subStat.isSymbolicLink() || !subStat.isDirectory()) {
+      throw new SkillInstallerError(
+        'SYMLINK_NOT_ALLOWED',
+        `Shipped skill subdirectory "${subDirPath}" must be a regular directory.`,
+        1,
+      );
+    }
+    const realSubDir = realpathSync.native(subDirPath);
+    if (normalizeForCompare(realSubDir) !== normalizeForCompare(join(realSkillDir, subDirName))) {
+      throw new SkillInstallerError(
+        'SYMLINK_NOT_ALLOWED',
+        `Shipped skill subdirectory "${subDirPath}" resolved outside skill root.`,
+        1,
+      );
+    }
+    for (const entry of readdirSync(subDirPath, { withFileTypes: true })) {
+      const entryPath = join(subDirPath, entry.name);
+      const st = lstatSync(entryPath);
+      if (st.isSymbolicLink()) {
+        throw new SkillInstallerError(
+          'SYMLINK_NOT_ALLOWED',
+          `Symlink refused inside shipped skill subdirectory "${entryPath}".`,
+          1,
+        );
+      }
+      if (!entry.name.endsWith(ext) || /\.test\./iu.test(entry.name)) continue;
+      if (!st.isFile()) {
+        throw new SkillInstallerError(
+          'SYMLINK_NOT_ALLOWED',
+          `Shipped skill file "${entryPath}" must be a regular file.`,
+          1,
+        );
+      }
+      collected.push(`${subDirName}/${entry.name}`);
+    }
+  }
+
+  collected.sort();
+  if (!collected.includes('SKILL.md')) {
+    throw new SkillInstallerError(
+      'SKILLS_SOURCE_NOT_FOUND',
+      `Shipped skill "${skill}" is missing SKILL.md.`,
+      1,
+    );
+  }
+  return collected;
 }
 
 interface LoadedPluginSdkSkillHelpers {
@@ -758,9 +808,10 @@ export async function handleSkillsCommand(
         ensureConfinedDirectory(destinationDir);
         const files: InstalledSkillFileReceipt[] = [];
         for (const fileName of fileNames) {
-          const srcPath = join(sourceRoot, skill, fileName);
+          const segments = fileName.split('/');
+          const srcPath = join(sourceRoot, skill, ...segments);
           const bytes = readFileSync(srcPath);
-          const destPath = join(destinationDir, fileName);
+          const destPath = join(destinationDir, ...segments);
           writeAtomicConfinedFile(destPath, bytes);
           const written = readFileSync(destPath);
           const sha256 = createHash('sha256').update(written).digest('hex');

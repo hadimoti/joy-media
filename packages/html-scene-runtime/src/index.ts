@@ -153,6 +153,32 @@ export {
   OpenFilmSceneAdapter,
 } from './openfilm-scene-adapter.js';
 
+export type {
+  BeatOnsetInputLike,
+  BeatEnvelopeInputLike,
+  ExtractCueSecondsOptions,
+  ExtractedBeatCues,
+  BeatGridOptions,
+  BeatGridPosition,
+  BeatSnapOptions,
+  BeatSnapResult,
+  LayerEnvelopeOptions,
+  LayerEnvelopeSample,
+  BeatReactionOptions,
+  BeatRippleSample,
+  BeatReactionSample,
+} from './beat-reactive.js';
+export {
+  beatTimesUsToSeconds,
+  extractCueSecondsFromEnvelope,
+  computeBeatGridPosition,
+  snapTimeSecToBeatGrid,
+  activeCueIndicesAtTime,
+  evaluateLayerEnvelope,
+  sampleBeatReaction,
+  BEAT_REACTIVE_BROWSER_MODULE,
+} from './beat-reactive.js';
+
 export type { ParallelChromiumDriverOptions } from './parallel-chromium-driver.js';
 export {
   findParallelChromiumExecutable,

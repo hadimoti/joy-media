@@ -142,7 +142,14 @@ describe('joy-plugin CLI', () => {
       'joy-media-assets',
     ]);
     expect(installReceipt.skillDocs).toEqual({
-      'joy-media-desktop': ['SKILL.md', 'TOOLS.md'],
+      'joy-media-desktop': [
+        'NOTICE.md',
+        'SKILL.md',
+        'TOOLS.md',
+        'references/openfilm-html-scenes-and-beat-sync.md',
+        'resources/html-scene-payload.schema.json',
+        'scripts/validate-scene.mjs',
+      ],
       'joy-media-cli': ['SKILL.md', 'RECIPES.md'],
       'joy-film-craft': ['SKILL.md', 'NOTICE.md'],
       'joy-media-assets': ['SKILL.md', 'TAXONOMY.md'],
@@ -157,8 +164,12 @@ describe('joy-plugin CLI', () => {
       '.claude-plugin/plugin.json',
       '.cursor/mcp.json',
       '.mcp.json',
+      'skills/joy-media-desktop/NOTICE.md',
       'skills/joy-media-desktop/SKILL.md',
       'skills/joy-media-desktop/TOOLS.md',
+      'skills/joy-media-desktop/references/openfilm-html-scenes-and-beat-sync.md',
+      'skills/joy-media-desktop/resources/html-scene-payload.schema.json',
+      'skills/joy-media-desktop/scripts/validate-scene.mjs',
       'skills/joy-media-cli/SKILL.md',
       'skills/joy-media-cli/RECIPES.md',
       'skills/joy-film-craft/SKILL.md',

@@ -657,7 +657,14 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
           'joy-film-craft',
           'joy-media-assets',
         ]);
-        expect(payload.skills[0]?.files).toEqual(['SKILL.md', 'TOOLS.md']);
+        expect(payload.skills[0]?.files).toEqual([
+          'NOTICE.md',
+          'SKILL.md',
+          'TOOLS.md',
+          'references/openfilm-html-scenes-and-beat-sync.md',
+          'resources/html-scene-payload.schema.json',
+          'scripts/validate-scene.mjs',
+        ]);
         expect(payload.skills[1]?.files).toEqual(['RECIPES.md', 'SKILL.md']);
         expect(payload.skills[2]?.files).toEqual(['NOTICE.md', 'SKILL.md']);
         expect(payload.skills[3]?.files).toEqual(['SKILL.md', 'TAXONOMY.md']);

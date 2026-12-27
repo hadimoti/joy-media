@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://joy-media.local/schemas/html-scene-payload.schema.json",
+  "title": "JOY Media openfilm-0.1 HTML Scene Payload & Record Schema",
+  "description": "Validates either a joy_scene_write_html MCP tool argument payload or an AgentHtmlSceneRecordV1 project record for offline openfilm-0.1 HTML scenes.",
+  "oneOf": [
+    { "$ref": "#/$defs/joySceneWriteHtmlPayload" },
+    { "$ref": "#/$defs/agentHtmlSceneRecordV1" }
+  ],
+  "$defs": {
+    "safeRelativePosixPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//).+$"
+    },
+    "inlineFileMap": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/safeRelativePosixPath"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "joySceneWriteHtmlPayload": {
+      "title": "joy_scene_write_html MCP Payload",
+      "description": "Arguments for joy_scene_write_html matching SCENE_WRITE_HTML_TOOL_DEFINITION.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "expectedRevision": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sceneId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "entryPath": { "$ref": "#/$defs/safeRelativePosixPath" },
+        "html": { "type": "string", "minLength": 1 },
+        "files": { "$ref": "#/$defs/inlineFileMap" },
+        "width": { "type": "integer", "minimum": 2, "maximum": 7680 },
+        "height": { "type": "integer", "minimum": 2, "maximum": 7680 },
+        "fps": { "type": "number", "minimum": 1, "maximum": 240 },
+        "startUs": { "type": "integer", "minimum": 0 },
+        "durationUs": { "type": "integer", "minimum": 1 },
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "transparentBackground": { "type": "boolean" }
+      },
+      "required": [
+        "projectId",
+        "expectedRevision",
+        "idempotencyKey",
+        "title",
+        "html",
+        "durationUs"
+      ],
+      "additionalProperties": false
+    },
+    "agentHtmlSceneRecordV1": {
+      "title": "AgentHtmlSceneRecordV1",
+      "description": "Persisted freeform openfilm-0.1 HTML scene record inside a JOY Media project.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "runtime": { "const": "openfilm-0.1" },
+        "entryPath": { "$ref": "#/$defs/safeRelativePosixPath" },
+        "inlineFiles": { "$ref": "#/$defs/inlineFileMap" },
+        "width": { "type": "integer", "minimum": 2, "maximum": 7680 },
+        "height": { "type": "integer", "minimum": 2, "maximum": 7680 },
+        "fps": { "type": "number", "minimum": 1, "maximum": 240 },
+        "durationUs": { "type": "integer", "minimum": 1 },
+        "transparentBackground": { "type": "boolean" },
+        "contentRevision": { "type": "integer", "minimum": 0 },
+        "updatedAtIso": { "type": "string", "minLength": 1, "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "title",
+        "runtime",
+        "entryPath",
+        "width",
+        "height",
+        "fps",
+        "durationUs",
+        "transparentBackground",
+        "contentRevision",
+        "updatedAtIso"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

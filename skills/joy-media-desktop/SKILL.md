@@ -70,6 +70,15 @@ See [TOOLS.md](./TOOLS.md) for complete schemas, arguments, and error handling.
   4. Render receipt (`outputPath`, `bytes`, `sha256`)
   5. **Independent decode verification:** Probe/decode delivered artifacts with `ffprobe`, full PNG/MP4 frame decode, or `joy-media verify export <file.mp4> --json` (and compare pre/post pixels or hashes) before claiming delivery.
 
+## 7. `openfilm-0.1` HTML Scenes, Beat Sync & Pre-Flight Validation
+
+When authoring freeform offline HTML motion scenes via `joy_scene_write_html` and verifying frames via `joy_scene_inspect_frame`:
+
+- Read [references/openfilm-html-scenes-and-beat-sync.md](./references/openfilm-html-scenes-and-beat-sync.md) for the stateless `window.film.frame(t, mode)` contract, `/__joy/fonts/*` & `/__joy/libs/*` virtual mounts (including `/__joy/libs/beat-reactive.js`), and bilingual RTL `Vazirmatn` + `U+200C` shaping.
+- Match [resources/html-scene-payload.schema.json](./resources/html-scene-payload.schema.json) for `joy_scene_write_html` payloads and `AgentHtmlSceneRecordV1` records.
+- Never use `AudioContext`, `Tone.js`, or external `http(s)://` URLs inside HTML scenes; keep audio on timeline PCM tracks (`@joy-media/audio-core`) and drive visuals deterministically from measured `beatTimesUs`.
+- **Verification Steps:** Run `node <skill-dir>/scripts/validate-scene.mjs <scene-or-payload> --json` (must exit `0` with `valid: true`) before `joy_scene_write_html`, then visually check rendered frames with `joy_scene_inspect_frame` (`consoleErrors: []`, `orphanedOverrideSelectors: []`).
+
 ## v1.2.2 surfaces
 
 Confirm flags with `joy-media <command> --help`. Additional v1.2.x surfaces:

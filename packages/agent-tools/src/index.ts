@@ -215,6 +215,30 @@ export {
   type ExactConstrainedTrimMenuInput,
   type ExactConstrainedTrimMenuResult,
 } from './creative-skill-directory.js';
+export {
+  COMPACT_BEAT_DEFAULT_MAX_BYTES,
+  COMPACT_TIMELINE_4K_MAX_BYTES,
+  COMPACT_TIMELINE_DEFAULT_MAX_BYTES,
+  COMPACT_TIMELINE_GROUNDING_HEADER,
+  DEFAULT_BEAT_SNAP_TOLERANCE_US,
+  truncateUtf8PreservingCodePoints,
+  sanitizeGroundingLabel,
+  formatBeatCompact,
+  buildTimelineCompact,
+  snapTimeUsToBeatEnvelope,
+  type BeatOnsetInputLike,
+  type BeatEnvelopeInputLike,
+  type CompactBeatEnvelopeInput,
+  type FormatBeatCompactOptions,
+  type CompactClipSummary,
+  type CompactTrackSummary,
+  type CompactMarkerSummary,
+  type CompactTimelineGroundingInput,
+  type CompactGroundingBudgetTier,
+  type BuildTimelineCompactOptions,
+  type SnapTimeUsToBeatOptions,
+  type SnapTimeUsToBeatResult,
+} from './compact-grounding.js';
 
 export type {
   ToolDefinition,

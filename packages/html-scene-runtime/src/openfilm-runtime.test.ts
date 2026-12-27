@@ -261,6 +261,76 @@ describe('WP-2.1 manifest, offline CSP, and browser-safe boundary', () => {
         const libRes = await fetch(`${server.url}/__joy/libs/three.module.js`);
         expect(libRes.status).toBe(200);
       }
+
+      // Built-in offline /__joy/libs/beat-reactive.js virtual mount + aliases
+      for (const mountPath of [
+        '/__joy/libs/beat-reactive.js',
+        '/__joy/libs/beat-reactive.mjs',
+        '/__joy/libs/beat-reactive/index.js',
+      ]) {
+        const resolved = resolveJoyVirtualAsset(mountPath);
+        expect(resolved).not.toBeNull();
+        expect(resolved?.contentType).toBe('text/javascript; charset=utf-8');
+
+        const beatRes = await fetch(`${server.url}${mountPath}`);
+        expect(beatRes.status).toBe(200);
+        expect(beatRes.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+        expect(beatRes.headers.get('content-security-policy')).toContain(
+          "connect-src 'self' data: blob:",
+        );
+        const body = await beatRes.text();
+        expect(body).toContain('export function sampleBeatReaction');
+        expect(body).toContain('export function beatTimesUsToSeconds');
+      }
+
+      // Traversal paths under /__joy/libs/ are rejected
+      expect(resolveJoyVirtualAsset('/__joy/libs/../beat-reactive.js')).toBeNull();
+      expect(resolveJoyVirtualAsset('/__joy/libs/beat-reactive/..\\index.js')).toBeNull();
+
+      // Requesting beat-reactive mounts must not add any entry to getMissedAssets()
+      expect(server.getMissedAssets()).toEqual(['missing-texture.png']);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('serves /__joy/libs/beat-reactive.js with zero missedAssets and respects extraLibFiles precedence', async () => {
+    const customOverridePath = join(SRC_DIR, 'index.ts');
+    const overridden = resolveJoyVirtualAsset('/__joy/libs/beat-reactive.js', {
+      extraLibFiles: { 'beat-reactive.js': customOverridePath },
+    });
+    expect(overridden?.filePath).toBe(customOverridePath);
+
+    const server = await createOpenFilmSceneServer({
+      sceneId: 'beat-reactive-mount-scene',
+      entryPath: 'index.html',
+      inlineFiles: {
+        'index.html': '<!doctype html><html><head></head><body></body></html>',
+      },
+    });
+    try {
+      const res = await fetch(`${server.url}/__joy/libs/beat-reactive.js`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-security-policy')).toContain(
+        "connect-src 'self' data: blob:",
+      );
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      const code = await res.text();
+      const dataUrl = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`;
+      const mod = (await import(dataUrl)) as {
+        sampleBeatReaction: (
+          t: number,
+          cues: number[],
+          opts?: { unit?: 'sec' | 'us' },
+        ) => {
+          pulse: number;
+          beatIndex: number;
+        };
+      };
+      const sample = mod.sampleBeatReaction(0.5, [500_000, 1_000_000], { unit: 'us' });
+      expect(sample.beatIndex).toBe(0);
+      expect(sample.pulse).toBeCloseTo(1, 10);
+      expect(server.getMissedAssets()).toEqual([]);
     } finally {
       await server.close();
     }
