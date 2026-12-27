@@ -153,4 +153,53 @@ describe('1C.2-05: Compact Record and Generate Voices surface', () => {
     });
     expect(onToggleRecording).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps dir="auto" and updates lang when switching to Persian unless direction is explicitly overridden', () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    act(() => {
+      root?.render(
+        <VoicesPanel
+          runtimeStatus="ready"
+          onOpenRuntimeSettings={vi.fn()}
+          onGenerateSpeech={vi.fn()}
+        />,
+      );
+    });
+
+    const textarea = host.querySelector<HTMLTextAreaElement>('.voices-script-input')!;
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('lang')).toBe('en-US');
+
+    // Open Speech language AccessibleSelect and pick Persian (FA).
+    const langTrigger = host.querySelector<HTMLButtonElement>('#voices-language-select')!;
+    act(() => {
+      langTrigger.click();
+    });
+    const faOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+      el.textContent?.includes('Persian (FA)'),
+    )!;
+    act(() => {
+      faOption.click();
+    });
+
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('lang')).toBe('fa-IR');
+
+    // Explicit direction override via Text direction selector still works.
+    const dirTrigger = host.querySelector<HTMLButtonElement>('#voices-direction-select')!;
+    act(() => {
+      dirTrigger.click();
+    });
+    const rtlOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (el) => el.textContent?.trim() === 'RTL',
+    )!;
+    act(() => {
+      rtlOption.click();
+    });
+
+    expect(textarea.getAttribute('dir')).toBe('rtl');
+  });
 });

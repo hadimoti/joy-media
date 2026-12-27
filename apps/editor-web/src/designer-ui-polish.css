@@ -88,7 +88,7 @@
 .project-library-card:hover,
 .project-library-card:focus-visible:not([data-joy-pointer-focus]) {
   border-color: color-mix(in srgb, var(--joy-accent) 72%, var(--joy-border));
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-panel);
 }
 
 .project-library-card-thumb {
@@ -211,9 +211,9 @@
 /* Inspector: reinforce a single selected-layer heading and state cues. */
 .inspector-panel .inspector-clip-header {
   padding: 9px 10px;
-  border: 1px solid var(--joy-border-strong);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-inset) 82%, transparent);
+  background: var(--joy-bg-inset);
 }
 
 .inspector-panel .inspector-selection-summary {
@@ -283,7 +283,7 @@
   padding: 0.2rem 0.45rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   color: var(--joy-text);
 }
 

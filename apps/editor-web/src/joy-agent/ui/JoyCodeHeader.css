@@ -144,11 +144,14 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-sizing: border-box;
+  margin: 6px 6px 4px;
   padding: 10px;
-  border-bottom: 1px solid var(--joy-border-strong);
-  background: var(--joy-bg-panel);
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-md, 8px);
+  background: var(--joy-bg-inset);
   color: var(--joy-text);
-  box-shadow: var(--joy-card-shadow, var(--joy-shadow-popover));
+  box-shadow: var(--joy-shadow-popover);
 }
 
 .joy-code-header-popover[hidden],

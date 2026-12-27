@@ -99,7 +99,7 @@
 }
 
 .export-dialog-segment:hover:not(:disabled) {
-  background: var(--joy-bg-elevated);
+  background: var(--joy-bg-hover);
   color: var(--joy-text);
 }
 

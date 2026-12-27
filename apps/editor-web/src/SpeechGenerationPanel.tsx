@@ -795,7 +795,7 @@ export function SpeechGenerationPanel({
             name="text"
             value={text}
             placeholder="Type or paste the narration text to generate…"
-            dir={language === 'fa-IR' ? 'rtl' : 'auto'}
+            dir="auto"
             lang={language}
             rows={5}
             disabled={busy}

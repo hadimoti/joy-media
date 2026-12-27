@@ -536,13 +536,13 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
     });
   });
 
-  it('enforces LTR #000000/#191919 UI shell with literal U+200C ZWNJ and produces non-cloned scenes for distinct open briefs', () => {
+  it('enforces LTR #000000/#262626 UI shell with literal U+200C ZWNJ and produces non-cloned scenes for distinct open briefs', () => {
     const faTitle = 'داستان کوتاه آغاز می‌شود';
     expect(faTitle).toContain('\u200C');
     const shellSafe = validateFilmCraftBilingualAndShellSafety({
       shellDirection: 'ltr',
       canvasHex: '#000000',
-      panelHex: '#191919',
+      panelHex: '#262626',
       bilingualTexts: [{ text: 'Coastal Signal Arrival' }, { text: faTitle, requireZwnj: true }],
     });
     expect(shellSafe).toEqual({ ok: true, errors: [] });
@@ -550,7 +550,7 @@ describe('S7 workprint defect detection, 1-repair breaker, and delivery receipts
     const rtlShellFail = validateFilmCraftBilingualAndShellSafety({
       shellDirection: 'rtl',
       canvasHex: '#000000',
-      panelHex: '#191919',
+      panelHex: '#262626',
       bilingualTexts: [{ text: 'داستان کوتاه آغاز میشود', requireZwnj: true }],
     });
     expect(rtlShellFail.ok).toBe(false);

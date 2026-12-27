@@ -49,9 +49,9 @@
 
 .joy-public-user-bubble code {
   padding: 0.06rem 0.3rem;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: 4px;
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-panel);
   color: var(--joy-accent);
   font-family: var(--joy-font-mono);
   font-size: 0.8rem;
@@ -521,8 +521,8 @@
   font-weight: 500;
   padding: 0.04rem 0.34rem;
   border-radius: 4px;
-  background: var(--joy-bg-elevated);
-  border: 1px solid var(--joy-border-subtle);
+  background: var(--joy-bg-panel);
+  border: 1px solid var(--joy-border);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -621,8 +621,8 @@
   margin: 0;
   padding: 0.4rem 0.5rem;
   border-radius: 5px;
-  border: 1px solid var(--joy-border-subtle);
-  background: var(--joy-bg-inset);
+  border: 1px solid var(--joy-border);
+  background: var(--joy-bg-panel);
   color: var(--joy-text-secondary);
   font-family: var(--joy-font-mono);
   font-size: 0.75rem;

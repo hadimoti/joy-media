@@ -978,7 +978,7 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         ]),
       );
 
-      // Bind Desktop UI window state mirror (LTR #000000/#191919 shell + dir="auto" bilingual surface)
+      // Bind Desktop UI window state mirror (LTR #000000/#262626 shell + dir="auto" bilingual surface)
       const desktopWindowState: {
         windowId: number;
         title: string;
@@ -988,7 +988,7 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         uiShell: {
           dir: 'ltr';
           appCanvasHex: '#000000';
-          panelSurfaceHex: '#191919';
+          panelSurfaceHex: '#262626';
           contentDir: 'auto';
         };
         revision: string;
@@ -1005,7 +1005,7 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
         uiShell: {
           dir: 'ltr',
           appCanvasHex: '#000000',
-          panelSurfaceHex: '#191919',
+          panelSurfaceHex: '#262626',
           contentDir: 'auto',
         },
         revision: '',
@@ -1161,7 +1161,7 @@ describe('KIT-04-T2 external-agent plugin + MCP + Desktop UI 6-step creator jour
       expect(desktopWindowState.uiShell).toEqual({
         dir: 'ltr',
         appCanvasHex: '#000000',
-        panelSurfaceHex: '#191919',
+        panelSurfaceHex: '#262626',
         contentDir: 'auto',
       });
       expect(desktopWindowState.titleTexts).toContain(bilingualTitle);

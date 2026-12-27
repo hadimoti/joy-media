@@ -51,7 +51,7 @@
   min-inline-size: 0;
   block-size: 9rem;
   direction: ltr;
-  background: var(--joy-bg-panel, #191919);
+  background: var(--joy-bg-inset, #191919);
   border: 1px solid var(--joy-border-input);
   border-radius: 0.375rem;
   user-select: none;

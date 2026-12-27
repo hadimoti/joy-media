@@ -112,7 +112,7 @@ function paintStereoMeterCanvas(
   const rightX = leftX + barWidth + barGap;
 
   // Neutral recessed graphite bar wells (not pure black).
-  ctx.fillStyle = '#191919';
+  ctx.fillStyle = '#262626';
   ctx.fillRect(leftX, 0, barWidth, cssHeight);
   ctx.fillRect(rightX, 0, barWidth, cssHeight);
 

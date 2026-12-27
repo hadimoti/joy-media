@@ -12,9 +12,9 @@
 }
 
 .joy-code-3d-sidebar .section-accordion {
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 6px);
-  background: color-mix(in srgb, var(--joy-bg-inset) 48%, transparent);
+  background: var(--joy-bg-panel);
   padding: 0;
   margin: 0;
   width: 100%;
@@ -29,7 +29,7 @@
     > .section-accordion-heading > .section-accordion-trigger[aria-expanded='true']
   ) {
   border-color: color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border-strong));
-  background: color-mix(in srgb, var(--joy-bg-inset) 72%, transparent);
+  background: var(--joy-bg-panel);
 }
 
 .joy-code-3d-sidebar .section-accordion-trigger {

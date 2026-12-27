@@ -45,6 +45,15 @@ describe('6D-01 single-row 34px JoyCodeHeader', () => {
     for (const sel of focusMatches) {
       expect(sel).toContain(':not([data-joy-pointer-focus])');
     }
+
+    const popoverRuleMatch = css.match(/\.joy-code-header-popover\s*\{([^}]*)\}/);
+    expect(popoverRuleMatch).not.toBeNull();
+    const popoverRule = popoverRuleMatch?.[1] ?? '';
+    expect(popoverRule).toContain('border: 1px solid var(--joy-border-strong)');
+    expect(popoverRule).toContain('border-radius:');
+    expect(popoverRule).toContain('margin:');
+    expect(popoverRule).toContain('background: var(--joy-bg-inset)');
+    expect(popoverRule).not.toContain('border-bottom:');
   });
 
   it('operates inline title rename and all 4 SVG actions while New Conversation preserves provider/model and project context', async () => {

@@ -117,6 +117,8 @@
   color: var(--joy-text);
   font-size: 12px;
   line-height: 1.45;
+  text-align: start;
+  unicode-bidi: plaintext;
   resize: vertical;
   box-sizing: border-box;
 }

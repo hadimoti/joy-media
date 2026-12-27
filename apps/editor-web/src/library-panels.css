@@ -44,7 +44,7 @@
 .library-also-link:hover,
 .library-also-link:focus-visible:not([data-joy-pointer-focus]) {
   border-color: var(--joy-accent);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-hover);
 }
 
 .library-panel {
@@ -214,7 +214,7 @@
 .joy-panel-root .library-card:hover,
 .joy-panel-root .library-card:focus-within {
   border-color: var(--joy-accent);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-surface);
 }
 
 .joy-panel-root .library-card:focus-visible:not([data-joy-pointer-focus]) {
@@ -292,7 +292,7 @@
   padding: 0.08rem 0.28rem;
   border: 1px solid var(--joy-border-soft);
   border-radius: 999px;
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-panel);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   line-height: 1.25;
@@ -1044,8 +1044,8 @@
 }
 .templates-panel .template-card:hover,
 .templates-panel .template-card:focus-visible:not([data-joy-pointer-focus]) {
-  border-color: color-mix(in srgb, var(--joy-accent) 60%, var(--joy-border));
-  background: var(--joy-bg-raised);
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-surface);
 }
 .templates-panel .library-card-preview .template-card-preview {
   padding: 0;

@@ -513,7 +513,7 @@ export function validateFilmCraftBilingualAndShellSafety(input: {
     errors.push('CANVAS_TOKEN_MISMATCH');
   }
   const panelHex = input.panelHex.toLowerCase();
-  if (panelHex !== '#191919' && panelHex !== '#232324') {
+  if (panelHex !== '#262626' && panelHex !== '#191919' && panelHex !== '#232324') {
     errors.push('PANEL_TOKEN_MISMATCH');
   }
   for (const item of input.bilingualTexts) {

@@ -1,5 +1,5 @@
 /* Pinned right-edge vertical stereo master sample-peak meter rail (5D-03 / 5D-04).
- * Framed obsidian card (#262626) with rounded corners matching workspace tabs,
+ * Framed obsidian card (#191919) with rounded corners matching workspace tabs,
  * separated L/R meter well and dB scale column, warm yellow (#ffd568) accents,
  * zero pure-black chrome, and pointer-focus guarded focus rings. */
 
@@ -17,8 +17,8 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  background: #262626;
-  border: 1px solid var(--joy-border-soft);
+  background: #191919;
+  border: 1px solid var(--joy-border);
   border-radius: 10px;
   box-shadow: var(
     --joy-card-shadow,
@@ -134,7 +134,7 @@
   width: 18px;
   min-width: 18px;
   border-radius: 5px;
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-panel);
   border: 1px solid var(--joy-border-subtle);
   padding: 1px;
   box-sizing: border-box;

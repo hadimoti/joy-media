@@ -23,9 +23,9 @@
 }
 
 .inspector-panel .section-accordion {
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-inset) 48%, transparent);
+  background: var(--joy-bg-panel);
   transition:
     border-color var(--joy-motion-hover) var(--joy-ease),
     background var(--joy-motion-hover) var(--joy-ease);
@@ -36,7 +36,7 @@
     > .section-accordion-heading > .section-accordion-trigger[aria-expanded='true']
   ) {
   border-color: color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border-strong));
-  background: color-mix(in srgb, var(--joy-bg-inset) 72%, transparent);
+  background: var(--joy-bg-panel);
 }
 
 .inspector-panel .section-accordion-trigger {
@@ -84,9 +84,9 @@
   gap: 8px;
   min-width: 0;
   padding: 9px 10px;
-  border: 1px solid var(--joy-border-strong);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-inset) 82%, transparent);
+  background: var(--joy-bg-inset);
 }
 
 .inspector-panel .inspector-selection-row {
@@ -171,9 +171,9 @@
   gap: 2px;
   min-width: 0;
   padding: 5px 7px;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-panel);
 }
 
 .inspector-panel .inspector-selection-detail span {
@@ -209,9 +209,9 @@
 .inspector-panel .joy-panel-body > .mask-inspector,
 .inspector-panel .joy-panel-body > .enhance-inspector {
   padding: 0;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-inset) 48%, transparent);
+  background: var(--joy-bg-panel);
   transition:
     border-color var(--joy-motion-hover) var(--joy-ease),
     background var(--joy-motion-hover) var(--joy-ease);
@@ -226,7 +226,7 @@
     > .inspector-section-head > .inspector-section-toggle[aria-expanded='true']
   ) {
   border-color: color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border-strong));
-  background: color-mix(in srgb, var(--joy-bg-inset) 72%, transparent);
+  background: var(--joy-bg-panel);
 }
 
 .inspector-panel
@@ -815,7 +815,7 @@
   gap: 2px;
   padding: 2px;
   margin: var(--space-1) var(--space-2);
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
 }
@@ -894,7 +894,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 0.4rem 0.5rem;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
   min-width: 0;
@@ -922,7 +922,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: 0.45rem 0.6rem;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
   font-size: var(--joy-type-xs);
@@ -974,7 +974,7 @@
   justify-content: space-between;
   gap: 0.25rem;
   padding: 0.25rem 0.3rem;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
   white-space: nowrap;
@@ -1056,7 +1056,7 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
   padding: 2px;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
 }
@@ -1074,7 +1074,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-inset);
   font-size: var(--joy-type-xs);

@@ -12,8 +12,8 @@
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  background: var(--joy-bg-panel, #191919);
-  border: 1px solid var(--joy-border-soft);
+  background: var(--joy-bg-panel, #262626);
+  border: 1px solid var(--joy-border);
   border-radius: 10px;
   color: var(--joy-text);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
@@ -287,7 +287,7 @@
   flex: 0 0 auto;
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-panel);
   color: var(--joy-accent, #ffd568);
   font-size: 12px;
   font-weight: 600;
@@ -320,7 +320,7 @@
   height: 6px;
   width: 100%;
   border-radius: 3px;
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-panel);
   overflow: hidden;
   display: flex;
   flex-direction: column;

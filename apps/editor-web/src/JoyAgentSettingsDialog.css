@@ -259,7 +259,7 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--joy-border-strong) transparent;
-  background: var(--joy-bg-elevated);
+  background: var(--joy-bg-panel);
   /* A part that does not fit is hidden by a container query below, never cut. */
   container-type: inline-size;
 }
@@ -1266,7 +1266,7 @@
 
 .joy-settings-mode-card:hover {
   border-color: var(--joy-border-hover);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-hover);
 }
 
 .joy-settings-mode-card.is-selected {
@@ -1735,7 +1735,7 @@
   padding: var(--joy-pad-card);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   text-align: left;
 }
 
@@ -1793,7 +1793,7 @@
   padding: var(--joy-pad-card);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   text-align: left;
 }
 
@@ -1820,7 +1820,7 @@
   padding: var(--joy-pad-card);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   text-align: left;
 }
 

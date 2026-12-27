@@ -3,14 +3,14 @@
 .timeline-panel,
 .dual-time {
   --timeline-ruler-height: 24px;
-  --timeline-ruler-border: rgba(255, 255, 255, 0.08);
-  --timeline-ruler-label-color: rgba(255, 255, 255, 0.72);
-  --timeline-ruler-label-subsecond: rgba(255, 255, 255, 0.46);
-  --timeline-ruler-tick-major: rgba(255, 255, 255, 0.28);
-  --timeline-ruler-tick-subsecond: rgba(255, 255, 255, 0.2);
-  --timeline-ruler-tick-minor: rgba(255, 255, 255, 0.13);
-  --timeline-grid-major: rgba(255, 255, 255, 0.055);
-  --timeline-grid-minor: rgba(255, 255, 255, 0.024);
+  --timeline-ruler-border: rgba(255, 255, 255, 0.1);
+  --timeline-ruler-label-color: #b8b8b8;
+  --timeline-ruler-label-subsecond: #9e9e9e;
+  --timeline-ruler-tick-major: rgba(255, 255, 255, 0.34);
+  --timeline-ruler-tick-subsecond: rgba(255, 255, 255, 0.24);
+  --timeline-ruler-tick-minor: rgba(255, 255, 255, 0.16);
+  --timeline-grid-major: rgba(255, 255, 255, 0.075);
+  --timeline-grid-minor: rgba(255, 255, 255, 0.038);
 }
 
 .timeline-ruler {
@@ -54,25 +54,25 @@
   bottom: 0;
   width: 1px;
   height: 4px;
-  background: var(--timeline-ruler-tick-minor, rgba(255, 255, 255, 0.13));
+  background: var(--timeline-ruler-tick-minor, rgba(255, 255, 255, 0.16));
   pointer-events: none;
 }
 
 .timeline-ruler-tick.major::before {
   height: 8px;
-  background: var(--timeline-ruler-tick-major, rgba(255, 255, 255, 0.28));
+  background: var(--timeline-ruler-tick-major, rgba(255, 255, 255, 0.34));
 }
 
 .timeline-ruler-tick.major.timeline-ruler-tick--subsecond::before {
   height: 6px;
-  background: var(--timeline-ruler-tick-subsecond, rgba(255, 255, 255, 0.2));
+  background: var(--timeline-ruler-tick-subsecond, rgba(255, 255, 255, 0.24));
 }
 
 .timeline-ruler-tick-label {
   position: absolute;
   top: 2px;
   left: 4px;
-  color: var(--timeline-ruler-label-color, rgba(255, 255, 255, 0.72));
+  color: var(--timeline-ruler-label-color, #b8b8b8);
   font-family: var(--joy-font-mono);
   font-size: var(--joy-type-xs);
   font-variant-numeric: tabular-nums;
@@ -84,7 +84,7 @@
 }
 
 .timeline-ruler-tick--subsecond .timeline-ruler-tick-label {
-  color: var(--timeline-ruler-label-subsecond, rgba(255, 255, 255, 0.46));
+  color: var(--timeline-ruler-label-subsecond, #9e9e9e);
 }
 
 /* At t=0 the playhead begins on the same tick. Give the origin label a
@@ -125,10 +125,10 @@
   margin: 0;
   padding: 0;
   transform: none;
-  background: var(--timeline-grid-minor, rgba(255, 255, 255, 0.024));
+  background: var(--timeline-grid-minor, rgba(255, 255, 255, 0.038));
   pointer-events: none;
 }
 
 .timeline-grid-line.major {
-  background: var(--timeline-grid-major, rgba(255, 255, 255, 0.055));
+  background: var(--timeline-grid-major, rgba(255, 255, 255, 0.075));
 }

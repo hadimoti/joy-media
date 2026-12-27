@@ -1,0 +1,181 @@
+/* Joy Code Empty-State Optical Iris & Cinema Gate Centerpiece.
+ * Pure semantic 3-Gray + Pure-Black + Warm-Amber token architecture:
+ * - Outer ground: transparent over panel (#262626 target / var(--joy-bg-panel))
+ * - Lens barrel well: var(--joy-gray-dark) / var(--joy-bg-inset) (#191919 recessed box)
+ * - Structural gate & bezel: var(--joy-border) (#323232)
+ * - Inner optical pupil: var(--joy-bg-deep) (#000000)
+ * - Specular crest & Play-J prism: var(--joy-accent) (#ffd568)
+ */
+
+.joy-code-welcome:has(.joy-code-emblem) {
+  gap: 0.55rem;
+}
+
+.joy-code-emblem {
+  --joy-emblem-well: var(--joy-gray-dark, var(--joy-bg-inset));
+  --joy-emblem-pupil: var(--joy-bg-deep);
+  --joy-emblem-border: var(--joy-border);
+  --joy-emblem-gate-active: color-mix(in srgb, var(--joy-accent) 44%, var(--joy-border-strong));
+  --joy-emblem-apex: color-mix(in srgb, var(--joy-accent) 68%, var(--joy-text));
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 184px;
+  max-width: 100%;
+  aspect-ratio: 200 / 108;
+  margin: 0 auto 0.1rem;
+  pointer-events: none;
+  user-select: none;
+}
+
+.joy-code-emblem-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.joy-code-emblem-gate {
+  stroke: var(--joy-emblem-border);
+  transition: stroke var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-code-emblem-barrel {
+  fill: var(--joy-emblem-well);
+  stroke: var(--joy-emblem-border);
+  transition: stroke var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-code-emblem-pupil {
+  fill: var(--joy-emblem-pupil);
+  stroke: var(--joy-border-subtle);
+}
+
+/* 6-Tier Ordered-Bayer Vector-ASCII Luminance Ramp */
+.joy-code-emblem-t1 {
+  stroke: var(--joy-text-faint);
+  opacity: 0.34;
+}
+
+.joy-code-emblem-t2 {
+  stroke: var(--joy-text-faint);
+  opacity: 0.56;
+}
+
+.joy-code-emblem-t3 {
+  stroke: var(--joy-text-secondary);
+  opacity: 0.72;
+}
+
+.joy-code-emblem-t4 {
+  stroke: var(--joy-text-secondary);
+  opacity: 0.92;
+}
+
+.joy-code-emblem-t5 {
+  stroke: var(--joy-accent);
+  opacity: 0.88;
+  animation: joy-code-emblem-pulse 7.2s steps(18, end) infinite;
+}
+
+.joy-code-emblem-t6 {
+  stroke: var(--joy-emblem-apex);
+  opacity: 1;
+  animation: joy-code-emblem-pulse 7.2s steps(18, end) -0.6s infinite;
+}
+
+/* Central Play-J Prism */
+.joy-code-emblem-core {
+  opacity: 0.88;
+  transition: opacity var(--joy-motion-hover) var(--joy-ease);
+}
+
+.joy-code-emblem-core-under {
+  stroke: var(--joy-text-secondary);
+  opacity: 0.52;
+}
+
+.joy-code-emblem-core-main {
+  stroke: var(--joy-accent);
+}
+
+/* Composer focus or empty-state hover wakes up the cinema gate & Play-J prism */
+.joy-code-welcome:hover .joy-code-emblem-gate,
+.joy-code-composer:focus-within .joy-code-emblem-gate {
+  stroke: var(--joy-emblem-gate-active);
+}
+
+.joy-code-welcome:hover .joy-code-emblem-barrel,
+.joy-code-composer:focus-within .joy-code-emblem-barrel {
+  stroke: var(--joy-border-strong);
+}
+
+.joy-code-welcome:hover .joy-code-emblem-core,
+.joy-code-composer:focus-within .joy-code-emblem-core {
+  opacity: 1;
+}
+
+/* Stepped compositor-only breath phase-locked to .joy-code-welcome-title (7.2s) */
+@keyframes joy-code-emblem-pulse {
+  0%,
+  18% {
+    opacity: 0.74;
+  }
+  50% {
+    opacity: 1;
+  }
+  82%,
+  100% {
+    opacity: 0.74;
+  }
+}
+
+/* Zero compositor/GPU work when hidden behind Brief/Recipes or inside an inactive panel */
+.joy-code-messages[hidden] .joy-code-emblem-t5,
+.joy-code-messages[hidden] .joy-code-emblem-t6,
+.joy-panel-body.is-inactive .joy-code-emblem-t5,
+.joy-panel-body.is-inactive .joy-code-emblem-t6 {
+  animation: none !important;
+}
+
+/* Compact vertical viewports (laptop / 175% 4K scale short docks) */
+@media (max-height: 720px) {
+  .joy-code-welcome:has(.joy-code-emblem) {
+    gap: 0.35rem;
+  }
+
+  .joy-code-emblem {
+    width: 144px;
+    margin-bottom: 0;
+  }
+}
+
+/* Narrow side-panel container adaptation */
+@container joy-code-panel (max-width: 21rem) {
+  .joy-code-emblem {
+    width: 152px;
+  }
+}
+
+/* Strict reduced-motion freeze at peak 10:30 specular balance */
+@media (prefers-reduced-motion: reduce) {
+  .joy-code-emblem-gate,
+  .joy-code-emblem-barrel,
+  .joy-code-emblem-core {
+    transition: none !important;
+  }
+
+  .joy-code-emblem-t5,
+  .joy-code-emblem-t6 {
+    animation: none !important;
+  }
+
+  .joy-code-emblem-t5 {
+    opacity: 0.9;
+  }
+
+  .joy-code-emblem-t6 {
+    opacity: 1;
+  }
+}

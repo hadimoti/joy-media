@@ -26,32 +26,32 @@ textarea:focus:not(:focus-visible:not([data-joy-pointer-focus])) {
   --joy-bg-deep: #000000;
   --joy-gap: #000000;
 
-  /* Tier 1 — Dark Gray (#191919): base panels & recessed wells inside elevated cards */
-  --joy-bg-panel: #191919;
-  --joy-bg-inset: #191919;
-
-  /* Tier 2 — Middle Gray (#262626): chrome, cards, elevated surfaces & resting controls */
+  /* App & Panel Backgrounds — Lighter Gray (#262626): main panels, modals, timeline BG & chrome bars */
+  --joy-bg-panel: #262626;
   --joy-bg-chrome: #262626;
-  --joy-bg-surface: #262626;
-  --joy-bg-elevated: #262626;
-  --joy-bg-raised: #262626;
-  --joy-bg-control: #262626;
 
-  /* Tier 3 — Light Gray (#323232): hover/active fills & default opaque borders */
+  /* Boxes, Cards, Bubbles, Recessed Wells & Audio Clips — Darker Gray (#191919) */
+  --joy-bg-inset: #191919;
+  --joy-bg-surface: #191919;
+  --joy-bg-elevated: #191919;
+  --joy-bg-raised: #191919;
+
+  /* Elevated Interactive Controls, Hover, Active & Default Borders — Lightest Gray (#323232) */
+  --joy-bg-control: #323232;
   --joy-bg-hover: #323232;
   --joy-bg-active: #323232;
 
-  /* Pure neutral borders (zero blue/zinc cast, zero off-ramp dark hexes) */
-  --joy-border-subtle: rgba(255, 255, 255, 0.07);
-  --joy-border-soft: rgba(255, 255, 255, 0.09);
-  --joy-border-input: rgba(255, 255, 255, 0.14);
+  /* Pure neutral borders tuned for crisp #191919 boxes on #262626 panels */
+  --joy-border-subtle: rgba(255, 255, 255, 0.08);
+  --joy-border-soft: rgba(255, 255, 255, 0.1);
+  --joy-border-input: rgba(255, 255, 255, 0.16);
   --joy-border: #323232;
-  --joy-border-strong: rgba(255, 255, 255, 0.18);
-  --joy-border-input-hover: rgba(255, 255, 255, 0.26);
-  --joy-border-hover: rgba(255, 255, 255, 0.32);
+  --joy-border-strong: rgba(255, 255, 255, 0.2);
+  --joy-border-input-hover: rgba(255, 255, 255, 0.28);
+  --joy-border-hover: rgba(255, 255, 255, 0.34);
 
-  /* Neutral elevation shadows (resolves previously undefined --joy-shadow-* refs) */
-  --joy-shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.45);
+  /* Neutral elevation shadows */
+  --joy-shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.48);
   --joy-shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.65);
 
   --joy-radius-panel: 10px;
@@ -123,8 +123,7 @@ textarea:focus:not(:focus-visible:not([data-joy-pointer-focus])) {
 .timeline-panel,
 .dual-time {
   --timeline-track-gutter-width: 192px;
-  /* The track titles column: one step lighter than the lanes. */
-  --timeline-gutter-bg: color-mix(in srgb, var(--joy-bg-panel) 45%, var(--joy-bg-inset));
+  --timeline-gutter-bg: var(--joy-bg-panel);
   --timeline-lane-bg: var(--joy-bg-panel);
 }
 /* Empty workspace and untinted lanes match the surrounding panel body. */
@@ -630,7 +629,7 @@ input[type='checkbox']:focus-visible:not([data-joy-pointer-focus]) {
 }
 .joy-panel-note-close:hover,
 .joy-panel-note-close:focus-visible:not([data-joy-pointer-focus]) {
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-hover);
 }
 .joy-panel-note-close:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid color-mix(in srgb, var(--joy-accent) 70%, transparent);
@@ -1824,7 +1823,7 @@ a.icon-button {
   color: var(--joy-text-secondary);
 }
 .icon-button:hover:not(:disabled) {
-  background: var(--joy-bg-elevated);
+  background: var(--joy-bg-hover);
   border: 0;
   box-shadow: none;
   color: var(--joy-text);
@@ -3938,7 +3937,7 @@ label {
   position: relative;
   z-index: 1;
   min-height: 2rem;
-  border-top: 1px solid color-mix(in srgb, var(--joy-border) 65%, var(--joy-bg-deep));
+  border-top: 1px solid var(--joy-border-subtle);
 }
 .timeline-track--audio-first {
   margin-top: 0.45rem;
@@ -4317,16 +4316,13 @@ label {
 }
 .timeline-clip--audio,
 .timeline-clip--voice {
+  --clip-tint: var(--joy-bg-inset);
   border-color: var(--joy-border);
-  border-top-color: rgb(255 255 255 / 10%);
-  border-bottom-color: rgb(0 0 0 / 55%);
-}
-/* Audio sits one surface step apart from video — by value, never by hue. Audio clips
-   take the T-D11 type tint, so only voice keeps this background. */
-.timeline-clip--voice {
+  border-top-color: rgb(255 255 255 / 12%);
+  border-bottom-color: rgb(0 0 0 / 50%);
   background:
-    linear-gradient(180deg, rgb(255 255 255 / 10%), transparent 42%, rgb(0 0 0 / 18%)),
-    var(--clip-tint, var(--joy-bg-control));
+    linear-gradient(180deg, rgb(255 255 255 / 4%), transparent 38%, rgb(0 0 0 / 16%)),
+    var(--clip-tint, var(--joy-bg-inset));
 }
 .timeline-clip--comp {
   --clip-type: #5b8def;
@@ -4558,11 +4554,13 @@ label {
     0 2px 4px rgb(0 0 0 / 38%),
     0 6px 14px rgb(0 0 0 / 34%);
 }
-/* Voice keeps a softer hover gradient. */
+/* Audio and voice clips keep their darker inset surface on hover and brighten their stroke. */
+.timeline-clip--audio:hover,
 .timeline-clip--voice:hover {
+  border-color: var(--joy-border-hover);
   background:
     linear-gradient(180deg, rgb(255 255 255 / 8%), transparent 42%, rgb(0 0 0 / 26%)),
-    var(--clip-tint, var(--joy-bg-active));
+    var(--clip-tint, var(--joy-bg-inset));
 }
 .timeline-clip[aria-pressed='true'] {
   outline: 2px solid var(--joy-accent);
@@ -4619,7 +4617,7 @@ label {
     var(--clip-tint, var(--joy-bg-control));
 }
 .waveform-preview-canvas {
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
 }
 .timeline-clip-waveform {
   position: absolute;
@@ -4627,7 +4625,7 @@ label {
   z-index: 0;
   display: flex;
   align-items: flex-end;
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   pointer-events: none;
   box-sizing: border-box;
   border-radius: inherit;
@@ -5944,7 +5942,7 @@ label {
   padding: 0.35rem;
   border: 1px solid var(--joy-border-soft);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-elevated);
   color: var(--joy-text-secondary);
   font: inherit;
   text-align: start;
@@ -7635,7 +7633,7 @@ label {
   padding: 0;
   border: 0;
   border-radius: 0;
-  background: var(--joy-bg-panel);
+  background-color: var(--joy-bg-inset);
   color: var(--joy-text-faint);
   cursor: default;
   overflow: hidden;
@@ -8081,7 +8079,7 @@ label {
   overflow: hidden;
   border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-lg);
-  background: var(--joy-bg-elevated);
+  background: var(--joy-bg-panel);
   box-shadow: 0 24px 80px color-mix(in srgb, var(--joy-bg-deep) 52%, transparent);
 }
 .agent-settings-dialog > header,
@@ -9823,7 +9821,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   margin-bottom: 0.5rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-elevated);
   color: var(--joy-text-secondary);
   font-size: 0.75rem;
 }
@@ -9850,7 +9848,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   margin-bottom: 0;
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-md);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-elevated);
 }
 .joy-code-connect-card-message {
   margin: 0;
@@ -9875,7 +9873,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-elevated);
 }
 .joy-code-failure-card-text {
   min-width: 0;
@@ -9948,7 +9946,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-elevated);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
@@ -9982,7 +9980,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   padding: 0.45rem 0.7rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-elevated);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
@@ -14340,7 +14338,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .filter-library-card:hover:not(:disabled),
 .filter-library-card:focus-visible:not([data-joy-pointer-focus]) {
   border-color: var(--joy-accent);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-hover);
   outline: none;
 }
 .filter-library-card:disabled {
@@ -16412,11 +16410,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .asset-card {
   border-color: color-mix(in srgb, var(--joy-border) 92%, transparent);
   border-radius: 0.6rem;
-  background: linear-gradient(
-    150deg,
-    color-mix(in srgb, var(--joy-bg-raised) 94%, #000),
-    var(--joy-bg-panel)
-  );
+  background: var(--joy-bg-elevated);
   box-shadow:
     0 2px 10px rgb(0 0 0 / 62%),
     0 6px 18px rgb(0 0 0 / 48%),
@@ -16442,7 +16436,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .asset-grid--large .asset-card-media,
 .asset-grid--medium .asset-card-media {
   height: auto;
-  background-color: var(--joy-bg-panel);
+  background-color: var(--joy-bg-inset);
   background-image:
     linear-gradient(45deg, rgb(255 255 255 / 3%) 25%, transparent 25%),
     linear-gradient(-45deg, rgb(255 255 255 / 3%) 25%, transparent 25%),
@@ -16707,7 +16701,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .asset-grid--list .asset-card:hover,
 .asset-grid--list .asset-card:focus-within {
   border-color: color-mix(in srgb, var(--joy-accent) 32%, var(--joy-border));
-  background: color-mix(in srgb, var(--joy-accent) 6%, var(--joy-bg-raised));
+  background: color-mix(in srgb, var(--joy-accent) 6%, var(--joy-bg-hover));
 }
 .asset-grid--list .asset-card-media-wrap,
 .asset-grid--list .asset-card-media {
@@ -19070,7 +19064,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 
 .psd-layer-row:hover {
-  background: var(--joy-bg-elevated);
+  background: var(--joy-bg-hover);
 }
 
 .psd-layer-name {

@@ -193,6 +193,7 @@ describe('JOY Media Desktop skill documentation', () => {
     expect(combined).toContain('--sqlite-path');
     expect(combined).toContain('mcpExecution: not-supported');
     expect(skill).toContain('#000000');
+    expect(skill).toContain('#262626');
     expect(skill).toContain('#191919');
     expect(skill).toContain('dir="auto"');
     expect(skill).toContain('U+200C');

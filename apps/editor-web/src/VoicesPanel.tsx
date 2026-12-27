@@ -176,9 +176,6 @@ export function VoicesPanel({
               onChange={(next) => {
                 const lang = next === 'fa-IR' ? 'fa-IR' : 'en-US';
                 setLanguage(lang);
-                if (direction === 'auto') {
-                  setDirection(lang === 'fa-IR' ? 'rtl' : 'auto');
-                }
               }}
             />
             <AccessibleSelect
@@ -203,6 +200,7 @@ export function VoicesPanel({
             placeholder="Write narration in English or Persian..."
             rows={4}
             dir={direction}
+            lang={language}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onCompositionStart={handleCompositionStart}

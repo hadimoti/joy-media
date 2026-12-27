@@ -202,7 +202,7 @@ export function SpatialCanvasEditor({
                 role="tab"
                 aria-selected={active}
                 style={{
-                  backgroundColor: active ? JOY_COLORS.bgPanel : JOY_COLORS.bgControl,
+                  backgroundColor: active ? '#191919' : JOY_COLORS.bgControl,
                   color: active ? JOY_COLORS.accent : JOY_COLORS.text,
                 }}
                 onClick={() => {

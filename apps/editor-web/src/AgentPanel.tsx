@@ -481,6 +481,7 @@ import {
   loadAcpInstalledAgents,
   type AcpInstalledAgentInfo,
 } from './joy-agent/ui/AcpHarnessesAccordion.js';
+import { JoyCodeEmptyEmblem } from './joy-agent/ui/JoyCodeEmptyEmblem.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import {
   JoyCodeHistoryPopover,
@@ -10912,6 +10913,7 @@ export function AgentPanel({
           >
             {activeThread?.messages.length === 0 && (
               <div className="joy-code-welcome">
+                <JoyCodeEmptyEmblem />
                 <h3 className="joy-code-welcome-title">What should we edit?</h3>
               </div>
             )}

@@ -6,12 +6,12 @@ const declarations = (selector: string) => {
   expect(at).toBeGreaterThanOrEqual(0);
   return css.slice(at, css.indexOf('}', at));
 };
-it('uses the panel token for audio waveform backgrounds without compositing overlays', () => {
-  expect(declarations('.waveform-preview-canvas')).toContain('background: var(--joy-bg-panel)');
+it('uses the inset token for audio waveform backgrounds without compositing overlays', () => {
+  expect(declarations('.waveform-preview-canvas')).toContain('background: var(--joy-bg-inset)');
   expect(declarations('.asset-card-media-wrap canvas[data-waveform-state]')).not.toMatch(
     /background(?:-color)?\s*:/,
   );
-  expect(declarations('.timeline-clip-waveform')).toContain('background: var(--joy-bg-panel)');
+  expect(declarations('.timeline-clip-waveform')).toContain('background: var(--joy-bg-inset)');
   expect(css).toMatch(
     /\.timeline-clip--audio \.timeline-clip-chrome,\s*\.timeline-clip--voice \.timeline-clip-chrome \{/,
   );

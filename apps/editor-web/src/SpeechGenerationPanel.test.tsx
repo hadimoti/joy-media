@@ -240,7 +240,28 @@ describe('SpeechGenerationPanel', () => {
     expect(view.textContent).toContain('MIT License (commercial-eligible)');
     expect(view.textContent).not.toContain('CC-BY-NC-4.0');
     expect(view.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
-    expect(view.querySelector<HTMLTextAreaElement>('textarea')?.dir).toBe('rtl');
+    const textarea = view.querySelector<HTMLTextAreaElement>('textarea');
+    expect(textarea?.dir).toBe('auto');
+    expect(textarea?.lang).toBe('fa-IR');
+  });
+
+  it('keeps dir="auto" and lang="fa-IR" on the Text to speak textarea when Chatterbox Persian is selected', async () => {
+    const view = await render(makeProps());
+    const textarea = view.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!;
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('lang')).toBe('en-US');
+
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
+    expect(view.querySelector<HTMLSelectElement>('select[name="engine"]')?.value).toBe(
+      'chatterbox-fa',
+    );
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('dir')).not.toBe('rtl');
+    expect(textarea.getAttribute('lang')).toBe('fa-IR');
+
+    await setValue(textarea, 'سلام دنیا');
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('lang')).toBe('fa-IR');
   });
 
   it('labels passed preflight without claiming inference readiness and gives local setup guidance', async () => {

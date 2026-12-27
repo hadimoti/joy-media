@@ -70,15 +70,22 @@ if (!existsSync(standaloneExe)) {
     } catch {
       skillsPayload = null;
     }
-    if (
-      skillsResult.status !== 0 ||
-      !skillsPayload?.ok ||
-      !Array.isArray(skillsPayload?.skills) ||
-      skillsPayload.skills.length !== 3
-    ) {
+    const expectedSkills = [
+      'joy-media-desktop',
+      'joy-media-cli',
+      'joy-film-craft',
+      'joy-media-assets',
+    ];
+    const actualSkillNames = Array.isArray(skillsPayload?.skills)
+      ? skillsPayload.skills.map((entry) => entry?.name)
+      : [];
+    const skillsMatch =
+      actualSkillNames.length === expectedSkills.length &&
+      expectedSkills.every((name) => actualSkillNames.includes(name));
+    if (skillsResult.status !== 0 || !skillsPayload?.ok || !skillsMatch) {
       process.stderr.write(skillsResult.stderr ?? '');
       fail(
-        `[smoke-standalone] Packaged CLI 'joy-media skills list --json' check FAILED (status: ${skillsResult.status}).`,
+        `[smoke-standalone] Packaged CLI 'joy-media skills list --json' check FAILED (status: ${skillsResult.status}, skills: ${JSON.stringify(actualSkillNames)}).`,
       );
     } else {
       console.log(
