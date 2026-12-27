@@ -190,7 +190,7 @@ export function bitmapToCardDataUrl(
   canvas.height = targetHeight;
   const ctx = canvas.getContext('2d');
   if (ctx === null) throw new Error('2d context unavailable for scene thumb card');
-  ctx.fillStyle = '#141416';
+  ctx.fillStyle = '#191919';
   ctx.fillRect(0, 0, width, targetHeight);
 
   const { scale, tx, ty } = focusCardTransform(

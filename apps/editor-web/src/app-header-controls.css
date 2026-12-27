@@ -21,12 +21,12 @@
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
   cursor: pointer;
 }
 
 .daily-header-btn:hover:not(:disabled) {
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   background: rgba(255, 255, 255, 0.06);
 }
 
@@ -52,9 +52,9 @@
   height: 14px;
   padding: 0 3px;
   border-radius: 999px;
-  background: var(--joy-bg-elevated, #141416);
+  background: var(--joy-bg-elevated);
   border: 1px solid var(--joy-accent, #ffd568);
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 12px;

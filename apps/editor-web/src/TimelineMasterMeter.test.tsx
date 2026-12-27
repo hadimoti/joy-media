@@ -246,7 +246,7 @@ describe('TimelineMasterMeter (5D-03 / 5D-04)', () => {
     expect(css).toMatch(/position:\s*sticky/);
     expect(css).toMatch(/right:\s*0/);
     expect(css).toMatch(/width:\s*52px/);
-    expect(css).toMatch(/background:\s*#18181b/);
+    expect(css).toMatch(/background:\s*#262626/);
     expect(css).toMatch(/border-radius:\s*10px/);
     // Zero pure-black chrome on rail/buttons (Black-Box Law reserves pure black strictly for inputs/selects/checkboxes).
     expect(css).not.toMatch(/#000000|#000\b/);

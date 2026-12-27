@@ -111,8 +111,8 @@ function paintStereoMeterCanvas(
   const leftX = insetX;
   const rightX = leftX + barWidth + barGap;
 
-  // Neutral recessed obsidian bar wells (not pure black).
-  ctx.fillStyle = '#1b1b20';
+  // Neutral recessed graphite bar wells (not pure black).
+  ctx.fillStyle = '#191919';
   ctx.fillRect(leftX, 0, barWidth, cssHeight);
   ctx.fillRect(rightX, 0, barWidth, cssHeight);
 
@@ -156,7 +156,7 @@ function paintStereoMeterCanvas(
     const holdNorm = dbToNormalizedHeight(holdDb);
     if (holdNorm > 0) {
       const holdY = Math.max(0, Math.min(cssHeight - 2, Math.round((1 - holdNorm) * cssHeight)));
-      ctx.fillStyle = '#f4f4f6';
+      ctx.fillStyle = '#e6e6e6';
       ctx.fillRect(x, holdY, barWidth, 2);
     }
 

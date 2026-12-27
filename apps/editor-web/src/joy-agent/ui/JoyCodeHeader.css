@@ -14,9 +14,9 @@
   min-height: 34px;
   max-height: 34px;
   padding: 0 8px;
-  border-bottom: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  border-bottom: 1px solid var(--joy-border-subtle);
   background: transparent;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   overflow: hidden;
 }
 
@@ -36,7 +36,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm, 6px);
   background: transparent;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-family: var(--joy-font-ui, inherit);
   font-size: var(--joy-type-sm, 12px);
   font-weight: 600;
@@ -48,12 +48,12 @@
 }
 
 .joy-code-header-title-btn:hover {
-  border-color: var(--joy-border, rgba(255, 255, 255, 0.12));
-  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.06));
+  border-color: var(--joy-border);
+  background: var(--joy-bg-hover);
 }
 
 .joy-code-header-title-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -64,10 +64,10 @@
   min-width: 0;
   height: 26px;
   padding: 0 6px;
-  border: 1px solid var(--joy-accent, #e7be5d);
+  border: 1px solid var(--joy-accent);
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-family: var(--joy-font-ui, inherit);
   font-size: var(--joy-type-sm, 12px);
   font-weight: 600;
@@ -75,7 +75,7 @@
 }
 
 .joy-code-header-title-input:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -97,22 +97,22 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm, 6px);
   background: transparent;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--joy-text-secondary);
   cursor: pointer;
 }
 
 .joy-code-header-icon-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.08));
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .joy-code-header-icon-btn[aria-expanded='true'] {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
-  color: var(--joy-accent, #e7be5d);
+  border-color: var(--joy-border-strong);
+  color: var(--joy-accent);
 }
 
 .joy-code-header-icon-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -126,17 +126,17 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm, 6px);
   background: transparent;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--joy-text-secondary);
   cursor: pointer;
 }
 
 .joy-code-header .joy-code-settings-trigger-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.08));
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .joy-code-header .joy-code-settings-trigger-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -145,10 +145,10 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border-bottom: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
-  background: var(--joy-bg-elevated, #18181a);
-  color: var(--joy-text, #f4f4f5);
-  box-shadow: var(--joy-card-shadow, 0 8px 22px rgba(0, 0, 0, 0.45));
+  border-bottom: 1px solid var(--joy-border-strong);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
+  box-shadow: var(--joy-card-shadow, var(--joy-shadow-popover));
 }
 
 .joy-code-header-popover[hidden],
@@ -168,15 +168,15 @@
   min-width: 0;
   height: 28px;
   padding: 0 8px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
 }
 
 .joy-code-header-popover select:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -186,10 +186,10 @@
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-panel, #141415);
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.8));
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -200,19 +200,19 @@
 }
 
 .joy-code-header-popover .joy-code-capability:hover {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.2));
-  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.06));
-  color: var(--joy-text, #f4f4f5);
+  border-color: var(--joy-border-strong);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .joy-code-header-popover .joy-code-capability.is-active {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 68%, transparent);
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 12%, var(--joy-bg-panel, #141415));
-  color: var(--joy-accent, #f2c65a);
+  border-color: color-mix(in srgb, var(--joy-accent) 68%, transparent);
+  background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg-active));
+  color: var(--joy-accent);
 }
 
 .joy-code-header-popover .joy-code-capability:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -220,10 +220,10 @@
   flex: none;
   height: 20px;
   padding: 0 7px;
-  border: 1px solid color-mix(in srgb, var(--joy-danger, #f87171) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--joy-danger) 60%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--joy-danger, #f87171) 14%, transparent);
-  color: var(--joy-danger, #f87171);
+  background: color-mix(in srgb, var(--joy-danger) 14%, transparent);
+  color: var(--joy-danger);
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
@@ -231,6 +231,6 @@
 }
 
 .joy-code-telegram-stop-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }

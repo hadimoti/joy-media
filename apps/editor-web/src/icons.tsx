@@ -281,7 +281,7 @@ export function SoloIcon({ active = false }: { readonly active?: boolean } = {})
       )}
       <path
         d="M10.8 4.7C10.2 4.2 9.2 4 8.2 4c-1.6 0-2.7.7-2.7 1.9C5.5 9 11 6.7 11 10c0 1.3-1.3 2-3 2-1.2 0-2.3-.4-3-1"
-        stroke={active ? 'var(--joy-bg, #161619)' : 'currentColor'}
+        stroke={active ? 'var(--joy-bg-panel, #191919)' : 'currentColor'}
       />
     </Svg>
   );

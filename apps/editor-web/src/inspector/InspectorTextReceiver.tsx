@@ -428,8 +428,9 @@ export function InspectorTextReceiver({
       if (Object.keys(nextAnimations).length === 0) {
         delete (nextProject as { propertyAnimations?: unknown }).propertyAnimations;
       } else {
-        (nextProject as { propertyAnimations?: Readonly<Record<string, PropertyAnimationV2>> }).propertyAnimations =
-          nextAnimations;
+        (
+          nextProject as { propertyAnimations?: Readonly<Record<string, PropertyAnimationV2>> }
+        ).propertyAnimations = nextAnimations;
       }
       onCommitProject(nextProject, 'Disable living text gradient shimmer');
       return;
@@ -930,7 +931,7 @@ export function InspectorTextReceiver({
                 disabled={disabled}
                 onClick={() =>
                   setPlateForAllRuns(
-                    plateColor === undefined ? '#18181b' : undefined,
+                    plateColor === undefined ? '#191919' : undefined,
                     plateColor === undefined ? 'Enable text plate' : 'Disable text plate',
                   )
                 }
@@ -1187,7 +1188,11 @@ export function InspectorTextReceiver({
           </div>
           <div className="inspector-receiver-row">
             <span className="inspector-receiver-label">Span gradient</span>
-            <div className="inspector-receiver-chip-group" role="group" aria-label="Span gradient presets">
+            <div
+              className="inspector-receiver-chip-group"
+              role="group"
+              aria-label="Span gradient presets"
+            >
               {INSPECTOR_SPAN_GRADIENT_PRESETS.map((preset) => {
                 const spanFill = selectedRun?.run.style?.fill;
                 const isActive =

@@ -1,14 +1,14 @@
-/* Verified neutral-obsidian receipt accordion card (6D-05 — 0af4b1cb compliant, >= 12px type floor). */
+/* Verified neutral-graphite receipt accordion card (6D-05 — 0af4b1cb compliant, >= 12px type floor). */
 
 .joy-receipt-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-md, 8px);
-  background: var(--joy-bg-surface, #161617);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-elevated);
+  color: var(--joy-text);
   font-size: var(--joy-type-sm, 12px);
 }
 
@@ -29,16 +29,16 @@
 .joy-receipt-card-status {
   font-size: var(--joy-type-sm, 12px);
   font-weight: 600;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
 }
 
 .joy-receipt-card-status[data-receipt-state='reverted'] {
-  color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent);
 }
 
 .joy-receipt-card-summary {
   font-size: var(--joy-type-sm, 12px);
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--joy-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -54,17 +54,18 @@
 .joy-receipt-card-btn {
   height: 26px;
   padding: 0 8px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-elevated, #1c1c1e);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: var(--joy-type-sm, 12px);
   cursor: pointer;
 }
 
 .joy-receipt-card-btn:hover:not(:disabled) {
-  border-color: var(--joy-accent, #f2c65a);
-  color: var(--joy-accent, #f2c65a);
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-hover);
+  color: var(--joy-accent);
 }
 
 .joy-receipt-card-btn:disabled {
@@ -74,24 +75,24 @@
 
 .joy-receipt-card-btn:focus-visible:not([data-joy-pointer-focus]),
 .joy-receipt-card-disclosure-toggle:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
 
 .joy-receipt-card-disclosure {
-  border-top: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--joy-border-subtle);
   padding-top: 4px;
 }
 
 .joy-receipt-card-disclosure-toggle {
   cursor: pointer;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-sm, 12px);
   user-select: none;
 }
 
 .joy-receipt-card-disclosure-toggle:hover {
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
 }
 
 .joy-receipt-card-details {

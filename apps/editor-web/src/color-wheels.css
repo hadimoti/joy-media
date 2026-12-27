@@ -17,10 +17,10 @@
   gap: 0.35rem;
   justify-items: stretch;
   padding: 0.45rem;
-  border: 1px solid var(--joy-border, #3a3b40);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-md, 0.35rem);
-  background: color-mix(in srgb, var(--joy-bg-elevated, #1c1d21) 92%, var(--joy-bg, #151619));
-  color: var(--joy-text, #d4d5db);
+  background: var(--joy-bg-elevated);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 0.75rem);
 }
 
@@ -41,7 +41,7 @@
 }
 
 .cw-hint {
-  color: var(--joy-text-secondary, #9c9ea7);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
 
@@ -65,7 +65,7 @@
 
 .cw-hue {
   margin: 0;
-  color: var(--joy-text-secondary, #9c9ea7);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   text-align: center;
   text-transform: capitalize;
@@ -81,9 +81,9 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.15rem 0.4rem;
   padding: 0.25rem 0.35rem;
-  border: 1px solid var(--joy-border, #3a3b40);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 0.25rem);
-  background: var(--joy-bg, #151619);
+  background: var(--joy-bg-inset);
   font-variant-numeric: tabular-nums;
 }
 
@@ -95,7 +95,7 @@
 }
 
 .cw-number-label {
-  color: var(--joy-text-secondary, #9c9ea7);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
 
@@ -111,7 +111,7 @@
 
 .cw-note {
   margin: 0;
-  color: var(--joy-text-faint, #8f919a);
+  color: var(--joy-text-faint);
   font-size: var(--joy-type-xs);
   line-height: 1.35;
 }
@@ -123,12 +123,12 @@
 }
 
 .cw-core-stop {
-  stop-color: var(--joy-text-faint, #8f919a);
+  stop-color: var(--joy-text-faint);
 }
 
 .cw-bezel {
-  fill: var(--joy-bg, #151619);
-  stroke: var(--joy-border-strong, #4a4b52);
+  fill: var(--joy-bg-panel);
+  stroke: var(--joy-border-strong);
   stroke-width: 1.4;
 }
 
@@ -140,7 +140,7 @@
 
 .cw-guide {
   fill: none;
-  stroke: var(--joy-text, #d4d5db);
+  stroke: var(--joy-text);
   stroke-opacity: 0.2;
   stroke-width: 0.4;
 }
@@ -150,20 +150,20 @@
 }
 
 .cw-tick {
-  stroke: var(--joy-text-faint, #8f919a);
+  stroke: var(--joy-text-faint);
   stroke-width: 0.6;
   stroke-linecap: round;
 }
 
 .cw-link {
-  stroke: var(--joy-text, #d4d5db);
+  stroke: var(--joy-text);
   stroke-opacity: 0.85;
   stroke-width: 0.8;
   stroke-linecap: round;
 }
 
 .cw-centre {
-  fill: var(--joy-text, #d4d5db);
+  fill: var(--joy-text);
   fill-opacity: 0.8;
 }
 
@@ -174,7 +174,7 @@
 }
 
 .cw-puck {
-  stroke: var(--joy-text, #d4d5db);
+  stroke: var(--joy-text);
   stroke-width: 1.7;
 }
 

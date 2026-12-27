@@ -11,8 +11,8 @@
   min-height: 36px;
   padding: 0 8px;
   background: #000000;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  color: #f4f4f6;
+  border-bottom: 1px solid var(--joy-border-soft);
+  color: var(--joy-text);
   box-sizing: border-box;
   font-size: 12px;
   line-height: 1.25;
@@ -42,7 +42,7 @@
 .joy-app-header-title {
   font-size: 12px;
   font-weight: 500;
-  color: #e4e4e7;
+  color: var(--joy-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -56,18 +56,18 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #141416;
-  color: #e4e4e7;
+  border: 1px solid var(--joy-border-input);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
 }
 
 .joy-app-header-format-btn:hover {
-  background: #18181a;
+  background: var(--joy-bg-hover);
   border-color: rgba(242, 198, 90, 0.45);
-  color: #f4f4f6;
+  color: var(--joy-text);
 }
 
 .joy-app-header-format-btn[aria-expanded='true'] {
@@ -90,5 +90,5 @@
   align-items: center;
   margin-left: 6px;
   padding-left: 6px;
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 1px solid var(--joy-border-soft);
 }

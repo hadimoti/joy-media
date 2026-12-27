@@ -56,7 +56,7 @@ See [TOOLS.md](./TOOLS.md) for complete schemas, arguments, and error handling.
 
 ## 5. Bilingual EN/FA & UI Shell Direction Rules
 
-- **Strictly LTR UI Shell:** Keep the JOY Media Desktop shell, top header, menus, docks, and tabs left-to-right (`dir="ltr"`) using graphite dark tokens (`#000000` app canvas, `#232324` panels/tabs).
+- **Strictly LTR UI Shell:** Keep the JOY Media Desktop shell, top header, menus, docks, and tabs left-to-right (`dir="ltr"`) using graphite dark tokens (`#000000` app canvas, `#191919` panels/tabs).
 - **Bilingual Content Fidelity:** Project titles, `text.setContent`, `text.insertTemplate`, and captions (`caption.setSegmentText`) support English and Persian RTL (`dir="auto"`, Unicode NFC normalization, preserving ZWNJ `U+200C`). Always inspect after writing to verify exact string preservation.
 
 ## 6. Original Media Safety & Honest Output Verification

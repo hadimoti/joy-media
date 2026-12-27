@@ -29,8 +29,8 @@
 .monitor-preview-control select,
 .monitor-zoom-input {
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-strong);
   font-size: var(--joy-type-xs, 12px);
 }
 
@@ -39,14 +39,14 @@
   min-height: 30px;
   padding: 0 0.5rem;
   font-size: var(--joy-type-xs, 12px);
-  background: var(--joy-bg-panel, #131315);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--joy-bg-panel);
+  border-bottom: 1px solid var(--joy-border-subtle);
   box-sizing: border-box;
 }
 
 .monitor-scene-edit-toolbar > span {
   font-size: var(--joy-type-xs, 12px);
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }
 
 .monitor-scene-return-btn {
@@ -58,16 +58,16 @@
   min-width: 26px;
   min-height: 26px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--joy-border-input);
   border-radius: 4px;
   background: transparent;
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 12px);
   cursor: pointer;
 }
 
 .monitor-scene-return-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-hover);
 }
 
 .monitor-scene-return-btn:focus-visible:not([data-joy-pointer-focus]),
@@ -76,7 +76,7 @@
 .monitor-preview-control select:focus-visible:not([data-joy-pointer-focus]),
 .monitor-zoom-input:focus-visible:not([data-joy-pointer-focus]),
 .monitor-view-menu button:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }
 
@@ -92,13 +92,13 @@
   width: 5px;
   height: 5px;
   border-radius: 999px;
-  background: var(--joy-accent, #ffffff);
+  background: var(--joy-accent);
   pointer-events: none;
 }
 
 .monitor-view-menu {
   background: var(--joy-bg-input, #000000);
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--joy-border-strong);
 }
 
 .monitor-view-quality-group {
@@ -113,7 +113,7 @@
   align-items: center;
   justify-content: space-between;
   font-size: var(--joy-type-xs, 12px);
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
   padding: 0.15rem 0.25rem;
 }
 
@@ -136,10 +136,10 @@
   gap: 0.35rem;
   height: 1.65rem;
   padding: 0 0.55rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--joy-border-strong);
   border-radius: 999px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 12px);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -154,7 +154,7 @@
 .monitor-zoom-hud:hover,
 .monitor-zoom-hud:focus-visible:not([data-joy-pointer-focus]) {
   opacity: 1;
-  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }
 

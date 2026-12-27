@@ -6,7 +6,7 @@
   padding: 0.65rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--joy-bg-elevated) 92%, var(--joy-bg));
+  background: var(--joy-bg-elevated);
   color: var(--joy-text);
   font-size: var(--joy-type-xs);
 }
@@ -87,7 +87,7 @@
   padding: 0.4rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg);
+  background: var(--joy-bg-panel);
   color: var(--joy-text);
   font: inherit;
   text-align: start;
@@ -98,7 +98,7 @@
 .agent-evidence-filmstrip__marker:focus-visible:not([data-joy-pointer-focus]),
 .agent-evidence-filmstrip__marker[aria-current='true'] {
   border-color: var(--joy-accent);
-  background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg));
+  background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg-panel));
   outline: none;
 }
 

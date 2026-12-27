@@ -22,7 +22,7 @@
 
 .inspector-receiver-field > label,
 .inspector-receiver-label {
-  color: var(--joy-text-muted, #a1a1aa);
+  color: var(--joy-text-faint);
   font-size: var(--joy-type-xs, 12px);
   line-height: 1.25;
 }
@@ -35,17 +35,17 @@
   width: 100%;
   min-width: 0;
   padding: 5px 8px;
-  border: 1px solid var(--joy-border-strong, #2e2e32);
+  border: 1px solid var(--joy-border-input);
   border-radius: var(--radius-sm, 5px);
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 12px);
   line-height: 1.35;
 }
 
 .inspector-receiver-hex-input {
   width: 84px;
-  font-family: var(--font-mono, ui-monospace, monospace);
+  font-family: var(--joy-font-mono);
 }
 
 .inspector-receiver-textarea {
@@ -60,7 +60,7 @@
 .inspector-receiver-textarea:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-btn:focus-visible:not([data-joy-pointer-focus]),
 .inspector-receiver-chip:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }
 
@@ -82,17 +82,17 @@
 .inspector-receiver-chip {
   min-height: 26px;
   padding: 0 8px;
-  border: 1px solid var(--joy-border-strong, #2e2e32);
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm, 5px);
-  background: var(--joy-bg-control, #18181b);
-  color: var(--joy-text, #f4f4f6);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 12px);
   cursor: pointer;
 }
 
 .inspector-receiver-chip[aria-pressed='true'] {
-  border-color: var(--joy-accent, #ffd568);
-  color: var(--joy-accent, #ffd568);
+  border-color: var(--joy-accent);
+  color: var(--joy-accent);
 }
 
 .inspector-receiver-btn:disabled,
@@ -103,22 +103,22 @@
 
 .inspector-receiver-status {
   margin: 0;
-  color: var(--joy-text-muted, #a1a1aa);
+  color: var(--joy-text-faint);
   font-size: var(--joy-type-xs, 12px);
   line-height: 1.35;
 }
 
 .inspector-receiver-status.is-error {
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
 }
 
 .inspector-receiver-badge {
   display: inline-flex;
   align-items: center;
   padding: 2px 6px;
-  border: 1px solid var(--joy-border-strong, #2e2e32);
+  border: 1px solid var(--joy-border);
   border-radius: 999px;
-  background: var(--joy-bg-inset, #111113);
-  color: var(--joy-text-muted, #a1a1aa);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-faint);
   font-size: var(--joy-type-xs, 12px);
 }

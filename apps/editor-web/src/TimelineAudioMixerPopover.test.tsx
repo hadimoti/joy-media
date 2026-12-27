@@ -252,7 +252,9 @@ describe('TimelineAudioMixerPopover (5D-05 / 5D-06 / 5D-07 / 5D-09)', () => {
     // Owner UI 0af4b1cb Black-Box Law & focus-modality CSS check.
     const cssPath = join(dirname(fileURLToPath(import.meta.url)), 'TimelineAudioMixerPopover.css');
     const css = readFileSync(cssPath, 'utf8');
-    expect(css).toMatch(/\.timeline-mixer-popover[\s\S]*?background:\s*#101012/);
+    expect(css).toMatch(
+      /\.timeline-mixer-popover[\s\S]*?background:\s*(?:var\(--joy-bg-panel,\s*)?#191919/,
+    );
     expect(css).toMatch(
       /\.timeline-mixer-number,\s*\.timeline-mixer-select[\s\S]*?background:\s*#000000/,
     );

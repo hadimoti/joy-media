@@ -33,7 +33,7 @@
   gap: 2px;
   min-width: 0;
   font-size: var(--joy-type-xs, 12px);
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }
 
 .text-typography-receiver input[type='number'],
@@ -44,10 +44,10 @@
   min-width: 0;
   height: 1.75rem;
   padding: 0 0.45rem;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--joy-border-input);
   border-radius: 4px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 12px);
   font-variant-numeric: tabular-nums;
   box-sizing: border-box;
@@ -71,7 +71,7 @@
   width: 100%;
   height: 1.75rem;
   padding: 2px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--joy-border-input);
   border-radius: 4px;
   background: var(--joy-bg-input, #000000);
   cursor: pointer;
@@ -81,10 +81,10 @@
 .text-receiver-align-btn {
   height: 1.75rem;
   padding: 0 0.5rem;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border: 1px solid var(--joy-border-strong);
   border-radius: 4px;
-  background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs, 12px);
   cursor: pointer;
 }
@@ -97,14 +97,14 @@
 }
 
 .text-receiver-align-btn[aria-checked='true'] {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: var(--joy-accent, #ffffff);
+  background: var(--joy-bg-active);
+  border-color: var(--joy-accent);
 }
 
 .text-receiver-fallback-note {
   margin: 0;
   font-size: var(--joy-type-xs, 12px);
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }
 
 .text-typography-receiver button:focus-visible:not([data-joy-pointer-focus]),
@@ -113,6 +113,6 @@
 .text-style-receiver button:focus-visible:not([data-joy-pointer-focus]),
 .text-style-receiver input:focus-visible:not([data-joy-pointer-focus]),
 .text-style-receiver select:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }

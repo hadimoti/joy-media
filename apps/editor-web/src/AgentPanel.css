@@ -33,18 +33,14 @@
   gap: 0.6rem;
   margin-bottom: 0.25rem;
   padding: 0.78rem 0.88rem;
-  border: 1px solid color-mix(in srgb, var(--joy-accent, #f2c65a) 42%, var(--joy-border));
+  border: 1px solid color-mix(in srgb, var(--joy-accent) 42%, var(--joy-border));
   border-radius: 10px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--joy-bg-elevated, #1a1a1d) 96%, transparent),
-    var(--joy-bg-deep, #101013)
-  );
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, var(--joy-bg-elevated), var(--joy-bg-panel));
+  box-shadow: var(--joy-shadow-popover);
 }
 
 .joy-code-approval-card.is-destructive {
-  border-color: color-mix(in srgb, var(--joy-warning, #f59e0b) 55%, var(--joy-border));
+  border-color: color-mix(in srgb, var(--joy-warning) 55%, var(--joy-border));
 }
 
 .joy-code-approval-head {
@@ -58,7 +54,7 @@
 }
 
 .joy-code-approval-kicker {
-  color: var(--joy-text-faint, #8e8e98);
+  color: var(--joy-text-faint);
   font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -66,7 +62,7 @@
 }
 
 .joy-code-approval-heading {
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.38;
@@ -79,19 +75,19 @@
 .joy-code-approval-risk {
   flex: none;
   padding: 0.16rem 0.48rem;
-  border: 1px solid color-mix(in srgb, var(--joy-accent, #f2c65a) 42%, transparent);
+  border: 1px solid color-mix(in srgb, var(--joy-accent) 42%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 12%, transparent);
-  color: var(--joy-accent, #f2c65a);
+  background: color-mix(in srgb, var(--joy-accent) 12%, transparent);
+  color: var(--joy-accent);
   font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
 }
 
 .joy-code-approval-risk.is-destructive {
-  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 48%, transparent);
-  background: color-mix(in srgb, var(--joy-danger, #f87171) 14%, transparent);
-  color: #fca5a5;
+  border-color: color-mix(in srgb, var(--joy-danger) 48%, transparent);
+  background: color-mix(in srgb, var(--joy-danger) 14%, transparent);
+  color: color-mix(in srgb, var(--joy-danger) 75%, var(--joy-text));
 }
 
 .joy-code-approval-meta {
@@ -102,9 +98,9 @@
   max-height: 140px;
   overflow-y: auto;
   overflow-wrap: anywhere;
-  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 7px;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--joy-bg-inset);
 }
 
 .joy-code-approval-meta-row {
@@ -117,46 +113,46 @@
 }
 
 .joy-code-approval-meta-row dt {
-  color: var(--joy-text-faint, #8e8e98);
+  color: var(--joy-text-faint);
   font-weight: 500;
 }
 
 .joy-code-approval-meta-row dd {
   margin: 0;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   overflow-wrap: anywhere;
 }
 
 .joy-code-approval-meta-row dd.is-mono {
-  font-family: var(--joy-font-mono, monospace);
-  color: var(--joy-accent, #f2c65a);
+  font-family: var(--joy-font-mono);
+  color: var(--joy-accent);
 }
 
 .joy-code-approval-payload {
-  border-top: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--joy-border-subtle);
   padding-top: 0.35rem;
 }
 
 .joy-code-approval-payload summary {
   cursor: pointer;
-  color: var(--joy-text-faint, #9c9ca6);
+  color: var(--joy-text-faint);
   font-size: 0.75rem;
   font-weight: 500;
   user-select: none;
 }
 
 .joy-code-approval-payload summary:hover {
-  color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent);
 }
 
 .joy-code-approval-payload pre {
   margin: 0.35rem 0 0;
   padding: 0.45rem 0.55rem;
-  border: 1px solid var(--joy-border-subtle, rgba(255, 255, 255, 0.07));
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
-  background: #09090b;
-  color: var(--joy-text-secondary, #d4d4dc);
-  font-family: var(--joy-font-mono, monospace);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-secondary);
+  font-family: var(--joy-font-mono);
   font-size: 0.75rem;
   line-height: 1.45;
   max-height: 140px;
@@ -177,14 +173,14 @@
 }
 
 .joy-code-approval-actions button.is-auto-approve {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 45%, var(--joy-border-strong));
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 12%, var(--joy-bg-control));
-  color: var(--joy-accent, #f2c65a);
+  border-color: color-mix(in srgb, var(--joy-accent) 45%, var(--joy-border-strong));
+  background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg-control));
+  color: var(--joy-accent);
   font-weight: 600;
 }
 
 .joy-code-approval-actions button.is-auto-approve:hover {
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 22%, var(--joy-bg-control));
+  background: color-mix(in srgb, var(--joy-accent) 22%, var(--joy-bg-control));
 }
 
 .joy-composer-auto-approve-pill {
@@ -194,10 +190,10 @@
   flex: none;
   height: 22px;
   padding: 0 8px;
-  border: 1px solid #e5be5c;
+  border: 1px solid var(--joy-accent);
   border-radius: 999px;
-  background: rgba(218, 173, 78, 0.16);
-  color: #e5be5c;
+  background: color-mix(in srgb, var(--joy-accent) 16%, transparent);
+  color: var(--joy-accent);
   font-family: var(--joy-font-ui, inherit);
   font-size: 12px;
   font-weight: 600;
@@ -210,11 +206,11 @@
 }
 
 .joy-composer-auto-approve-pill:hover {
-  background: rgba(218, 173, 78, 0.28);
+  background: color-mix(in srgb, var(--joy-accent) 28%, transparent);
 }
 
 .joy-composer-auto-approve-pill:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
 
@@ -223,8 +219,8 @@
   height: 7px;
   box-sizing: border-box;
   border-radius: 999px;
-  background: #e5be5c;
-  box-shadow: 0 0 6px rgba(229, 190, 92, 0.65);
+  background: var(--joy-accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--joy-accent) 65%, transparent);
 }
 
 /* ─── Actionable session save conflict banner buttons ─── */
@@ -244,10 +240,10 @@
 .joy-code-session-notice-btn {
   min-block-size: 24px;
   padding: 0 0.55rem;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.18));
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-control, #1d1d21);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font: inherit;
   font-size: 0.75rem;
   font-weight: 500;
@@ -255,12 +251,12 @@
 }
 
 .joy-code-session-notice-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.08));
+  background: var(--joy-bg-hover);
 }
 
 .joy-code-session-notice-btn.is-primary {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 62%, var(--joy-border));
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 18%, var(--joy-bg-control));
-  color: var(--joy-accent, #f2c65a);
+  border-color: color-mix(in srgb, var(--joy-accent) 62%, var(--joy-border));
+  background: color-mix(in srgb, var(--joy-accent) 18%, var(--joy-bg-control));
+  color: var(--joy-accent);
   font-weight: 600;
 }

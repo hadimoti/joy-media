@@ -247,7 +247,7 @@ export function MonitorTextInlineEditor({
         resize: 'none',
         overflow: 'auto',
         whiteSpace: 'pre-wrap',
-        background: 'rgb(16 18 21 / 72%)',
+        background: 'rgba(25, 25, 25, 0.72)',
         border: '2px solid var(--joy-accent)',
         borderRadius: '2px',
         color: fill,

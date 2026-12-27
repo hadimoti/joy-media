@@ -1074,14 +1074,14 @@ function ScopeTypeButtons({
   );
 }
 
-const SCOPE_BACKGROUND = '#17181c';
-const SCOPE_GRID = '#45464c';
+const SCOPE_BACKGROUND = '#191919';
+const SCOPE_GRID = '#323232';
 const SCOPE_WAVEFORM = '#e9b529';
 const SCOPE_RED = '#e66b70';
 const SCOPE_GREEN = '#65c988';
 const SCOPE_BLUE = '#6e9fe8';
 const SCOPE_VECTOR = '#63d39b';
-const SCOPE_LABEL = 'rgba(224, 226, 232, 0.72)';
+const SCOPE_LABEL = 'rgba(230, 230, 230, 0.72)';
 const SCOPE_AXIS_FONT = '10px Inter, system-ui, sans-serif';
 
 interface ScopePlot {

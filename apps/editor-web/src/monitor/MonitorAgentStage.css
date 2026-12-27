@@ -12,8 +12,8 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  background: radial-gradient(circle at 50% 48%, #07080a 0%, #000000 100%);
-  color: var(--joy-text, #e4e4e6);
+  background: radial-gradient(circle at 50% 48%, #141414 0%, #000000 100%);
+  color: var(--joy-text);
   font-family: var(--joy-font-ui);
   user-select: none;
   -webkit-user-select: none;
@@ -147,8 +147,8 @@
   padding: 0 9px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 999px;
-  background: rgba(10, 10, 12, 0.88);
-  color: var(--joy-text, #e4e4e6);
+  background: rgba(25, 25, 25, 0.88);
+  color: var(--joy-text);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.2;
@@ -160,19 +160,19 @@
 }
 
 .monitor-stage-pill.is-subtle {
-  color: var(--joy-text-secondary, #b7b7bb);
+  color: var(--joy-text-secondary);
   border-color: rgba(255, 255, 255, 0.1);
 }
 
 .monitor-stage-pill.is-warning {
   border-color: rgba(242, 198, 90, 0.55);
   background: rgba(34, 27, 10, 0.94);
-  color: var(--joy-warning, #f2c65a);
+  color: var(--joy-warning);
 }
 
 .monitor-stage-pill.is-revision {
   border-color: rgba(111, 207, 151, 0.4);
-  color: var(--joy-ok, #6fcf97);
+  color: var(--joy-ok);
 }
 
 .monitor-stage-pill-btn {
@@ -186,20 +186,20 @@
 }
 
 .monitor-stage-pill-btn:hover {
-  background: rgba(28, 28, 32, 0.94);
+  background: rgba(50, 50, 50, 0.94);
   border-color: rgba(255, 255, 255, 0.28);
 }
 
 .monitor-stage-pill-btn.is-approval {
   border-color: rgba(242, 198, 90, 0.72);
   background: rgba(42, 33, 12, 0.96);
-  color: var(--joy-warning, #f2c65a);
+  color: var(--joy-warning);
   font-weight: 600;
 }
 
 .monitor-stage-pill-btn.is-approval:hover {
   background: rgba(58, 45, 16, 0.98);
-  border-color: var(--joy-warning, #f2c65a);
+  border-color: var(--joy-warning);
 }
 
 .monitor-stage-pill-btn.is-blackout-restore {
@@ -213,7 +213,7 @@
 
 .monitor-stage-pill-btn.is-dismiss:hover {
   border-color: rgba(255, 255, 255, 0.34);
-  color: #ffffff;
+  color: var(--joy-text);
 }
 
 .monitor-stage-icon-btn {
@@ -226,8 +226,8 @@
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 999px;
-  background: rgba(10, 10, 12, 0.88);
-  color: var(--joy-text-secondary, #b7b7bb);
+  background: rgba(25, 25, 25, 0.88);
+  color: var(--joy-text-secondary);
   cursor: pointer;
   transition:
     background var(--joy-motion-hover, 120ms) var(--joy-ease, ease),
@@ -236,9 +236,9 @@
 }
 
 .monitor-stage-icon-btn:hover {
-  background: rgba(28, 28, 32, 0.94);
+  background: rgba(50, 50, 50, 0.94);
   border-color: rgba(255, 255, 255, 0.28);
-  color: var(--joy-text, #e4e4e6);
+  color: var(--joy-text);
 }
 
 .monitor-stage-dot {
@@ -246,22 +246,22 @@
   height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
-  background: var(--joy-accent, #ffd568);
+  background: var(--joy-accent);
   animation: monitor-stage-breath 2.2s ease-in-out infinite;
 }
 
 .monitor-stage-dot.is-warning {
-  background: var(--joy-warning, #f2c65a);
+  background: var(--joy-warning);
 }
 
 .monitor-stage-dot.is-live {
-  background: var(--joy-ok, #6fcf97);
+  background: var(--joy-ok);
 }
 
 .monitor-stage-timecode {
   font-family: var(--joy-font-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--joy-text-secondary, #b7b7bb);
+  color: var(--joy-text-secondary);
 }
 
 .monitor-stage-pill-name {
@@ -293,11 +293,11 @@
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
 }
 
 .monitor-stage-eyebrow.is-warning {
-  color: var(--joy-warning, #f2c65a);
+  color: var(--joy-warning);
 }
 
 .monitor-stage-headline {
@@ -306,7 +306,7 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 1.45;
-  color: var(--joy-text, #e4e4e6);
+  color: var(--joy-text);
   unicode-bidi: plaintext;
   overflow: hidden;
   display: -webkit-box;
@@ -332,26 +332,26 @@
   padding: 2px 7px;
   border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(18, 18, 22, 0.78);
+  background: rgba(25, 25, 25, 0.78);
   font-size: 12px;
-  color: var(--joy-text-faint, #9d9da1);
+  color: var(--joy-text-faint);
   max-width: 180px;
 }
 
 .monitor-stage-plan-step.is-completed {
   border-color: rgba(111, 207, 151, 0.25);
-  color: var(--joy-text-secondary, #b7b7bb);
+  color: var(--joy-text-secondary);
 }
 
 .monitor-stage-plan-step.is-in-progress {
   border-color: rgba(255, 213, 104, 0.45);
   background: rgba(34, 29, 14, 0.84);
-  color: var(--joy-text, #e4e4e6);
+  color: var(--joy-text);
 }
 
 .monitor-stage-plan-step.is-failed {
   border-color: rgba(239, 106, 106, 0.45);
-  color: var(--joy-danger, #ef6a6a);
+  color: var(--joy-danger);
 }
 
 .monitor-stage-plan-glyph {
@@ -361,11 +361,11 @@
 }
 
 .monitor-stage-plan-step.is-completed .monitor-stage-plan-glyph {
-  color: var(--joy-ok, #6fcf97);
+  color: var(--joy-ok);
 }
 
 .monitor-stage-plan-step.is-in-progress .monitor-stage-plan-glyph {
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
 }
 
 .monitor-stage-plan-label {
@@ -378,7 +378,7 @@
 .monitor-stage-counters {
   margin: 0;
   font-size: 12px;
-  color: var(--joy-text-faint, #9d9da1);
+  color: var(--joy-text-faint);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
 }
@@ -402,9 +402,9 @@
   padding: 3px 8px 3px 4px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.11);
-  background: rgba(18, 18, 22, 0.88);
+  background: rgba(25, 25, 25, 0.88);
   font-size: 12px;
-  color: var(--joy-text-secondary, #b7b7bb);
+  color: var(--joy-text-secondary);
 }
 
 .monitor-stage-chip-dept {
@@ -412,7 +412,7 @@
   padding: 1px 5px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.08);
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
   font-family: var(--joy-font-mono);
   font-size: 11px;
   font-weight: 600;
@@ -460,7 +460,7 @@
   padding: 8px 10px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
-  background: rgba(10, 10, 12, 0.88);
+  background: rgba(25, 25, 25, 0.88);
   pointer-events: auto;
 }
 
@@ -507,7 +507,7 @@
 }
 
 .monitor-stage-thumb.is-active {
-  border-color: var(--joy-accent, #ffd568);
+  border-color: var(--joy-accent);
 }
 
 .monitor-stage-thumb-img {
@@ -524,7 +524,7 @@
   padding: 0 3px;
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.84);
-  color: var(--joy-ok, #6fcf97);
+  color: var(--joy-ok);
   font-family: var(--joy-font-mono);
   font-size: 12px;
   font-weight: 600;
@@ -541,7 +541,7 @@
   border: 1px solid rgba(255, 213, 104, 0.52);
   border-radius: 999px;
   background: rgba(34, 29, 14, 0.94);
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -551,7 +551,7 @@
 
 .monitor-stage-follow-btn:hover {
   background: rgba(50, 42, 18, 0.98);
-  border-color: var(--joy-accent, #ffd568);
+  border-color: var(--joy-accent);
 }
 
 .monitor-stage-dock-meta {
@@ -566,7 +566,7 @@
 .monitor-stage-dock-whisper {
   flex: 1 1 auto;
   min-width: 0;
-  color: var(--joy-text-secondary, #b7b7bb);
+  color: var(--joy-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -575,7 +575,7 @@
 
 .monitor-stage-dock-note {
   flex-shrink: 0;
-  color: var(--joy-text-faint, #9d9da1);
+  color: var(--joy-text-faint);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -657,8 +657,8 @@
   padding: 0 12px;
   box-sizing: border-box;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(12, 12, 14, 0.72);
-  color: var(--joy-text-secondary, #b7b7bb);
+  background: rgba(25, 25, 25, 0.78);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   line-height: 1;
   pointer-events: none;
@@ -669,7 +669,7 @@
 
 .timeline-agent-whisper-glyph {
   flex-shrink: 0;
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
   font-size: 12px;
 }
 

@@ -15,12 +15,12 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--joy-accent, #ffffff);
+  background: var(--joy-accent);
   flex: none;
 }
 
 .timeline-runway:focus-visible:not([data-joy-pointer-focus]),
 .timeline-add-track-compact:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-accent, #ffffff);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }

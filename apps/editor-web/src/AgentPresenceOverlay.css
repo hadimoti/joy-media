@@ -25,8 +25,8 @@
 
 .joy-presence-stationary-badge {
   background: var(--joy-bg-input, #000000);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: var(--joy-text, #f4f4f5);
+  border: 1px solid var(--joy-border-strong);
+  color: var(--joy-text);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
 }
 

@@ -12,7 +12,7 @@
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.7));
+  color: var(--joy-text-secondary);
 }
 
 .joy-acp-toolbar {
@@ -27,14 +27,14 @@
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--joy-text-secondary);
 }
 
 /* Black-Box Law: strictly #000000 on selects/inputs */
 .joy-acp-select {
-  background: #000000;
-  color: #f2f2f2;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-input);
   border-radius: 6px;
   padding: 4px 8px;
   font-size: 12px;
@@ -43,7 +43,7 @@
 .joy-acp-notice {
   margin: 0;
   font-size: 12px;
-  color: #ffd568;
+  color: var(--joy-accent);
 }
 
 .joy-acp-list {
@@ -61,13 +61,13 @@
   gap: 6px;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--joy-surface-elevated, #1c1c1e);
+  border: 1px solid var(--joy-border);
+  background: var(--joy-bg-elevated);
   box-shadow: none;
 }
 
 .joy-acp-row.is-active {
-  border-color: rgba(255, 213, 104, 0.58);
+  border-color: color-mix(in srgb, var(--joy-accent) 58%, transparent);
 }
 
 /* Sign-In Row Law: provider info + inline flush-right button on 1 row */
@@ -88,25 +88,25 @@
 .joy-acp-row-name {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--joy-text, #f2f2f2);
+  color: var(--joy-text);
 }
 
 .joy-acp-status-pill {
   padding: 1px 6px;
   border-radius: 999px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.65);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--joy-text-secondary);
+  border: 1px solid var(--joy-border);
 }
 
 .joy-acp-status-pill.is-ready {
-  color: #7ee2a8;
-  border-color: rgba(126, 226, 168, 0.35);
+  color: var(--joy-ok);
+  border-color: color-mix(in srgb, var(--joy-ok) 35%, transparent);
 }
 
 .joy-acp-status-pill.is-installed {
-  color: #ffd568;
-  border-color: rgba(255, 213, 104, 0.35);
+  color: var(--joy-accent);
+  border-color: color-mix(in srgb, var(--joy-accent) 35%, transparent);
 }
 
 .joy-acp-row-actions {
@@ -144,13 +144,13 @@
   background: transparent;
   border: none;
   padding: 2px 0;
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   cursor: pointer;
 }
 
 .joy-acp-toggle-all:hover {
-  color: #ffd568;
+  color: var(--joy-accent);
 }
 
 @keyframes joy-acp-spin {
@@ -179,8 +179,8 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 213, 104, 0.25);
-  border-top-color: #ffd568;
+  border: 2px solid color-mix(in srgb, var(--joy-accent) 25%, transparent);
+  border-top-color: var(--joy-accent);
   animation: joy-acp-spin 0.75s linear infinite;
   flex-shrink: 0;
 }
@@ -195,8 +195,8 @@
   gap: 8px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #141416;
+  border: 1px solid var(--joy-border-subtle);
+  background: var(--joy-bg-inset);
 }
 
 .joy-acp-loading-header {
@@ -204,7 +204,7 @@
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--joy-text-secondary);
 }
 
 .joy-acp-progress-track {
@@ -212,7 +212,7 @@
   width: 100%;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--joy-border-subtle);
   overflow: hidden;
 }
 
@@ -220,7 +220,12 @@
   width: 34%;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(255, 213, 104, 0.25), #ffd568, rgba(255, 213, 104, 0.25));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--joy-accent) 25%, transparent),
+    var(--joy-accent),
+    color-mix(in srgb, var(--joy-accent) 25%, transparent)
+  );
   animation: joy-acp-cycle-bar 1.25s ease-in-out infinite;
 }
 
@@ -240,9 +245,9 @@
   width: 100%;
   padding: 5px 9px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #000000;
-  color: #f2f2f2;
+  border: 1px solid var(--joy-border-input);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
@@ -250,7 +255,7 @@
 
 .joy-acp-model-picker.is-open .joy-acp-model-picker-trigger,
 .joy-acp-model-picker-trigger:hover {
-  border-color: rgba(255, 213, 104, 0.55);
+  border-color: color-mix(in srgb, var(--joy-accent) 55%, transparent);
 }
 
 .joy-acp-model-picker-value {
@@ -269,13 +274,13 @@
 
 .joy-acp-model-count {
   font-size: var(--joy-type-xs, 0.75rem);
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--joy-text-faint);
 }
 
 .joy-acp-model-chevron {
   display: inline-flex;
   align-items: center;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--joy-text-faint);
   transition: transform 0.15s ease;
 }
 
@@ -287,14 +292,14 @@
   display: flex;
   flex-direction: column;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #000000;
+  border: 1px solid var(--joy-border-input);
+  background: var(--joy-bg-dropdown);
   overflow: hidden;
 }
 
 .joy-acp-model-search-row {
   padding: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid var(--joy-border-subtle);
 }
 
 .joy-acp-model-search-input {
@@ -302,15 +307,15 @@
   box-sizing: border-box;
   padding: 5px 8px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #000000;
-  color: #f2f2f2;
+  border: 1px solid var(--joy-border-input);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
   font-size: 12px;
 }
 
 .joy-acp-model-search-input:focus {
   outline: none;
-  border-color: #ffd568;
+  border-color: var(--joy-accent);
 }
 
 .joy-acp-model-options {
@@ -334,19 +339,19 @@
   border: none;
   border-radius: 5px;
   background: transparent;
-  color: #f2f2f2;
+  color: var(--joy-text);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
 
 .joy-acp-model-option-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-hover);
 }
 
 .joy-acp-model-option-btn.is-selected {
-  background: rgba(255, 213, 104, 0.14);
-  color: #ffd568;
+  background: color-mix(in srgb, var(--joy-accent) 14%, transparent);
+  color: var(--joy-accent);
 }
 
 .joy-acp-model-option-labels {
@@ -363,14 +368,14 @@
 
 .joy-acp-model-option-id {
   font-size: var(--joy-type-xs, 0.75rem);
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--joy-text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .joy-acp-model-option-check {
-  color: #ffd568;
+  color: var(--joy-accent);
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -378,14 +383,14 @@
 .joy-acp-model-empty {
   padding: 10px 8px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--joy-text-faint);
   text-align: center;
 }
 
 .joy-acp-model-footer {
   padding: 5px 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--joy-border-subtle);
   font-size: var(--joy-type-xs, 0.75rem);
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--joy-text-faint);
   text-align: center;
 }

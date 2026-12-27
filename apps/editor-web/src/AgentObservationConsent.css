@@ -83,7 +83,7 @@
   padding: 0.5rem 0.55rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg) 82%, transparent);
+  background: var(--joy-bg-inset);
 }
 
 .agent-observation-consent__scope dt {

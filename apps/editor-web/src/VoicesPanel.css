@@ -5,8 +5,8 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: #151517;
-  color: #f4f4f5;
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
 }
 
 .voices-toolbar {
@@ -23,9 +23,9 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--joy-border);
   border-radius: 6px;
-  background: #000000;
+  background: var(--joy-bg-elevated);
 }
 
 .voices-mode-btn {
@@ -34,15 +34,15 @@
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: rgba(244, 244, 245, 0.68);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .voices-mode-btn.is-active {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: var(--joy-bg-active);
+  color: var(--joy-text);
 }
 
 .voices-runtime-bar {
@@ -54,25 +54,25 @@
 
 .voices-status-badge {
   font-size: 12px;
-  color: rgba(244, 244, 245, 0.78);
+  color: var(--joy-text-secondary);
   white-space: nowrap;
 }
 
 .voices-status-badge--ready {
-  color: #86efac;
+  color: var(--joy-ok);
 }
 
 .voices-status-badge--setup-required {
-  color: #fcd34d;
+  color: var(--joy-warning);
 }
 
 .voices-settings-link {
   height: 24px;
   padding: 0 8px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--joy-border-strong);
   border-radius: 4px;
-  background: #000000;
-  color: #f4f4f5;
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   cursor: pointer;
 }
@@ -111,10 +111,10 @@
   min-width: 0;
   min-height: 76px;
   padding: 8px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--joy-border-input);
   border-radius: 6px;
   background: #000000;
-  color: #f4f4f5;
+  color: var(--joy-text);
   font-size: 12px;
   line-height: 1.45;
   resize: vertical;
@@ -126,7 +126,7 @@
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: rgba(244, 244, 245, 0.78);
+  color: var(--joy-text-secondary);
   cursor: pointer;
 }
 
@@ -135,7 +135,7 @@
   width: 15px;
   height: 15px;
   margin: 0;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid var(--joy-border-input-hover);
   border-radius: 4px;
   background: #000000;
   display: inline-grid;
@@ -144,13 +144,13 @@
 }
 
 .voices-consent-checkbox:checked {
-  border-color: var(--joy-accent, #e9b949);
+  border-color: var(--joy-accent);
   background: #000000;
 }
 
 .voices-consent-checkbox:checked::after {
   content: '✓';
-  color: #ffffff;
+  color: var(--joy-text);
   font-size: 12px;
   line-height: 1;
 }
@@ -168,10 +168,10 @@
 .voices-primary-btn {
   width: 100%;
   height: 30px;
-  border: 1px solid var(--joy-accent, #e9b949);
+  border: 1px solid var(--joy-accent);
   border-radius: 5px;
-  background: #000000;
-  color: #ffffff;
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -191,7 +191,7 @@
 .voices-group-label {
   font-size: 12px;
   font-weight: 500;
-  color: rgba(244, 244, 245, 0.64);
+  color: var(--joy-text-secondary);
 }
 
 .voices-mode-btn:focus-visible:not([data-joy-pointer-focus]),
@@ -199,7 +199,7 @@
 .voices-script-input:focus-visible:not([data-joy-pointer-focus]),
 .voices-consent-checkbox:focus-visible:not([data-joy-pointer-focus]),
 .voices-primary-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
 

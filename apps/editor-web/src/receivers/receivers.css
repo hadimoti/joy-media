@@ -5,7 +5,7 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  color: #f4f4f5;
+  color: var(--joy-text);
 }
 
 .joy-receiver-stack .section-accordion-content {
@@ -29,7 +29,7 @@
 .joy-receiver-label {
   font-size: 12px;
   font-weight: 500;
-  color: rgba(244, 244, 245, 0.72);
+  color: var(--joy-text-secondary);
 }
 
 .joy-receiver-row-2 {
@@ -49,10 +49,10 @@
   width: 100%;
   min-width: 0;
   padding: 5px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--joy-border-input);
   border-radius: 5px;
   background: #000000;
-  color: #f4f4f5;
+  color: var(--joy-text);
   font-size: 12px;
   box-sizing: border-box;
 }
@@ -88,10 +88,10 @@
 .joy-receiver-btn {
   height: 28px;
   padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--joy-border-strong);
   border-radius: 5px;
-  background: #000000;
-  color: #f4f4f5;
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -115,13 +115,13 @@
 .joy-receiver-hint {
   margin: 0;
   font-size: 12px;
-  color: rgba(244, 244, 245, 0.6);
+  color: var(--joy-text-faint);
 }
 
 .joy-receiver-input:focus-visible:not([data-joy-pointer-focus]),
 .joy-receiver-textarea:focus-visible:not([data-joy-pointer-focus]),
 .joy-receiver-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
 

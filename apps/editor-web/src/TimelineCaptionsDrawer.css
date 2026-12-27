@@ -5,8 +5,8 @@
   display: flex;
   flex-direction: column;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--joy-bg-panel, #101012);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
   box-sizing: border-box;
   min-height: 160px;
 }
@@ -43,7 +43,7 @@
   gap: 6px;
   padding: 4px 10px 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--joy-bg-elevated, #141416);
+  background: var(--joy-bg-elevated);
   overflow-x: auto;
 }
 
@@ -55,7 +55,7 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 5px;
   background: #000000;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
 }
 
@@ -78,7 +78,7 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 5px;
   background: #000000;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
 }
 
@@ -95,8 +95,8 @@
   padding: 0 8px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 5px;
-  background: var(--joy-bg-control, #18181a);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
@@ -128,14 +128,14 @@
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
   cursor: pointer;
   flex: none;
 }
 
 .timeline-cc-icon-btn:hover:not(:disabled) {
-  background: var(--joy-bg-control, #1c1c1e);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .timeline-cc-icon-btn:focus-visible:not([data-joy-pointer-focus]) {
@@ -161,7 +161,7 @@
   padding: 4px 6px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.06);
-  background: var(--joy-bg-elevated, #141416);
+  background: var(--joy-bg-elevated);
 }
 
 .timeline-cc-row.is-selected {
@@ -175,7 +175,7 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 4px;
   background: #000000;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   box-sizing: border-box;
@@ -193,7 +193,7 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 4px;
   background: #000000;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
   line-height: 1.35;
   resize: vertical;
@@ -208,5 +208,5 @@
 .timeline-cc-empty {
   margin: 4px 0;
   font-size: 12px;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }

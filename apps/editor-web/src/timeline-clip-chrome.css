@@ -40,7 +40,7 @@
   white-space: nowrap;
   font-size: 12px;
   font-weight: 500;
-  color: #f4f4f5;
+  color: var(--joy-text);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 
@@ -53,7 +53,7 @@
   flex: none;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: rgba(244, 244, 245, 0.78);
+  color: var(--joy-text-secondary);
 }
 
 .timeline-clip[data-clip-chrome-v116='true']:focus-visible:not([data-joy-pointer-focus]) {

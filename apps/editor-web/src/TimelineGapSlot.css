@@ -40,8 +40,8 @@
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 6px;
-  background: var(--joy-bg-elevated, #141416);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  background: var(--joy-bg-elevated);
+  box-shadow: var(--joy-shadow-popover);
 }
 
 .timeline-gap-context-action {
@@ -51,7 +51,7 @@
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #f4f4f5;
+  color: var(--joy-text);
   font-size: 12px;
   text-align: left;
   cursor: pointer;

@@ -27,15 +27,15 @@ interface JoyColors {
  * a compile error at every call site that picks a colour conditionally.
  */
 export const JOY_COLORS: JoyColors = {
-  accent: '#f4b72f',
+  accent: '#ffd568',
   accentHover: '#ffc94f',
   bgDeep: '#000000',
-  bgPanel: '#1a1b1e',
-  bgControl: '#34353b',
-  border: '#2f3036',
-  borderHover: '#5a5a62',
-  text: '#e9e9ed',
-  textSecondary: '#a9abb4',
+  bgPanel: '#191919',
+  bgControl: '#262626',
+  border: '#323232',
+  borderHover: '#666666',
+  text: '#e6e6e6',
+  textSecondary: '#b8b8b8',
   ok: '#6fcf97',
   danger: '#ef6a6a',
 };

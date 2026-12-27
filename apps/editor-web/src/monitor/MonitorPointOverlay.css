@@ -12,7 +12,7 @@
 
 .monitor-point-box {
   position: absolute;
-  border: 1.5px solid #ffd568;
+  border: 1.5px solid var(--joy-accent);
   background: rgba(255, 213, 104, 0.12);
   border-radius: 4px;
   pointer-events: none;
@@ -36,8 +36,8 @@
   left: -1px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: #ffd568;
-  color: #141416;
+  background: var(--joy-accent);
+  color: var(--joy-on-accent);
   font-size: 12px;
   font-weight: 700;
   line-height: 1.3;
