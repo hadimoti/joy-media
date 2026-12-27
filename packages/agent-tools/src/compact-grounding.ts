@@ -14,7 +14,9 @@
 import {
   buildBeatEnvelope,
   extractAudioObservationWindow,
+  MAX_AUDIO_ENVELOPE_POINTS,
   MAX_AUDIO_ENVELOPE_SAMPLE_VISITS,
+  MAX_AUDIO_OBSERVATION_SAMPLES_PER_CHANNEL,
 } from '@joy-media/audio-core';
 
 export const COMPACT_BEAT_DEFAULT_MAX_BYTES = 320 as const;
@@ -682,10 +684,12 @@ export function extractBeatEnvelopeFromPcmWavBytes(
         )
       : availableFrames;
 
-  // Strictly bound sample visits to MAX_AUDIO_ENVELOPE_SAMPLE_VISITS by striding deterministically.
-  const stride = Math.max(1, Math.ceil(requestedFrames / MAX_AUDIO_ENVELOPE_SAMPLE_VISITS));
+  // Strictly cap extracted mono samples within MAX_AUDIO_OBSERVATION_SAMPLES_PER_CHANNEL
+  // (<= 256,000 samples) by striding deterministically across any audio duration.
+  const maxSamples = Math.min(256_000, MAX_AUDIO_OBSERVATION_SAMPLES_PER_CHANNEL);
+  const stride = Math.max(1, Math.ceil(requestedFrames / maxSamples));
   const effectiveSampleRate = Math.max(1, Math.round(sampleRate / stride));
-  const outLen = Math.min(MAX_AUDIO_ENVELOPE_SAMPLE_VISITS, Math.ceil(requestedFrames / stride));
+  const outLen = Math.min(maxSamples, Math.ceil(requestedFrames / stride));
   if (outLen <= 0) return undefined;
 
   const mono = new Float32Array(outLen);
@@ -728,8 +732,19 @@ export function extractBeatEnvelopeFromPcmWavBytes(
       { sampleRate: effectiveSampleRate, channelData: [mono], sourceOffsetUs: 0 },
       { sourceStartUs: 0, durationUs: windowDurationUs },
     );
-    const frameSizeSamples = Math.max(16, Math.min(2048, Math.round(effectiveSampleRate * 0.025)));
-    const hopSamples = Math.max(8, Math.round(frameSizeSamples / 2));
+    const baseFrame = Math.max(16, Math.min(2048, Math.round(effectiveSampleRate * 0.025)));
+    const hopSamples = Math.max(
+      8,
+      Math.round(baseFrame / 2),
+      Math.ceil(window.sampleCount / MAX_AUDIO_ENVELOPE_POINTS),
+    );
+    const pointCount =
+      window.sampleCount === 0 ? 0 : Math.floor((window.sampleCount - 1) / hopSamples) + 1;
+    const maxFrameForWork =
+      pointCount > 0
+        ? Math.max(1, Math.floor(MAX_AUDIO_ENVELOPE_SAMPLE_VISITS / pointCount))
+        : baseFrame;
+    const frameSizeSamples = Math.min(maxFrameForWork, Math.max(baseFrame, hopSamples));
     const estimate = buildBeatEnvelope(window, { frameSizeSamples, hopSamples });
     return {
       ...(options.label === undefined ? {} : { label: options.label }),

@@ -1475,4 +1475,513 @@ describe('CLI-V123-03/04/05/06/07: multi-step undo, HTML scenes, visualObject.re
     });
     expect(u1.remainingUndoDepth).toBe(31);
   }, 30_000);
+
+  it('P1 WAV confinement: resolves .joyproj/assets/<sha256>.bin & SQLite local_assets.stored_path while never probing poisoned folder local_assets or UNC/outside-root paths', async () => {
+    const { createHash } = await import('node:crypto');
+    const { EMPTY_ARTIFACT_STORE } = await import('@joy-media/commands');
+    const { createProjectFolder, importProjectFolderAsset, SqliteProjectHeadStore } =
+      await import('@joy-media/project-persistence/desktop');
+    const { createEmptyEditorProject, emptyLookInstancesDocument, EMPTY_WORKFLOW_GRAPH } =
+      await import('@joy-media/project-schema');
+
+    const build120BpmWav = (durationSec = 3.0, sampleRate = 8_000): Buffer => {
+      const frames = Math.round(sampleRate * durationSec);
+      const dataBytes = frames * 2;
+      const buf = Buffer.alloc(44 + dataBytes);
+      buf.write('RIFF', 0, 'ascii');
+      buf.writeUInt32LE(36 + dataBytes, 4);
+      buf.write('WAVE', 8, 'ascii');
+      buf.write('fmt ', 12, 'ascii');
+      buf.writeUInt32LE(16, 16);
+      buf.writeUInt16LE(1, 20);
+      buf.writeUInt16LE(1, 22);
+      buf.writeUInt32LE(sampleRate, 24);
+      buf.writeUInt32LE(sampleRate * 2, 28);
+      buf.writeUInt16LE(2, 32);
+      buf.writeUInt16LE(16, 34);
+      buf.write('data', 36, 'ascii');
+      buf.writeUInt32LE(dataBytes, 40);
+      for (let t = 0.125; t < durationSec - 0.1; t += 0.5) {
+        const center = Math.round(t * sampleRate);
+        for (let d = 0; d < Math.max(1, Math.round(sampleRate * 0.01)); d += 1) {
+          const idx = center + d;
+          if (idx < frames) buf.writeInt16LE(30_000, 44 + idx * 2);
+        }
+      }
+      return buf;
+    };
+
+    const root = makeTempDir('joy-v123-wav-confine-');
+    const projectsRoot = join(root, 'projects');
+    const outsideRoot = join(root, 'outside');
+    const outputRoot = join(root, 'outputs');
+    const sqlitePath = join(projectsRoot, 'catalog.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+    mkdirSync(outsideRoot, { recursive: true });
+    mkdirSync(outputRoot, { recursive: true });
+
+    const wavBytes = build120BpmWav(3.0, 8_000);
+    const wavSha = createHash('sha256').update(wavBytes).digest('hex');
+    const outsideWavPath = join(outsideRoot, 'secret-outside.wav');
+    writeFileSync(outsideWavPath, wavBytes);
+
+    // (a) Untrusted .joyproj/.anchor.sqlite with poisoned local_assets pointing to UNC + outside-root path MUST NOT be read,
+    //     while a real `.joyproj/assets/<sha256>.bin` WAV emits BEAT[...] in compactGrounding.
+    const poisonedFolder = await createProjectFolder(
+      projectsRoot,
+      'Poisoned Folder',
+      'proj-folder-poisoned',
+    );
+    expect(poisonedFolder.ok).toBe(true);
+    if (!poisonedFolder.ok) return;
+    const poisonedDbPath = poisonedFolder.value.databasePath;
+    const poisonedRoot = poisonedFolder.value.root;
+    const poisonedEmpty = createEmptyEditorProject({
+      projectId: 'proj-folder-poisoned',
+      title: 'Poisoned Folder',
+      now: '2026-12-27T00:00:00Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationUs: 3_000_000,
+    });
+    const poisonedRootId = poisonedEmpty.visual.rootCompositionId;
+    const poisonedStore = new SqliteProjectHeadStore(poisonedDbPath);
+    poisonedStore.commit({
+      projectId: 'proj-folder-poisoned',
+      requestKey: 'seed-poisoned',
+      expectedRevision: null,
+      policyDigest: 'test',
+      operationDigest: 'seed-poisoned',
+      bundle: {
+        visual: {
+          ...poisonedEmpty.visual,
+          assets: {
+            'wav-unc': {
+              id: 'wav-unc',
+              kind: 'audio',
+              displayName: 'probe.wav',
+              sha256: wavSha,
+              bytes: wavBytes.length,
+            },
+            'wav-outside': {
+              id: 'wav-outside',
+              kind: 'audio',
+              displayName: 'secret-outside.wav',
+              sha256: wavSha,
+              bytes: wavBytes.length,
+            },
+          },
+          compositions: {
+            ...poisonedEmpty.visual.compositions,
+            [poisonedRootId]: {
+              ...poisonedEmpty.visual.compositions[poisonedRootId]!,
+              tracks: [
+                {
+                  id: 'track-a1',
+                  kind: 'audio',
+                  family: 'audio',
+                  name: 'A1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                  clips: [
+                    {
+                      id: 'c-unc',
+                      kind: 'video',
+                      assetId: 'wav-unc',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                    {
+                      id: 'c-out',
+                      kind: 'video',
+                      assetId: 'wav-outside',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        timeline: {
+          schemaVersion: 0,
+          id: 'proj-folder-poisoned',
+          rootCompositionId: poisonedRootId,
+          compositions: {
+            [poisonedRootId]: {
+              id: poisonedRootId,
+              name: 'Root',
+              width: 1080,
+              height: 1920,
+              durationUs: 3_000_000,
+              frameRate: { num: 30, den: 1 },
+              tracks: [
+                {
+                  id: 'track-a1',
+                  kind: 'video',
+                  family: 'audio',
+                  name: 'A1',
+                  order: 0,
+                  enabled: true,
+                  clips: [
+                    {
+                      id: 'c-unc',
+                      kind: 'video',
+                      assetId: 'wav-unc',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                    {
+                      id: 'c-out',
+                      kind: 'video',
+                      assetId: 'wav-outside',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        graph: EMPTY_WORKFLOW_GRAPH,
+        artifacts: EMPTY_ARTIFACT_STORE,
+        lookInstances: emptyLookInstancesDocument('proj-folder-poisoned'),
+      },
+    });
+    poisonedStore.close();
+    // Inject poisoned `local_assets` rows directly into folder's `.anchor.sqlite`
+    const poisonDb = new DatabaseSync(poisonedDbPath);
+    try {
+      poisonDb.exec(`
+        CREATE TABLE IF NOT EXISTS local_assets (
+          asset_id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          sha256 TEXT NOT NULL,
+          bytes INTEGER NOT NULL,
+          stored_path TEXT,
+          original_path TEXT,
+          created_at TEXT NOT NULL,
+          internal INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      poisonDb
+        .prepare(
+          `INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, original_path, created_at, internal)
+           VALUES (?, 'audio', 'probe.wav', ?, ?, ?, ?, '2026-12-27T00:00:00Z', 0)`,
+        )
+        .run(
+          'wav-unc',
+          wavSha,
+          wavBytes.length,
+          '\\\\attacker.example\\share\\probe.wav',
+          '\\\\attacker.example\\share\\probe.wav',
+        );
+      poisonDb
+        .prepare(
+          `INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, original_path, created_at, internal)
+           VALUES (?, 'audio', 'secret-outside.wav', ?, ?, ?, ?, '2026-12-27T00:00:00Z', 0)`,
+        )
+        .run('wav-outside', wavSha, wavBytes.length, outsideWavPath, outsideWavPath);
+      poisonDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } finally {
+      poisonDb.close();
+    }
+    await poisonedFolder.value.close();
+
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath,
+      allowedProjectRoots: [projectsRoot],
+      allowedOutputRoots: [outputRoot],
+    });
+    const poisonedInspect = await adapter.inspectProject({
+      projectPath: poisonedRoot,
+      compact: true,
+      budgetTier: 'standard',
+    });
+    expect(poisonedInspect.compactGrounding).toContain('[TIMELINE GROUNDED');
+    expect(poisonedInspect.compactGrounding).not.toContain('BEAT[');
+
+    // (b1) Real `.joyproj/assets/<sha256>.bin` WAV emits BEAT[...] in compactGrounding
+    const realFolder = await createProjectFolder(
+      projectsRoot,
+      'Real Folder WAV',
+      'proj-folder-wav',
+    );
+    expect(realFolder.ok).toBe(true);
+    if (!realFolder.ok) return;
+    const importedAsset = await importProjectFolderAsset(realFolder.value, {
+      id: 'wav-real',
+      kind: 'audio',
+      displayName: 'folder-bgm.wav',
+      path: outsideWavPath,
+      mimeType: 'audio/wav',
+    });
+    expect(importedAsset.ok).toBe(true);
+    if (!importedAsset.ok) return;
+    const realFolderEmpty = createEmptyEditorProject({
+      projectId: 'proj-folder-wav',
+      title: 'Real Folder WAV',
+      now: '2026-12-27T00:00:00Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationUs: 3_000_000,
+    });
+    const realRootId = realFolderEmpty.visual.rootCompositionId;
+    const realFolderStore = new SqliteProjectHeadStore(realFolder.value.databasePath);
+    realFolderStore.commit({
+      projectId: 'proj-folder-wav',
+      requestKey: 'seed-real-folder',
+      expectedRevision: null,
+      policyDigest: 'test',
+      operationDigest: 'seed-real-folder',
+      bundle: {
+        visual: {
+          ...realFolderEmpty.visual,
+          assets: {
+            'wav-real': {
+              id: 'wav-real',
+              kind: 'audio',
+              displayName: 'folder-bgm.wav',
+              sha256: importedAsset.value.sha256,
+              bytes: importedAsset.value.bytes,
+            },
+          },
+          compositions: {
+            ...realFolderEmpty.visual.compositions,
+            [realRootId]: {
+              ...realFolderEmpty.visual.compositions[realRootId]!,
+              tracks: [
+                {
+                  id: 'track-a1',
+                  kind: 'audio',
+                  family: 'audio',
+                  name: 'A1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                  clips: [
+                    {
+                      id: 'c-folder-wav',
+                      kind: 'video',
+                      assetId: 'wav-real',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        timeline: {
+          schemaVersion: 0,
+          id: 'proj-folder-wav',
+          rootCompositionId: realRootId,
+          compositions: {
+            [realRootId]: {
+              id: realRootId,
+              name: 'Root',
+              width: 1080,
+              height: 1920,
+              durationUs: 3_000_000,
+              frameRate: { num: 30, den: 1 },
+              tracks: [
+                {
+                  id: 'track-a1',
+                  kind: 'video',
+                  family: 'audio',
+                  name: 'A1',
+                  order: 0,
+                  enabled: true,
+                  clips: [
+                    {
+                      id: 'c-folder-wav',
+                      kind: 'video',
+                      assetId: 'wav-real',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        graph: EMPTY_WORKFLOW_GRAPH,
+        artifacts: EMPTY_ARTIFACT_STORE,
+        lookInstances: emptyLookInstancesDocument('proj-folder-wav'),
+      },
+    });
+    realFolderStore.close();
+    const realFolderRoot = realFolder.value.root;
+    await realFolder.value.close();
+
+    const folderWavInspect = await adapter.inspectProject({
+      projectPath: realFolderRoot,
+      compact: true,
+      budgetTier: 'standard',
+    });
+    expect(folderWavInspect.compactGrounding).toContain('BEAT[folder-bgm.wav]: 120 BPM');
+
+    // (b2) Real native SQLite catalog with confined `local_assets.stored_path` WAV emits BEAT[...]
+    const confinedStoredWav = join(projectsRoot, 'stored-catalog-bgm.wav');
+    writeFileSync(confinedStoredWav, wavBytes);
+    const nativeEmpty = createEmptyEditorProject({
+      projectId: 'proj-native-wav',
+      title: 'Native SQLite WAV',
+      now: '2026-12-27T00:00:00Z',
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationUs: 3_000_000,
+    });
+    const nativeRootId = nativeEmpty.visual.rootCompositionId;
+    const hostStore = new SqliteProjectHeadStore(sqlitePath);
+    hostStore.commit({
+      projectId: 'proj-native-wav',
+      requestKey: 'seed-native-wav',
+      expectedRevision: null,
+      policyDigest: 'test',
+      operationDigest: 'seed-native-wav',
+      bundle: {
+        visual: {
+          ...nativeEmpty.visual,
+          assets: {
+            'wav-native': {
+              id: 'wav-native',
+              kind: 'audio',
+              displayName: 'catalog-bgm.wav',
+              sha256: wavSha,
+              bytes: wavBytes.length,
+            },
+          },
+          compositions: {
+            ...nativeEmpty.visual.compositions,
+            [nativeRootId]: {
+              ...nativeEmpty.visual.compositions[nativeRootId]!,
+              tracks: [
+                {
+                  id: 'track-a1',
+                  kind: 'audio',
+                  family: 'audio',
+                  name: 'A1',
+                  order: 0,
+                  enabled: true,
+                  locked: false,
+                  clips: [
+                    {
+                      id: 'c-native-wav',
+                      kind: 'video',
+                      assetId: 'wav-native',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        timeline: {
+          schemaVersion: 0,
+          id: 'proj-native-wav',
+          rootCompositionId: nativeRootId,
+          compositions: {
+            [nativeRootId]: {
+              id: nativeRootId,
+              name: 'Root',
+              width: 1080,
+              height: 1920,
+              durationUs: 3_000_000,
+              frameRate: { num: 30, den: 1 },
+              tracks: [
+                {
+                  id: 'track-a1',
+                  kind: 'video',
+                  family: 'audio',
+                  name: 'A1',
+                  order: 0,
+                  enabled: true,
+                  clips: [
+                    {
+                      id: 'c-native-wav',
+                      kind: 'video',
+                      assetId: 'wav-native',
+                      startUs: 0,
+                      durationUs: 3_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        graph: EMPTY_WORKFLOW_GRAPH,
+        artifacts: EMPTY_ARTIFACT_STORE,
+        lookInstances: emptyLookInstancesDocument('proj-native-wav'),
+      },
+    });
+    hostStore.close();
+    const catDb = new DatabaseSync(sqlitePath);
+    try {
+      catDb.exec(`
+        CREATE TABLE IF NOT EXISTS local_assets (
+          asset_id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          sha256 TEXT NOT NULL,
+          bytes INTEGER NOT NULL,
+          stored_path TEXT,
+          created_at TEXT NOT NULL,
+          descriptor_json TEXT,
+          internal INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      catDb
+        .prepare(
+          `INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, descriptor_json, internal)
+           VALUES ('wav-native', 'audio', 'catalog-bgm.wav', ?, ?, ?, '2026-12-27T00:00:00Z', NULL, 0)`,
+        )
+        .run(wavSha, wavBytes.length, confinedStoredWav);
+    } finally {
+      catDb.close();
+    }
+
+    const nativeWavInspect = await adapter.inspectProject({
+      projectId: 'proj-native-wav',
+      compact: true,
+      budgetTier: 'standard',
+    });
+    expect(nativeWavInspect.compactGrounding).toContain('BEAT[catalog-bgm.wav]: 120 BPM');
+
+    // (b3) Native SQLite catalog `local_assets` pointing outside allowedProjectRoots or to UNC MUST NOT be read
+    const catDbPoison = new DatabaseSync(sqlitePath);
+    try {
+      catDbPoison
+        .prepare(`UPDATE local_assets SET stored_path = ? WHERE asset_id = 'wav-native'`)
+        .run(outsideWavPath);
+    } finally {
+      catDbPoison.close();
+    }
+    const nativeOutsideInspect = await adapter.inspectProject({
+      projectId: 'proj-native-wav',
+      compact: true,
+      budgetTier: 'standard',
+    });
+    expect(nativeOutsideInspect.compactGrounding).not.toContain('BEAT[');
+  }, 20_000);
 });

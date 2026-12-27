@@ -661,9 +661,12 @@ const MAX_HTML_SCENE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_HTML_SCENE_TOTAL_BYTES = 12 * 1024 * 1024;
 const MAX_HTML_SCENE_SIDECARS = 32;
 
+const LOWER_SHA256_RE = /^[0-9a-f]{64}$/u;
+
 function readPlacedWavSourcesForCompact(
   head: ProjectHead,
-  headDb: DatabaseSync,
+  hostDb: DatabaseSync,
+  allowedProjectRoots: readonly string[],
   projectPath?: string,
 ): Array<{
   readonly label?: string;
@@ -684,42 +687,98 @@ function readPlacedWavSourcesForCompact(
     readonly compositionStartUs?: number;
   }> = [];
 
-  const resolveWavPath = (assetId: string, sha256?: string): string | undefined => {
-    if (projectPath !== undefined) {
-      const mediaDir = join(projectPath, 'media');
-      if (existsSync(mediaDir)) {
-        try {
-          for (const entry of readdirSync(mediaDir)) {
-            if (!entry.toLowerCase().endsWith('.wav')) continue;
-            if (
-              entry.includes(assetId) ||
-              (sha256 !== undefined &&
-                entry.toLowerCase().includes(sha256.toLowerCase().slice(0, 16)))
-            ) {
-              return join(mediaDir, entry);
-            }
+  const canonicalProjectRoot =
+    projectPath !== undefined && existsSync(projectPath)
+      ? (() => {
+          try {
+            const st = lstatSync(projectPath);
+            if (st.isSymbolicLink() || !st.isDirectory()) return undefined;
+            return realpathSync.native(projectPath);
+          } catch {
+            return undefined;
           }
-        } catch {
-          // ignore unreadable media dir
-        }
+        })()
+      : undefined;
+
+  const resolveWavPath = (asset: {
+    readonly id: string;
+    readonly sha256?: string;
+    readonly bytes?: number;
+  }): string | undefined => {
+    // 1. `.joyproj` folder project: strictly resolve `<projectPath>/assets/<sha256>.bin`
+    //    with non-symlink & canonical root confinement checks; NEVER query `local_assets` on folderDb.
+    if (projectPath !== undefined) {
+      if (canonicalProjectRoot === undefined) return undefined;
+      if (typeof asset.sha256 !== 'string' || !LOWER_SHA256_RE.test(asset.sha256)) {
+        return undefined;
+      }
+      const assetsDir = join(canonicalProjectRoot, 'assets');
+      try {
+        if (!existsSync(assetsDir)) return undefined;
+        const dirStat = lstatSync(assetsDir);
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return undefined;
+        const realAssetsDir = realpathSync.native(assetsDir);
+        if (!isPathInsideRoot(realAssetsDir, canonicalProjectRoot, false)) return undefined;
+
+        const binPath = join(realAssetsDir, `${asset.sha256}.bin`);
+        if (!existsSync(binPath)) return undefined;
+        const fileStat = lstatSync(binPath);
+        if (fileStat.isSymbolicLink() || !fileStat.isFile()) return undefined;
+        const realBinPath = realpathSync.native(binPath);
+        if (!isPathInsideRoot(realBinPath, canonicalProjectRoot, false)) return undefined;
+        if (asset.bytes !== undefined && fileStat.size !== asset.bytes) return undefined;
+        return realBinPath;
+      } catch {
+        return undefined;
       }
     }
+
+    // 2. Native SQLite catalog project: query `stored_path` (never `original_path`) with
+    //    `internal = 0` from trusted `hostDb`, verifying sha256/bytes and confined non-symlink path.
     try {
-      const table = headDb
+      const table = hostDb
         .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'local_assets'`)
         .get() as { readonly ok?: number } | undefined;
-      if (table !== undefined) {
-        const row = headDb
-          .prepare(`SELECT original_path FROM local_assets WHERE asset_id = ? LIMIT 1`)
-          .get(assetId) as { readonly original_path?: string } | undefined;
-        if (typeof row?.original_path === 'string' && row.original_path.trim().length > 0) {
-          return row.original_path;
-        }
+      if (table === undefined) return undefined;
+      const row = hostDb
+        .prepare(
+          `SELECT stored_path, sha256, bytes, internal
+           FROM local_assets
+           WHERE asset_id = ? AND internal = 0
+           LIMIT 1`,
+        )
+        .get(asset.id) as
+        | {
+            readonly stored_path?: string | null;
+            readonly sha256?: string | null;
+            readonly bytes?: number | null;
+            readonly internal?: number | null;
+          }
+        | undefined;
+      if (
+        row === undefined ||
+        row.internal !== 0 ||
+        typeof row.stored_path !== 'string' ||
+        row.stored_path.trim().length === 0
+      ) {
+        return undefined;
       }
+      if (typeof asset.sha256 === 'string' && row.sha256 !== asset.sha256) {
+        return undefined;
+      }
+      if (typeof asset.bytes === 'number' && row.bytes !== asset.bytes) {
+        return undefined;
+      }
+      validateConfinedPathSyntax(row.stored_path, allowedProjectRoots, 'project');
+      const confined = resolveConfinedNodePath(row.stored_path, allowedProjectRoots, 'project');
+      if (!existsSync(confined)) return undefined;
+      const fileStat = lstatSync(confined);
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) return undefined;
+      if (typeof asset.bytes === 'number' && fileStat.size !== asset.bytes) return undefined;
+      return confined;
     } catch {
-      // ignore local_assets lookup failures
+      return undefined;
     }
-    return undefined;
   };
 
   for (const track of tracks) {
@@ -735,7 +794,7 @@ function readPlacedWavSourcesForCompact(
         asset.displayName.toLowerCase().endsWith('.wav') ||
         asset.descriptor?.mimeType?.toLowerCase().includes('wav') === true;
       if (!isWavName) continue;
-      const filePath = resolveWavPath(asset.id, asset.sha256);
+      const filePath = resolveWavPath(asset);
       if (!filePath || !existsSync(filePath)) continue;
       try {
         const st = lstatSync(filePath);
@@ -1337,7 +1396,8 @@ function buildInspection(
   geometryCapability: JoyMcpGeometrySidecarCapability,
   compactOptions?: {
     readonly budgetTier?: CompactGroundingBudgetTier;
-    readonly headDb: DatabaseSync;
+    readonly hostDb: DatabaseSync;
+    readonly allowedProjectRoots: readonly string[];
     readonly projectPath?: string;
   },
 ): JoyMcpProjectInspection {
@@ -1459,7 +1519,8 @@ function buildInspection(
   }
   const wavSources = readPlacedWavSourcesForCompact(
     head,
-    compactOptions.headDb,
+    compactOptions.hostDb,
+    compactOptions.allowedProjectRoots,
     compactOptions.projectPath,
   );
   const compactGrounding = buildTimelineCompact(
@@ -2042,14 +2103,15 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
 
     async inspectProject(query: JoyMcpProjectQuery): Promise<JoyMcpProjectInspection> {
       try {
+        const effectiveProjectRoots = resolveEffectiveProjectRoots();
         const geometryDiscovery = await discoverGeometrySidecar({
-          projectRoots: [...resolveEffectiveProjectRoots(), ...allowedOutputRoots],
+          projectRoots: [...effectiveProjectRoots, ...allowedOutputRoots],
         });
         const geometryCapability = toMcpGeometrySidecarCapability(geometryDiscovery);
         return await withProjectStore(
           query,
           'read-only',
-          ({ projectId, projectPath, headDb, store }) => {
+          ({ projectId, projectPath, hostDb, store }) => {
             const head = store.readHead(projectId);
             if (head === undefined) {
               throw new JoyMcpError(
@@ -2066,7 +2128,8 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               query.compact === true
                 ? {
                     ...(query.budgetTier === undefined ? {} : { budgetTier: query.budgetTier }),
-                    headDb,
+                    hostDb,
+                    allowedProjectRoots: effectiveProjectRoots,
                     ...(projectPath === undefined ? {} : { projectPath }),
                   }
                 : undefined,

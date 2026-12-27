@@ -871,7 +871,7 @@ function errorDetail(value: unknown, code: number): MachineError {
   const details =
     outer?.kind === 'speech-job-error' ||
     outer?.kind === 'speech-capability-status-error' ||
-    outer?.kind === 'speech-presets-error'
+    outer?.kind === 'speech-presets-list-error'
       ? record(outer.error)
       : outer;
   const raw =

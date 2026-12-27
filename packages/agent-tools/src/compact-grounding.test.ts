@@ -574,4 +574,22 @@ describe('extractBeatEnvelopeFromPcmWavBytes & wavSources grounding', () => {
 
     expect(extractBeatEnvelopeFromPcmWavBytes(new Uint8Array([1, 2, 3, 4]))).toBeUndefined();
   });
+
+  it.each([7, 30, 120])(
+    'extracts valid 120 BPM beat grid from %ds 48 kHz WAV without exceeding envelope point or sample-visit bounds',
+    (durationSec) => {
+      const impulses: number[] = [];
+      for (let t = 0.125; t < durationSec - 0.1; t += 0.5) {
+        impulses.push(t);
+      }
+      const wav = buildPcm16MonoWav(48_000, durationSec, impulses);
+      const env = extractBeatEnvelopeFromPcmWavBytes(wav, { label: `bgm-${durationSec}s.wav` });
+      expect(env).toBeDefined();
+      expect(env?.silent).toBe(false);
+      expect(env?.hasBeatGrid).toBe(true);
+      expect(env?.beatIntervalUs).toBeDefined();
+      expect(Math.round(60_000_000 / env!.beatIntervalUs!)).toBe(120);
+      expect(formatBeatCompact(env!)).toContain(`BEAT[bgm-${durationSec}s.wav]: 120 BPM`);
+    },
+  );
 });
