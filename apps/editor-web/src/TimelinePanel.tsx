@@ -244,7 +244,11 @@ import {
 } from './timeline-element-kind.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 import { TimelineTransitionJunction } from './TimelineTransitionJunction.js';
-import { TimelineTrackColorMenu } from './TimelineTrackColorMenu.js';
+import {
+  CLIP_KIND_DEFAULT_COLORS,
+  TimelineTrackColorMenu,
+  dominantTrackClipColor,
+} from './TimelineTrackColorMenu.js';
 import { createTimelineEdgeAutoScrollLoop } from './timeline-edge-autoscroll.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { TimelineTrackLabelColor } from '@joy-media/project-schema';
@@ -2068,7 +2072,20 @@ export function TimelinePanel({
   const scrollSettleTimerRef = useRef<number | undefined>(undefined);
   const playheadElRef = useRef<HTMLSpanElement | null>(null);
   const playheadScrubElRef = useRef<HTMLSpanElement | null>(null);
+  const gridElRef = useRef<HTMLDivElement | null>(null);
   const playheadLanePxRef = useRef(0);
+  const syncScrollImperativeDom = useCallback((scrollLeft: number) => {
+    if (gridElRef.current !== null) {
+      gridElRef.current.style.clipPath = scrollLeft > 0 ? `inset(0px 0px 0px ${scrollLeft}px)` : '';
+    }
+    const hidden = playheadLanePxRef.current < scrollLeft;
+    if (playheadElRef.current !== null) {
+      playheadElRef.current.style.visibility = hidden ? 'hidden' : '';
+    }
+    if (playheadScrubElRef.current !== null) {
+      playheadScrubElRef.current.style.visibility = hidden ? 'hidden' : '';
+    }
+  }, []);
   const zoomSliderRafRef = useRef<number | undefined>(undefined);
   const zoomSliderActiveFrameRef = useRef(false);
   const pendingZoomSliderPpsRef = useRef<number | undefined>(undefined);
@@ -2285,9 +2302,9 @@ export function TimelinePanel({
         : undefined,
     [tracksScrollLeft, tracksViewportWidthPx, viewport.pixelsPerSecond],
   );
-  const familyIndexes: Record<'visual' | 'audio', number> = { visual: 0, audio: 0 };
-  const tracks = sortTracksForTimelineDisplay(composition.tracks, elementKinds).map(
-    (track, index) => {
+  const tracks = useMemo(() => {
+    const familyIndexes: Record<'visual' | 'audio', number> = { visual: 0, audio: 0 };
+    return sortTracksForTimelineDisplay(composition.tracks, elementKinds).map((track, index) => {
       const saved = trackFlags.find((item) => item.id === track.id);
       const family = timelineTrackFamily(track, elementKinds);
       const deckTrack = visualProject?.timelineTrackDeck?.rows.find(
@@ -2319,41 +2336,45 @@ export function TimelinePanel({
         family,
         familyIndex: familyIndexes[family],
       };
-    },
-  );
+    });
+  }, [composition.id, composition.tracks, elementKinds, trackFlags, visualProject]);
   // 5C-02: Compute stable bottom-up visual (Vn..V1) and top-down audio (A1..An) codes
   // across the full displayed stack BEFORE virtualization without altering track IDs or order.
-  const stableTrackDisplayById = new Map<string, TimelineTrackDisplayEntry>(
-    buildStableTimelineTrackDisplay(
-      tracks.map((track) => {
-        const source = composition.tracks.find((item) => item.id === track.id);
-        const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
-        const dspEffects =
-          source !== undefined &&
-          'effects' in source &&
-          Array.isArray((source as { readonly effects?: readonly unknown[] }).effects)
-            ? (
-                source as {
-                  readonly effects: readonly {
-                    readonly enabled?: boolean;
-                    readonly bypassed?: boolean;
-                    readonly active?: boolean;
-                  }[];
-                }
-              ).effects
-            : undefined;
-        return {
-          id: track.id,
-          kind,
-          ...(source?.name === undefined ? {} : { name: source.name }),
-          visible: track.visible,
-          locked: track.locked,
-          muted: track.muted,
-          solo: track.solo,
-          ...(dspEffects === undefined ? {} : { dspEffects }),
-        };
-      }),
-    ).map((entry) => [entry.id, entry] as const),
+  const stableTrackDisplayById = useMemo(
+    () =>
+      new Map<string, TimelineTrackDisplayEntry>(
+        buildStableTimelineTrackDisplay(
+          tracks.map((track) => {
+            const source = composition.tracks.find((item) => item.id === track.id);
+            const kind: TimelineTrackKind = track.family === 'audio' ? 'audio' : 'video';
+            const dspEffects =
+              source !== undefined &&
+              'effects' in source &&
+              Array.isArray((source as { readonly effects?: readonly unknown[] }).effects)
+                ? (
+                    source as {
+                      readonly effects: readonly {
+                        readonly enabled?: boolean;
+                        readonly bypassed?: boolean;
+                        readonly active?: boolean;
+                      }[];
+                    }
+                  ).effects
+                : undefined;
+            return {
+              id: track.id,
+              kind,
+              ...(source?.name === undefined ? {} : { name: source.name }),
+              visible: track.visible,
+              locked: track.locked,
+              muted: track.muted,
+              solo: track.solo,
+              ...(dspEffects === undefined ? {} : { dspEffects }),
+            };
+          }),
+        ).map((entry) => [entry.id, entry] as const),
+      ),
+    [composition.tracks, tracks],
   );
   /**
    * Selection must be committed in one render.  The fallback keeps standalone
@@ -2526,16 +2547,14 @@ export function TimelinePanel({
       tracksScrollLeftRef.current = root.scrollLeft;
       lastCommittedBucketRef.current = root.scrollLeft;
       root.style.setProperty('--timeline-scroll-left', `${root.scrollLeft}px`);
-      const hidden = playheadLanePxRef.current < root.scrollLeft;
-      if (playheadElRef.current !== null)
-        playheadElRef.current.style.visibility = hidden ? 'hidden' : '';
-      if (playheadScrubElRef.current !== null)
-        playheadScrubElRef.current.style.visibility = hidden ? 'hidden' : '';
+      syncScrollImperativeDom(root.scrollLeft);
+      setTracksScrollLeft(root.scrollLeft);
     }
   }, [
     autoFit,
     playing,
     playheadUs,
+    syncScrollImperativeDom,
     timelineDurationUs,
     trackGutterWidthPx,
     viewport.pixelsPerSecond,
@@ -3962,12 +3981,14 @@ export function TimelinePanel({
   const agentTrackLayouts = useMemo(() => {
     let topPx = visualRunwayNeeded ? 48 : 0;
     return visible.map((track) => {
-      const heightPx = timelineTrackRowHeightPx(track);
+      const baseHeightPx = timelineTrackRowHeightPx(track);
+      const heightPx =
+        timelineTrackDensity === 'small' ? Math.round(baseHeightPx * 0.5) : baseHeightPx;
       const layout = { trackId: track.id, topPx, heightPx };
       topPx += heightPx;
       return layout;
     });
-  }, [visible, visualRunwayNeeded]);
+  }, [timelineTrackDensity, visible, visualRunwayNeeded]);
   const agentPreviewActuallyRenderable = useMemo(
     () =>
       agentPreview !== undefined &&
@@ -4272,8 +4293,10 @@ export function TimelinePanel({
   const playheadLanePx = snapPixelToDeviceGrid(timeToPixel(playheadUs, zeroOriginViewport), dpr);
   playheadLanePxRef.current = playheadLanePx;
   // The track titles are sticky on the left. A playhead scrolled behind them is hidden
-  // rather than drawn across the titles.
-  const playheadUnderTitles = playheadLanePx < tracksScrollLeftRef.current;
+  // rather than drawn across the titles. Managed imperatively so React never desyncs onScroll.
+  useLayoutEffect(() => {
+    syncScrollImperativeDom(scrollRef.current?.scrollLeft ?? tracksScrollLeftRef.current);
+  }, [playheadLanePx, syncScrollImperativeDom, tracksScrollLeft]);
 
   const frameRateKey = `${composition.frameRate.num}/${composition.frameRate.den}`;
   const rulerConfig = useMemo(() => {
@@ -4387,10 +4410,11 @@ export function TimelinePanel({
     tracksScrollLeftRef.current = scroller.scrollLeft;
     lastCommittedBucketRef.current = scroller.scrollLeft;
     scroller.style.setProperty('--timeline-scroll-left', `${scroller.scrollLeft}px`);
+    syncScrollImperativeDom(scroller.scrollLeft);
     setTracksScrollLeft((prev) =>
       Math.abs(prev - scroller.scrollLeft) < 0.5 ? prev : scroller.scrollLeft,
     );
-  }, [viewport.pixelsPerSecond]);
+  }, [syncScrollImperativeDom, viewport.pixelsPerSecond]);
 
   const applyZoomRef = useRef(applyZoom);
   applyZoomRef.current = applyZoom;
@@ -4448,6 +4472,7 @@ export function TimelinePanel({
       tracksScrollLeftRef.current = 0;
       lastCommittedBucketRef.current = 0;
       scrollRef.current.style.setProperty('--timeline-scroll-left', '0px');
+      syncScrollImperativeDom(0);
       setTracksScrollLeft(0);
     }
   };
@@ -6460,13 +6485,7 @@ export function TimelinePanel({
                 '--timeline-scroll-left',
                 `${nextScrollLeft}px`,
               );
-              const hidden = playheadLanePxRef.current < nextScrollLeft;
-              if (playheadElRef.current !== null) {
-                playheadElRef.current.style.visibility = hidden ? 'hidden' : '';
-              }
-              if (playheadScrubElRef.current !== null) {
-                playheadScrubElRef.current.style.visibility = hidden ? 'hidden' : '';
-              }
+              syncScrollImperativeDom(nextScrollLeft);
               if (scrollSettleTimerRef.current !== undefined) {
                 window.clearTimeout(scrollSettleTimerRef.current);
               }
@@ -6514,15 +6533,12 @@ export function TimelinePanel({
               <span
                 ref={playheadScrubElRef}
                 className="timeline-playhead timeline-playhead--scrub"
-                style={{
-                  left: timelineOriginStyle(playheadLanePx),
-                  ...(playheadUnderTitles ? { visibility: 'hidden' as const } : {}),
-                }}
+                style={{ left: timelineOriginStyle(playheadLanePx) }}
                 aria-hidden="true"
               />
             </div>
             <div className="timeline-tracks-inner" ref={laneMeasureRef}>
-              <TimelineTracksGrid ticks={rulerTicks} widthPx={laneWidthPx} />
+              <TimelineTracksGrid gridRef={gridElRef} ticks={rulerTicks} widthPx={laneWidthPx} />
               {agentPreviewDiffs.length > 0 && (
                 <AgentTimelineOverlay
                   diffs={agentPreviewDiffs}
@@ -6550,10 +6566,7 @@ export function TimelinePanel({
               <span
                 ref={playheadElRef}
                 className="timeline-playhead"
-                style={{
-                  left: timelineOriginStyle(playheadLanePx),
-                  ...(playheadUnderTitles ? { visibility: 'hidden' as const } : {}),
-                }}
+                style={{ left: timelineOriginStyle(playheadLanePx) }}
                 aria-hidden="true"
               />
               {splitToolActive && splitGuideUs !== undefined && (
@@ -6593,6 +6606,22 @@ export function TimelinePanel({
                 if (source === undefined) return null;
                 // The deck row follows every colour change and Undo; a local override here kept the old colour after Undo.
                 const trackLabelColor = trackLabelColors?.[track.id] ?? source.labelColor;
+                const trackDotDefaultColor =
+                  trackLabelColor === undefined && track.family !== 'audio'
+                    ? (dominantTrackClipColor(
+                        source.clips.map((clip) => {
+                          const kind = timelineElementKindForClip(clip, elementKinds);
+                          if (
+                            kind === 'video' &&
+                            clip.kind === 'video' &&
+                            visualProject?.assets[clip.assetId]?.kind === 'image'
+                          ) {
+                            return 'image';
+                          }
+                          return kind;
+                        }),
+                      ) ?? CLIP_KIND_DEFAULT_COLORS['video'])
+                    : undefined;
                 const trackDisplay = stableTrackDisplayById.get(track.id);
                 const trackCode =
                   trackDisplay?.code ?? professionalTrackCode(track.family, track.familyIndex);
@@ -6732,6 +6761,11 @@ export function TimelinePanel({
                           <span
                             className="timeline-track-color-swatch timeline-track-color-trigger-dot"
                             data-color={trackLabelColor ?? 'default'}
+                            style={
+                              trackDotDefaultColor !== undefined
+                                ? ({ '--track-dot-default': trackDotDefaultColor } as CSSProperties)
+                                : undefined
+                            }
                             aria-hidden="true"
                           />
                         </button>

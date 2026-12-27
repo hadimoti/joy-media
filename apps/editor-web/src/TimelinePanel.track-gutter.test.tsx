@@ -31,8 +31,6 @@ import {
 // is an asset import to the bundler, not a path on disk.
 const appCssName = './app.css';
 const appCss = readFileSync(fileURLToPath(new URL(appCssName, import.meta.url)), 'utf8');
-const rulerCssName = './TimelineRuler.css';
-const rulerCss = readFileSync(fileURLToPath(new URL(rulerCssName, import.meta.url)), 'utf8');
 const clipChromeCssName = './timeline-clip-chrome.css';
 const clipChromeCss = readFileSync(
   fileURLToPath(new URL(clipChromeCssName, import.meta.url)),
@@ -494,9 +492,11 @@ describe('Timeline track rows and the bottom of the panel', () => {
     );
   });
 
-  it('seals the 3-gray #191919 gutter with a permanent 1px vertical seam, uniform 0px row gaps, lane/ruler clip-path, and gutter-inset scrollbar', async () => {
+  it('seals the #262626 gutter with a permanent 1px vertical seam, non-inheriting --timeline-scroll-left, uniform 0px row gaps, video-only default color dots, and gutter-inset scrollbar', async () => {
+    expect(appCss).toMatch(/@property\s+--timeline-scroll-left\s*\{[\s\S]*?inherits:\s*false;/u);
+
     const scopeTokens = ruleBody('.timeline-panel,\n.dual-time');
-    expect(scopeTokens).toMatch(/--timeline-gutter-bg:\s*var\(--joy-bg-inset\);/);
+    expect(scopeTokens).toMatch(/--timeline-gutter-bg:\s*var\(--joy-bg-panel\);/);
     expect(scopeTokens).toMatch(/--timeline-lane-bg:\s*var\(--joy-bg-panel\);/);
     expect(scopeTokens).not.toContain('#202020');
 
@@ -514,12 +514,14 @@ describe('Timeline track rows and the bottom of the panel', () => {
     const audioFirst = ruleBody('.timeline-track--audio-first');
     expect(audioFirst).toMatch(/margin-top:\s*0;/);
 
-    expect(appCss).toMatch(
-      /\.timeline-panel\s+\.timeline-lane,\s*\.dual-time\s+\.timeline-lane\s*\{\s*clip-path:\s*inset\(0 0 0 var\(--timeline-scroll-left, 0px\)\);/u,
-    );
-    expect(rulerCss).toMatch(
-      /\.timeline-panel\s+\.timeline-ruler,\s*\.dual-time\s+\.timeline-ruler\s*\{\s*clip-path:\s*inset\(0 0 0 var\(--timeline-scroll-left, 0px\)\);/u,
-    );
+    const lane = ruleBody('.timeline-lane');
+    expect(lane).toMatch(/z-index:\s*1;/);
+    expect(lane).toMatch(/isolation:\s*isolate;/);
+    expect(appCss).not.toContain('clip-path: inset(0 0 0 var(--timeline-scroll-left');
+
+    const propHeader = ruleBody('.timeline-property-lanes-header');
+    expect(propHeader).toMatch(/width:\s*var\(--timeline-track-gutter-width\);/);
+
     expect(clipChromeCss).toMatch(
       /\.timeline-clip\[data-clip-chrome-v116='true'\]\s+\.timeline-clip-name-sticky\s*\{[^}]*left:\s*calc\(var\(--timeline-track-gutter-width, 192px\) \+ 6px\);/u,
     );
@@ -527,9 +529,45 @@ describe('Timeline track rows and the bottom of the panel', () => {
       /\.timeline-clip\[data-clip-chrome-v116='true'\]\s*\{[^}]*box-shadow:\s*none;/u,
     );
 
-    const mounted = await mount();
-    const scroller = mounted.container.querySelector<HTMLElement>('.timeline-tracks')!;
+    const { timeline, visual } = buildTimelineElementsShowcase();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const noop = vi.fn();
+    await act(async () => {
+      root.render(
+        <TimelinePanel
+          project={timeline}
+          elementKinds={readTimelineElementKindMap(visual)}
+          playheadUs={0}
+          playing={false}
+          selectedIds={[]}
+          viewport={{ originUs: 0, pixelsPerSecond: 20 }}
+          onViewportChange={noop}
+          autoFit={false}
+          onAutoFitChange={noop}
+          onTogglePlayback={noop}
+          onSeek={noop}
+          onToggleSelection={noop}
+          onClearSelection={noop}
+          onDispatch={noop}
+        />,
+      );
+    });
+    const scroller = container.querySelector<HTMLElement>('.timeline-tracks')!;
     expect(scroller.getAttribute('data-overlay-scrollbar-inset-left')).toBe('192');
-    await unmount(mounted);
+
+    // Visual tracks carry their clip-type --track-dot-default, while Audio tracks default to neutral gray (no override).
+    const visualDot = container.querySelector<HTMLElement>(
+      '.timeline-track[data-track-family="visual"]:not(.timeline-runway) .timeline-track-color-trigger-dot',
+    )!;
+    expect(visualDot.style.getPropertyValue('--track-dot-default')).not.toBe('');
+    const audioDot = container.querySelector<HTMLElement>(
+      '.timeline-track[data-track-family="audio"]:not(.timeline-runway) .timeline-track-color-trigger-dot',
+    )!;
+    expect(audioDot.style.getPropertyValue('--track-dot-default')).toBe('');
+
+    await act(async () => root.unmount());
+    container.remove();
   });
 });

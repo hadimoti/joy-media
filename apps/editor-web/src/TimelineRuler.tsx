@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { pixelToTime, type RulerTick, type TimelineViewport } from '@joy-media/timeline-engine';
 import { frameIndexAtUs, frameStartUs, type Rational } from '@joy-media/project-schema';
 import { formatMonitorTimecode } from './monitor/monitor-timecode.js';
@@ -90,8 +90,53 @@ function resolveMajorTickPresentation(
   return { label, subSecond };
 }
 
+const TimelineRulerTicks = memo(function TimelineRulerTicks({
+  ticks,
+  widthPx,
+  frameRate,
+}: {
+  readonly ticks: readonly TimelineRulerTick[];
+  readonly widthPx: number;
+  readonly frameRate: Rational | undefined;
+}) {
+  return (
+    <>
+      {ticks.map((tick, index) => {
+        if (!tick.major) {
+          return (
+            <span
+              key={index}
+              className="timeline-ruler-tick"
+              style={{ left: `${tick.xPx}px` }}
+              aria-hidden="true"
+            />
+          );
+        }
+        const { label, subSecond } = resolveMajorTickPresentation(tick, frameRate);
+        const edgeClass =
+          tick.timeUs === 0
+            ? ' timeline-ruler-tick--origin'
+            : tick.xPx >= widthPx - END_LABEL_THRESHOLD_PX
+              ? ' timeline-ruler-tick--end'
+              : '';
+        const subSecondClass = subSecond ? ' timeline-ruler-tick--subsecond' : '';
+        return (
+          <span
+            key={index}
+            className={`timeline-ruler-tick major${subSecondClass}${edgeClass}`}
+            style={{ left: `${tick.xPx}px` }}
+            aria-hidden="true"
+          >
+            <span className="timeline-ruler-tick-label">{label}</span>
+          </span>
+        );
+      })}
+    </>
+  );
+});
+
 /** NLE scrub ruler — major/minor ticks + pointer seek (role=slider). */
-export function TimelineRuler({
+export const TimelineRuler = memo(function TimelineRuler({
   durationUs,
   playheadUs,
   viewport,
@@ -266,56 +311,37 @@ export function TimelineRuler({
         }
       }}
     >
-      {ticks.map((tick) => {
-        if (!tick.major) {
-          return (
-            <span
-              key={`${tick.timeUs}-m`}
-              className="timeline-ruler-tick"
-              style={{ left: `${tick.xPx}px` }}
-              aria-hidden="true"
-            />
-          );
-        }
-        const { label, subSecond } = resolveMajorTickPresentation(tick, frameRate);
-        const edgeClass =
-          tick.timeUs === 0
-            ? ' timeline-ruler-tick--origin'
-            : tick.xPx >= widthPx - END_LABEL_THRESHOLD_PX
-              ? ' timeline-ruler-tick--end'
-              : '';
-        const subSecondClass = subSecond ? ' timeline-ruler-tick--subsecond' : '';
-        return (
-          <span
-            key={`${tick.timeUs}-M`}
-            className={`timeline-ruler-tick major${subSecondClass}${edgeClass}`}
-            style={{ left: `${tick.xPx}px` }}
-            aria-hidden="true"
-          >
-            <span className="timeline-ruler-tick-label">{label}</span>
-          </span>
-        );
-      })}
+      <TimelineRulerTicks ticks={ticks} widthPx={widthPx} frameRate={frameRate} />
     </div>
   );
-}
+});
 
-export function TimelineTracksGrid({
+export const TimelineTracksGrid = memo(function TimelineTracksGrid({
   ticks,
   widthPx,
+  gridRef,
 }: {
   readonly ticks: readonly TimelineRulerTick[];
   readonly widthPx: number;
+  readonly gridRef?: RefObject<HTMLDivElement | null> | undefined;
 }) {
+  let slotIndex = 0;
   return (
-    <div className="timeline-tracks-grid" style={{ width: widthPx }} aria-hidden="true">
+    <div
+      ref={gridRef}
+      className="timeline-tracks-grid"
+      style={{ width: widthPx }}
+      aria-hidden="true"
+    >
       {ticks.map((tick) => {
         if (!tick.major && (tick as PrecisionRulerTick).showGridLine === false) {
           return null;
         }
+        const key = slotIndex;
+        slotIndex += 1;
         return (
           <span
-            key={`${tick.timeUs}-${tick.major ? 'M' : 'm'}`}
+            key={key}
             className={tick.major ? 'timeline-grid-line major' : 'timeline-grid-line'}
             style={{ left: `${tick.xPx}px` }}
           />
@@ -323,4 +349,4 @@ export function TimelineTracksGrid({
       })}
     </div>
   );
-}
+});

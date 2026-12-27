@@ -376,6 +376,10 @@ export function TimelineCanvas({
   const [fileDropTarget, setFileDropTarget] = useState<string | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const laneMeasureRef = useRef<HTMLDivElement | null>(null);
+  const gridElRef = useRef<HTMLDivElement | null>(null);
+  const playheadElRef = useRef<HTMLSpanElement | null>(null);
+  const playheadScrubElRef = useRef<HTMLSpanElement | null>(null);
+  const playheadLanePxRef = useRef(0);
   const { selectedMarkerId, selectMarker, removeMarker } = useTimelineMarkerSelection(markers, {
     clipSelected: selectedClipIds.size > 0,
     ...(onRemoveMarker === undefined ? {} : { onRemoveMarker }),
@@ -457,6 +461,19 @@ export function TimelineCanvas({
     [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate, rulerConfig, dpr],
   );
 
+  const syncScrollImperativeDom = (scrollLeft: number) => {
+    if (gridElRef.current !== null) {
+      gridElRef.current.style.clipPath = scrollLeft > 0 ? `inset(0px 0px 0px ${scrollLeft}px)` : '';
+    }
+    const hidden = playheadLanePxRef.current < scrollLeft;
+    if (playheadElRef.current !== null) {
+      playheadElRef.current.style.visibility = hidden ? 'hidden' : '';
+    }
+    if (playheadScrubElRef.current !== null) {
+      playheadScrubElRef.current.style.visibility = hidden ? 'hidden' : '';
+    }
+  };
+
   useLayoutEffect(() => {
     const pending = pendingZoomScrollRef.current;
     if (pending === null) return;
@@ -468,6 +485,7 @@ export function TimelineCanvas({
     scrollLeftRef.current = scroller.scrollLeft;
     lastCommittedScrollBucketRef.current = scroller.scrollLeft;
     scroller.style.setProperty('--timeline-scroll-left', `${scroller.scrollLeft}px`);
+    syncScrollImperativeDom(scroller.scrollLeft);
     setVisiblePx((current) =>
       Math.abs(current.left - scroller.scrollLeft) < 0.5
         ? current
@@ -593,7 +611,11 @@ export function TimelineCanvas({
     timeToPixel(playheadUs, { ...viewport, originUs: 0 }),
     dpr,
   );
+  playheadLanePxRef.current = playheadLanePx;
   const playheadLeft = timelineOriginStyle(playheadLanePx);
+  useLayoutEffect(() => {
+    syncScrollImperativeDom(scrollRef.current?.scrollLeft ?? scrollLeftRef.current);
+  }, [playheadLanePx, visiblePx.left]);
 
   return (
     <div
@@ -606,6 +628,7 @@ export function TimelineCanvas({
         const width = event.currentTarget.clientWidth;
         scrollLeftRef.current = left;
         event.currentTarget.style.setProperty('--timeline-scroll-left', `${left}px`);
+        syncScrollImperativeDom(left);
         if (scrollSettleTimerRef.current !== undefined) {
           window.clearTimeout(scrollSettleTimerRef.current);
         }
@@ -700,14 +723,20 @@ export function TimelineCanvas({
           onSeek={onSeek}
         />
         <span
+          ref={playheadScrubElRef}
           className="timeline-playhead timeline-playhead--scrub"
           style={{ left: playheadLeft }}
           aria-hidden="true"
         />
       </div>
       <div className="timeline-tracks-inner" ref={laneMeasureRef}>
-        <TimelineTracksGrid ticks={rulerTicks} widthPx={laneWidthPx} />
-        <span className="timeline-playhead" style={{ left: playheadLeft }} aria-hidden="true" />
+        <TimelineTracksGrid gridRef={gridElRef} ticks={rulerTicks} widthPx={laneWidthPx} />
+        <span
+          ref={playheadElRef}
+          className="timeline-playhead"
+          style={{ left: playheadLeft }}
+          aria-hidden="true"
+        />
         {tracks.map((track, index) => (
           <div
             className={`timeline-track${track.advanced === true ? ' is-data' : ''}`}

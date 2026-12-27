@@ -3843,7 +3843,7 @@ function EditorWorkspace({
   }
   const [, setRevision] = useState(0);
   const [pluginHost] = useState(() => createEditorPluginHost(storage));
-  const [, setPluginRevision] = useState(0);
+  const [pluginRevision, setPluginRevision] = useState(0);
   const sessionRef = useRef<EditorSession | null>(initialSession ?? null);
   const remoteDocumentHydrationRef = useRef<Set<string>>(new Set());
   const remoteDocumentHydrationFailuresRef = useRef<Map<string, number>>(new Map());
@@ -5201,51 +5201,43 @@ function EditorWorkspace({
     session.visualProject,
     session.lookInstances,
   ]);
-  const creativeBriefContext = useMemo(() => {
-    const composition =
-      session.timelineProject.compositions[session.timelineProject.rootCompositionId];
-    return createJoyAgentContextSnapshot({
-      projectId: session.visualProject.id,
-      revision: session.projectRevisionId,
-      selectedClipIds: state.selectedIds,
-      playheadUs: state.playheadUs,
-      ...(composition === undefined
-        ? {}
-        : {
-            clips: composition.tracks.flatMap((track) =>
-              track.clips.map((clip) => ({
-                id: clip.id,
-                trackId: track.id,
-                startUs: clip.startUs,
-                durationUs: clip.durationUs,
-              })),
-            ),
-          }),
-      assets: Object.values(session.visualProject.assets).map((asset) => ({
-        id: asset.id,
-        kind: asset.kind,
-        displayName: asset.displayName,
-      })),
-    });
-  }, [
-    session.projectRevisionId,
-    session.timelineProject,
-    session.visualProject,
-    state.playheadUs,
-    state.selectedIds,
-  ]);
   const creativeBriefRunner = useCallback(
     (requestText: string, options?: CreativeBriefRunOptions) => {
       if (agentPolicy.privacyMode === 'local-only')
         return Promise.reject(
           new Error('Remote JOY Agent processing is disabled by the Local only privacy policy.'),
         );
+      const composition =
+        session.timelineProject.compositions[session.timelineProject.rootCompositionId];
+      const snapshot = createJoyAgentContextSnapshot({
+        projectId: session.visualProject.id,
+        revision: session.projectRevisionId,
+        selectedClipIds: stateRef.current.selectedIds,
+        playheadUs: stateRef.current.playheadUs,
+        ...(composition === undefined
+          ? {}
+          : {
+              clips: composition.tracks.flatMap((track) =>
+                track.clips.map((clip) => ({
+                  id: clip.id,
+                  trackId: track.id,
+                  startUs: clip.startUs,
+                  durationUs: clip.durationUs,
+                })),
+              ),
+            }),
+        assets: Object.values(session.visualProject.assets).map((asset) => ({
+          id: asset.id,
+          kind: asset.kind,
+          displayName: asset.displayName,
+        })),
+      });
       return runCreativeBriefTask({
         client: joyAgentEngineClient,
         projectId: session.visualProject.id,
         revisionId: session.projectRevisionId,
         request: requestText,
-        context: creativeBriefContext,
+        context: snapshot,
         allowRemote: true,
         ...(options?.onRunStart === undefined ? {} : { onRunStart: options.onRunStart }),
         ...(options?.onEvent === undefined ? {} : { onEvent: options.onEvent }),
@@ -5255,10 +5247,10 @@ function EditorWorkspace({
     },
     [
       agentPolicy.privacyMode,
-      creativeBriefContext,
       joyAgentEngineClient,
       session.projectRevisionId,
-      session.visualProject.id,
+      session.timelineProject,
+      session.visualProject,
     ],
   );
   const onCreativeBriefOptIn = useCallback(async () => {
@@ -5565,18 +5557,15 @@ function EditorWorkspace({
     agentCommandBusRef.current = createAgentCommandBus(session, () =>
       setRevision((revision) => revision + 1),
     );
-  // WP-15.1/15.2: rebuilt each render so a dry-run/execute always sees the
-  // current real timeline, bound to the real command bus above — not a mock.
-  const selectedClipIdSet = new Set(state.selectedIds);
-  const selectedTrackIds =
-    session.timelineProject.compositions[session.timelineProject.rootCompositionId]?.tracks
-      .filter((track) => track.clips.some((clip) => selectedClipIdSet.has(clip.id)))
-      .map((track) => track.id) ?? [];
-  const agentContext = buildEditorContext(
-    session.timelineProject,
-    undefined,
-    agentCommandBusRef.current,
-    {
+  // WP-15.1/15.2: memoized on durable project/audio/selection/playhead state so
+  // Timeline zoom updates do not invalidate EditorPanelContext consumers.
+  const agentContext = useMemo(() => {
+    const selectedClipIdSet = new Set(state.selectedIds);
+    const selectedTrackIds =
+      session.timelineProject.compositions[session.timelineProject.rootCompositionId]?.tracks
+        .filter((track) => track.clips.some((clip) => selectedClipIdSet.has(clip.id)))
+        .map((track) => track.id) ?? [];
+    return buildEditorContext(session.timelineProject, undefined, agentCommandBusRef.current!, {
       liveAudio: audioState,
       creativeProject: session.visualProject,
       selection: {
@@ -5585,8 +5574,15 @@ function EditorWorkspace({
         playheadUs: state.playheadUs,
       },
       recentHistory: session.historyEntries.map((entry) => entry.label),
-    },
-  );
+    });
+  }, [
+    audioState,
+    session.historyEntries,
+    session.timelineProject,
+    session.visualProject,
+    state.playheadUs,
+    state.selectedIds,
+  ]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const audioMonitorSeekRevisionRef = useRef(0);
@@ -5604,10 +5600,25 @@ function EditorWorkspace({
   const pausedPreviewFrameWaitRef = useRef<AbortController | null>(null);
   const pausedScrubFlightRef = useRef<{ startedAtMs: number } | null>(null);
   const latestPausedScrubTargetUsRef = useRef<number | undefined>(undefined);
+  const previewWorkspaceMountedRef = useRef(true);
   const audioOnlyPrepareRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    previewWorkspaceMountedRef.current = true;
+    return () => {
+      previewWorkspaceMountedRef.current = false;
+      pausedScrubFlightRef.current = null;
+      latestPausedScrubTargetUsRef.current = undefined;
+    };
+  }, []);
+  const abortPausedPreviewWaitOnly = useCallback(() => {
+    pausedPreviewFrameWaitRef.current?.abort();
+    pausedPreviewFrameWaitRef.current = null;
+  }, []);
   const abortPausedPreviewFrameWait = useCallback(() => {
     pausedPreviewFrameWaitRef.current?.abort();
     pausedPreviewFrameWaitRef.current = null;
+    pausedScrubFlightRef.current = null;
+    latestPausedScrubTargetUsRef.current = undefined;
   }, []);
 
   const rememberClipFrame = useCallback((clipId: string, bitmap: ImageDataLike) => {
@@ -5893,7 +5904,7 @@ function EditorWorkspace({
       const operation = playbackOperationRef.current;
       if (!operation.isCurrent(epoch)) return false;
       releaseMonitorProxy();
-      abortPausedPreviewFrameWait();
+      abortPausedPreviewWaitOnly();
       audioOnlyPrepareRef.current?.abort();
       audioOnlyPrepareRef.current = null;
       if (play) {
@@ -6830,7 +6841,7 @@ function EditorWorkspace({
       return true;
     },
     [
-      abortPausedPreviewFrameWait,
+      abortPausedPreviewWaitOnly,
       audioState.clips,
       captureTransitionPartnerFrames,
       decodeAudioLane,
@@ -6904,6 +6915,9 @@ function EditorWorkspace({
               if (
                 queuedUs !== undefined &&
                 queuedUs !== targetUs &&
+                previewWorkspaceMountedRef.current &&
+                videoRef.current !== null &&
+                decoderRef.current !== null &&
                 !stateRef.current.playing &&
                 !operation.intendsToPlay
               ) {
@@ -7640,6 +7654,7 @@ function EditorWorkspace({
     pausedActiveAssetId !== undefined &&
     (confirmedMissingAssetIds ?? missingAssetIds).has(pausedActiveAssetId);
   useEffect(() => {
+    if (pausedScrubFlightRef.current !== null) return;
     const needsResync =
       needsPausedPreviewVideoResync({
         playing: state.playing,
@@ -7694,6 +7709,7 @@ function EditorWorkspace({
   ]);
   const handleProxyPlaybackChange = useCallback(
     (enabled: boolean) => {
+      abortPausedPreviewFrameWait();
       const epoch = playbackOperationRef.current.begin(false);
       releaseMonitorProxy();
       videoRef.current?.pause();
@@ -7704,7 +7720,7 @@ function EditorWorkspace({
       setProxyPlayback(enabled);
       void syncMediaToPlayhead(stateRef.current.playheadUs, false, epoch).catch(() => undefined);
     },
-    [releaseMonitorProxy, syncMediaToPlayhead],
+    [abortPausedPreviewFrameWait, releaseMonitorProxy, syncMediaToPlayhead],
   );
   const togglePlayback = useCallback(() => {
     abortPausedPreviewFrameWait();
@@ -9447,22 +9463,6 @@ function EditorWorkspace({
     [setActiveTimelineCompositionId],
   );
 
-  const dualLensProjection = useMemo(
-    () =>
-      buildDualLensProjection(
-        session.timelineProject,
-        session.visualProject,
-        state.playheadUs,
-        session.historyEntries,
-      ),
-    [session.timelineProject, session.visualProject, session.historyEntries, state.playheadUs],
-  );
-  // The projection changes on every playhead tick, so reveal callbacks read it
-  // through a ref instead of a dependency — otherwise every panel that takes
-  // one would re-render at playback rate.
-  const dualLensProjectionRef = useRef(dualLensProjection);
-  dualLensProjectionRef.current = dualLensProjection;
-
   const [lensReveal, setLensReveal] = useState<LensRevealRequest | undefined>(undefined);
   const [animationGraphFocus, setAnimationGraphFocus] = useState<
     AnimationGraphFocusRequest | undefined
@@ -9480,7 +9480,13 @@ function EditorWorkspace({
   const revealInFlow = useCallback(
     (clipId: string) => {
       selectClips([clipId]);
-      const nodeId = primaryNodeIdForClip(dualLensProjectionRef.current, clipId);
+      const projection = buildDualLensProjection(
+        session.timelineProject,
+        session.visualProject,
+        stateRef.current.playheadUs,
+        session.historyEntries,
+      );
+      const nodeId = primaryNodeIdForClip(projection, clipId);
       setLensReveal({
         mode: 'flow',
         token: Date.now(),
@@ -9488,7 +9494,7 @@ function EditorWorkspace({
       });
       activatePanel('flow');
     },
-    [activatePanel, selectClips],
+    [activatePanel, selectClips, session],
   );
   const revealOnTimeline = useCallback(
     (clipIds: readonly string[]) => {
@@ -13587,50 +13593,77 @@ function EditorWorkspace({
       api.id === 'plugins' ||
       api.id === 'history' ||
       api.id === 'scene3d';
-    const isStaticOnZoomOnly = api.id === 'agent' || api.id === 'workflows';
-    const panelMemoDeps =
-      isStaticOnScrubAndZoom || isStaticOnZoomOnly
+    const isTimelineOrFlowPanel =
+      api.id === 'timeline' || api.id === 'flow' || isCompoundTimelinePanelId(api.id);
+    const isStaticOnZoomOnly = !isStaticOnScrubAndZoom && !isTimelineOrFlowPanel;
+    const baseStaticDeps = [
+      api.id,
+      effectivePanelId,
+      createHub,
+      enhanceHub,
+      agentPreviewSurfaceVisible,
+      agentPreviewState,
+      context.storage,
+      context.session,
+      context.session.projectRevisionId,
+      context.session.historyCursorSequence,
+      context.timelineProject,
+      context.visualProject,
+      context.controlPlaneProject,
+      context.controlPlaneReady,
+      context.loadProjectAssetBlob,
+      context.getProjectWaveformWitness,
+      context.folderBoundForTimeline,
+      context.confirmedSavedRevision,
+      context.missingMediaTick,
+      context.pluginRevision,
+      context.pluginHost,
+      context.state.selectedIds,
+      context.state.playing,
+      context.createTool,
+      context.enhanceTool,
+      context.audioState,
+      context.droppedImportProgress,
+      context.missingAssetIds,
+      context.confirmedMissingAssetIds,
+      context.missingReviewRequested,
+      context.missingReviewTargetAssetId,
+      context.joyAgentRunProjectId,
+      context.joyCodeAttachmentOwner,
+      context.joyCodeAttachmentChips,
+      context.historyEntries,
+      context.canUndo,
+      context.canRedo,
+      context.activeTimelineCompositionId,
+      context.activeTimelineInstancePath,
+      context.timelineTrackFlags,
+    ];
+    const panelMemoDeps = isStaticOnScrubAndZoom
+      ? baseStaticDeps
+      : isStaticOnZoomOnly
         ? [
-            api.id,
-            effectivePanelId,
-            createHub,
-            enhanceHub,
-            agentPreviewSurfaceVisible,
-            agentPreviewState,
-            context.storage,
-            context.session,
-            context.session.projectRevisionId,
-            context.session.historyCursorSequence,
-            context.timelineProject,
-            context.visualProject,
-            context.controlPlaneProject,
-            context.controlPlaneReady,
-            context.state.selectedIds,
-            context.state.playing,
-            ...(isStaticOnZoomOnly ? [context.state.playheadUs] : []),
-            context.createTool,
-            context.enhanceTool,
-            context.audioState,
-            context.droppedImportProgress,
-            context.missingAssetIds,
-            context.confirmedMissingAssetIds,
-            context.missingReviewRequested,
-            context.missingReviewTargetAssetId,
-            context.joyAgentRunProjectId,
-            context.joyCodeAttachmentOwner,
-            context.joyCodeAttachmentChips,
+            ...baseStaticDeps,
+            context.state.playheadUs,
+            context.monitorTextDraft,
+            context.previewVideoFrame,
+            context.previewVideoFrames,
+            context.clipFrameTick,
+            context.playback,
+            context.monitorTransport,
             context.agentContext,
             context.agentPolicy,
             context.agentPanelCommand,
             context.creativeBriefOptedIn,
             context.joyAgentRunController,
-            context.pluginHost,
-            context.historyEntries,
-            context.canUndo,
-            context.canRedo,
-            context.activeTimelineCompositionId,
-            context.activeTimelineInstancePath,
-            context.timelineTrackFlags,
+            context.nativeApprovalRequired,
+            context.activeAgentRoute,
+            context.inspectorTabRequest,
+            context.animationGraphFocus,
+            context.stickerTick,
+            context.wordTrimError,
+            context.transcriptionError,
+            context.proxyPlayback,
+            context.editTool,
           ]
         : undefined;
     if (
@@ -16651,8 +16684,10 @@ function EditorWorkspace({
   const importProjectFontAction = nativeSave === undefined ? undefined : importTextProjectFont;
   const workflowGraphForPanel = session.graphEnabled ? session.workflowGraph : undefined;
   const artifactsForPanel = session.graphEnabled ? session.artifacts : undefined;
-  const editorPanelContextValue = useMemo<EditorPanelContextValue>(
-    () => ({
+  const confirmedSavedRevision = nativeSave?.confirmedRevision;
+  const editorPanelContextValue = useMemo<EditorPanelContextValue>(() => {
+    let cachedDualLensProjection: ReturnType<typeof buildDualLensProjection> | undefined;
+    return {
       storage,
       state,
       monitorTextDraft,
@@ -16682,7 +16717,15 @@ function EditorWorkspace({
       canUndo: session.canUndo,
       canRedo: session.canRedo,
       historyEntries: session.historyEntries,
-      dualLensProjection,
+      get dualLensProjection() {
+        cachedDualLensProjection ??= buildDualLensProjection(
+          session.timelineProject,
+          session.visualProject,
+          state.playheadUs,
+          session.historyEntries,
+        );
+        return cachedDualLensProjection;
+      },
       lensReveal,
       revealInFlow,
       revealOnTimeline,
@@ -16752,6 +16795,12 @@ function EditorWorkspace({
       initialJoyCodeAttachmentOwner,
       setJoyCodeAttachmentOwner,
       pluginHost,
+      pluginRevision,
+      missingMediaTick,
+      folderBoundForTimeline,
+      confirmedSavedRevision,
+      nativeApprovalRequired,
+      activeAgentRoute,
       bumpProjectRevision,
       bumpPluginRevision,
       showToast,
@@ -16772,117 +16821,121 @@ function EditorWorkspace({
       resetMasterMeterOverload,
       readAudioLaneAnalyser,
       readAudioTrackAnalyser,
-    }),
-    [
-      storage,
-      state,
-      monitorTextDraft,
-      droppedImportProgress,
-      missingAssetIds,
-      confirmedMissingAssetIds,
-      missingReviewRequested,
-      missingReviewTargetAssetId,
-      handleMissingReviewRequestHandled,
-      previewVideoFrame,
-      previewVideoFrames,
-      clipFrameTick,
-      session,
-      controlPlaneProject,
-      controlPlaneProjectReady,
-      loadProjectAssetBlob,
-      getProjectWaveformWitness,
-      applyOriginalImageFit,
-      editTool,
-      speedCurvesEditable,
-      editSpeedCurve,
-      replaceAuthoredCurveSource,
-      playbackSnapshot,
-      dualLensProjection,
-      lensReveal,
-      revealInFlow,
-      revealOnTimeline,
-      workflowGraphForPanel,
-      dispatchGraph,
-      dataLanes,
-      artifactsForPanel,
-      dispatchArtifacts,
-      toggleTransportPlayback,
-      proxyPlayback,
-      handleProxyPlaybackChange,
-      seek,
-      handleToggleSelection,
-      selectClips,
-      handleClearSelection,
-      resetWorkspace,
-      dispatchTimeline,
-      dispatchMediaPlacement,
-      dispatchTimelineAndProjectAudio,
-      updateVisualProperty,
-      dispatchProject,
-      replaceVisualProject,
-      importProjectFontAction,
-      replaceVisualProjectAndAudio,
-      addStickerFromAsset,
-      addAdjustmentLayer,
-      addTreatmentLayer,
-      addCaptionLayer,
-      addHtmlSceneToSelectedClip,
-      makeSeedTitleEditable,
-      addJoyCode3DRender,
-      stickerTick,
-      audioState,
-      setAudioState,
-      transcribe,
-      trimTranscriptWord,
-      canTrimTranscriptWords,
-      wordTrimError,
-      transcriptionError,
-      generateSpeech,
-      undo,
-      redo,
-      jumpToHistory,
-      createTool,
-      enhanceTool,
-      activatePanel,
-      animationGraphFocus,
-      openAnimationGraph,
-      agentContext,
-      joyAgentRunController,
-      projectId,
-      agentPolicy,
-      agentPanelCommand,
-      inspectorTabRequest,
-      onInspectorTabRequestApplied,
-      openSubjectMasking,
-      openCompoundTabs,
-      openCompoundTimelineTab,
-      creativeBriefOptedIn,
-      creativeBriefRunner,
-      onCreativeBriefOptIn,
-      joyCodeAttachmentChips,
-      joyCodeAttachmentOwner,
-      initialJoyCodeAttachmentOwner,
-      setJoyCodeAttachmentOwner,
-      pluginHost,
-      bumpProjectRevision,
-      bumpPluginRevision,
-      showToast,
-      timelineViewport,
-      timelineTrackFlags,
-      timelineAutoFit,
-      snapping,
-      setSnappingPersisted,
-      activeTimelineCompositionId,
-      activeTimelineInstancePath,
-      setActiveTimelineCompositionId,
-      monitorTransport,
-      readPreviewMeterAnalyser,
-      readMasterMeterSnapshot,
-      resetMasterMeterOverload,
-      readAudioLaneAnalyser,
-      readAudioTrackAnalyser,
-    ],
-  );
+    };
+  }, [
+    storage,
+    state,
+    monitorTextDraft,
+    droppedImportProgress,
+    missingAssetIds,
+    confirmedMissingAssetIds,
+    missingReviewRequested,
+    missingReviewTargetAssetId,
+    handleMissingReviewRequestHandled,
+    previewVideoFrame,
+    previewVideoFrames,
+    clipFrameTick,
+    session,
+    controlPlaneProject,
+    controlPlaneProjectReady,
+    loadProjectAssetBlob,
+    getProjectWaveformWitness,
+    applyOriginalImageFit,
+    editTool,
+    speedCurvesEditable,
+    editSpeedCurve,
+    replaceAuthoredCurveSource,
+    playbackSnapshot,
+    lensReveal,
+    revealInFlow,
+    revealOnTimeline,
+    workflowGraphForPanel,
+    dispatchGraph,
+    dataLanes,
+    artifactsForPanel,
+    dispatchArtifacts,
+    toggleTransportPlayback,
+    proxyPlayback,
+    handleProxyPlaybackChange,
+    seek,
+    handleToggleSelection,
+    selectClips,
+    handleClearSelection,
+    resetWorkspace,
+    dispatchTimeline,
+    dispatchMediaPlacement,
+    dispatchTimelineAndProjectAudio,
+    updateVisualProperty,
+    dispatchProject,
+    replaceVisualProject,
+    importProjectFontAction,
+    replaceVisualProjectAndAudio,
+    addStickerFromAsset,
+    addAdjustmentLayer,
+    addTreatmentLayer,
+    addCaptionLayer,
+    addHtmlSceneToSelectedClip,
+    makeSeedTitleEditable,
+    addJoyCode3DRender,
+    stickerTick,
+    audioState,
+    setAudioState,
+    transcribe,
+    trimTranscriptWord,
+    canTrimTranscriptWords,
+    wordTrimError,
+    transcriptionError,
+    generateSpeech,
+    undo,
+    redo,
+    jumpToHistory,
+    createTool,
+    enhanceTool,
+    activatePanel,
+    animationGraphFocus,
+    openAnimationGraph,
+    agentContext,
+    joyAgentRunController,
+    projectId,
+    agentPolicy,
+    agentPanelCommand,
+    inspectorTabRequest,
+    onInspectorTabRequestApplied,
+    openSubjectMasking,
+    openCompoundTabs,
+    openCompoundTimelineTab,
+    creativeBriefOptedIn,
+    creativeBriefRunner,
+    onCreativeBriefOptIn,
+    joyCodeAttachmentChips,
+    joyCodeAttachmentOwner,
+    initialJoyCodeAttachmentOwner,
+    setJoyCodeAttachmentOwner,
+    pluginHost,
+    pluginRevision,
+    missingMediaTick,
+    folderBoundForTimeline,
+    confirmedSavedRevision,
+    nativeApprovalRequired,
+    activeAgentRoute,
+    bumpProjectRevision,
+    bumpPluginRevision,
+    showToast,
+    timelineViewport,
+    timelineTrackFlags,
+    timelineAutoFit,
+    snapping,
+    setSnappingPersisted,
+    activeTimelineCompositionId,
+    activeTimelineInstancePath,
+    setActiveTimelineCompositionId,
+    monitorTransport,
+    readPreviewMeterAnalyser,
+    readMasterMeterSnapshot,
+    resetMasterMeterOverload,
+    readAudioLaneAnalyser,
+    readAudioTrackAnalyser,
+  ]);
   const processCounts = {
     active: exportHistory.filter((entry) => entry.status === 'running').length,
     attention: exportHistory.filter(

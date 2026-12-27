@@ -238,6 +238,12 @@ export interface EditorPanelContextValue {
   readonly initialJoyCodeAttachmentOwner: JoyCodeAttachmentOwner;
   readonly setJoyCodeAttachmentOwner: (owner: JoyCodeAttachmentOwner | undefined) => void;
   readonly pluginHost: ReturnType<typeof createEditorPluginHost>;
+  readonly pluginRevision?: number;
+  readonly missingMediaTick?: number;
+  readonly folderBoundForTimeline?: boolean;
+  readonly confirmedSavedRevision?: string | undefined;
+  readonly nativeApprovalRequired?: boolean;
+  readonly activeAgentRoute?: unknown;
   readonly bumpProjectRevision: () => void;
   readonly bumpPluginRevision: () => void;
   readonly showToast: (

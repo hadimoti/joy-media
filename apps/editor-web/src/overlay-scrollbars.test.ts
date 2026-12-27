@@ -221,5 +221,19 @@ describe('installGlobalOverlayScrollbars', () => {
     Object.defineProperty(up, 'pointerId', { value: 11 });
     xTrack.dispatchEvent(up);
     expect(xTrack.classList.contains('is-dragging')).toBe(false);
+
+    // Moving the pointer directly onto the overlay scrollbar track or thumb keeps hovered=true (zero hover flicker!).
+    xTrack.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
+    expect(xTrack.classList.contains('is-visible')).toBe(true);
+    xThumb.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
+    expect(xTrack.classList.contains('is-visible')).toBe(true);
+
+    // Consecutive scroll events reuse cached layout without re-walking getComputedStyle.
+    const styleSpy = vi.spyOn(window, 'getComputedStyle');
+    tracks.scrollLeft = 420;
+    tracks.dispatchEvent(new Event('scroll', { bubbles: false }));
+    tracks.scrollLeft = 460;
+    tracks.dispatchEvent(new Event('scroll', { bubbles: false }));
+    expect(styleSpy).not.toHaveBeenCalled();
   });
 });
