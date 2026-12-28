@@ -1,3 +1,31 @@
+/* Flush right-edge scrollbar for Joy Code transcript (BUG-v124-05):
+   remove horizontal outer panel padding so `.joy-code-messages` runs flush to
+   the right border while keeping header, footer, and message content cleanly inset. */
+.joy-code-panel.joy-panel-root {
+  padding: 0.5rem 0 0;
+  gap: 0.35rem;
+}
+
+.joy-code-panel > .joy-panel-header,
+.joy-code-panel > .joy-panel-note,
+.joy-code-panel .joy-code-footer,
+.joy-code-panel .joy-code-history,
+.joy-code-panel .joy-code-creative-brief {
+  padding-inline: 0.55rem;
+}
+
+.joy-code-panel .joy-code-brief-artifact {
+  margin-inline: 0.55rem;
+}
+
+.joy-code-panel .joy-code-footer {
+  padding-bottom: 0.5rem;
+}
+
+.joy-code-panel .joy-code-messages {
+  padding: 0.75rem 0.9rem 1rem 0.8rem;
+}
+
 /* Scoped Joy Code layout fixes beating base container rules cleanly. */
 @container joy-code-panel (max-width: 28rem) {
   .joy-code-panel .joy-code-composer > .joy-code-capabilities:not(.joy-code-session-controls) {

@@ -490,4 +490,84 @@ describe('HTML scene capture text metrics', () => {
       expect(drawnTexts).toEqual([{ text: 'سلام', direction: 'rtl', textAlign: 'right', x: 200 }]);
     });
   });
+
+  it('BUG-v124-07: OPENFILM_PREVIEW_BRIDGE boots waitReady() and drives window.openfilm.render(t) when window.film is absent', async () => {
+    const descriptor = createOpenFilmIframeDescriptor('<html><body></body></html>', {
+      transparentBackground: true,
+    });
+    const script = descriptor.srcDoc.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+
+    let receive!: (event: unknown) => void;
+    const posted: Array<Record<string, unknown>> = [];
+    const renderedTimes: number[] = [];
+    const parent = {
+      postMessage: (msg: Record<string, unknown>) => {
+        posted.push(msg);
+      },
+    };
+    const windowObj: Record<string, unknown> = {
+      parent,
+      innerWidth: 1080,
+      innerHeight: 1920,
+      requestAnimationFrame: (cb: (ts: number) => void) => cb(0),
+      openfilm: {
+        render: (t: number) => {
+          renderedTimes.push(t);
+        },
+      },
+      addEventListener: (name: string, cb: typeof receive) => {
+        if (name === 'message') receive = cb;
+      },
+      getComputedStyle: () => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: '1',
+        backgroundColor: 'transparent',
+      }),
+    };
+    const bodyNode = {
+      nodeType: 1,
+      firstChild: undefined,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1080, height: 1920 }),
+    };
+    const documentObj = {
+      readyState: 'complete',
+      body: bodyNode,
+      documentElement: bodyNode,
+      fonts: { ready: Promise.resolve() },
+      addEventListener: () => undefined,
+      createElement: () => ({ width: 0, height: 0, getContext: () => null }),
+    };
+
+    runInNewContext(script, {
+      window: windowObj,
+      self: windowObj,
+      document: documentObj,
+      performance: { now: () => 0 },
+      Date,
+      Math,
+      WeakSet,
+      Promise,
+      Uint8ClampedArray,
+      setTimeout,
+      clearTimeout,
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(windowObj['__MANUAL_RENDER']).toBe(true);
+    expect(posted.some((m) => m['type'] === 'joy.scene.ready.v1')).toBe(true);
+    expect(posted.some((m) => m['type'] === 'joy.scene.failure.v1')).toBe(false);
+
+    receive({
+      source: parent,
+      data: {
+        type: 'joy.scene.update.v1',
+        instanceId: 'openfilm-fallback',
+        timeUs: 2_500_000,
+        variables: {},
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(renderedTimes).toEqual([2.5]);
+  });
 });

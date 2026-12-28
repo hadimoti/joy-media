@@ -46,11 +46,11 @@ body::-webkit-scrollbar,
 }
 
 .joy-overlay-sb--y {
-  width: 12px;
+  width: 10px;
 }
 
 .joy-overlay-sb--x {
-  height: 12px;
+  height: 10px;
 }
 
 .joy-overlay-sb-thumb {
@@ -68,27 +68,27 @@ body::-webkit-scrollbar,
 
 .joy-overlay-sb--y .joy-overlay-sb-thumb {
   top: 0;
-  right: 3px;
+  right: 1px;
   width: 5px;
 }
 
 .joy-overlay-sb--x .joy-overlay-sb-thumb {
   left: 0;
-  bottom: 3px;
+  bottom: 1px;
   height: 5px;
 }
 
 .joy-overlay-sb--y:hover .joy-overlay-sb-thumb,
 .joy-overlay-sb--y.is-dragging .joy-overlay-sb-thumb {
-  right: 2px;
-  width: 7px;
+  right: 1px;
+  width: 6px;
   background: rgba(255, 255, 255, 0.42);
 }
 
 .joy-overlay-sb--x:hover .joy-overlay-sb-thumb,
 .joy-overlay-sb--x.is-dragging .joy-overlay-sb-thumb {
-  bottom: 2px;
-  height: 7px;
+  bottom: 1px;
+  height: 6px;
   background: rgba(255, 255, 255, 0.42);
 }
 

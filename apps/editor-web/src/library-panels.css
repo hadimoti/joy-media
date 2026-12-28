@@ -651,12 +651,14 @@
     padding-block: 0;
   }
 
-  :is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail-list {
+  :is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+    .library-rail-list {
     justify-content: flex-start;
     padding: 4px 6px;
     gap: 4px;
   }
-  :is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail-item {
+  :is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+    .library-rail-item {
     width: 30px;
     min-width: 30px;
     height: 30px;
@@ -980,27 +982,32 @@
   white-space: nowrap;
 }
 
-/* ─── Templates, Transitions, Effects, Filters: compact icon-only left rail + zero side gaps ─── */
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) {
+/* ─── Templates, Text, Transitions, Effects, Filters: compact icon-only left rail + zero side gaps ─── */
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel) {
   padding: 0;
 }
-:is(.templates-panel, .effects-panel, .filters-panel) .joy-panel-body {
+:is(.templates-panel, .effects-panel, .filters-panel) .joy-panel-body,
+.text-panel:has(.library-browser) > .joy-panel-body {
   padding: 0;
   gap: 0;
   overflow: hidden;
 }
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-browser {
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+  .library-browser {
   grid-template-columns: 38px minmax(0, 1fr);
 }
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail {
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+  .library-rail {
   border-inline-end: 1px solid color-mix(in srgb, var(--joy-border) 68%, transparent);
 }
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail-list {
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+  .library-rail-list {
   align-items: center;
   gap: 4px;
   padding: 6px 3px;
 }
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail-item {
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+  .library-rail-item {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1010,15 +1017,17 @@
   padding: 0;
   border-radius: var(--radius-sm);
 }
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel)
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
   .library-rail-item[aria-selected='true'] {
   border-color: color-mix(in srgb, var(--joy-accent) 55%, var(--joy-border));
   background: color-mix(in srgb, var(--joy-accent) 12%, transparent);
   color: var(--joy-accent);
   box-shadow: none;
 }
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail-label,
-:is(.templates-panel, .transitions-panel, .effects-panel, .filters-panel) .library-rail-count {
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+  .library-rail-label,
+:is(.templates-panel, .text-panel, .transitions-panel, .effects-panel, .filters-panel)
+  .library-rail-count {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1102,6 +1111,80 @@
 .feature-hub--create .text-panel .joy-panel-body {
   padding: 4px 4px 10px;
   gap: 6px;
+}
+.text-panel .text-templates-browser .text-templates-view {
+  padding: 6px 6px 14px;
+}
+.text-html-scene-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 6px 16px;
+}
+.text-html-scene-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.text-html-scene-editor-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--joy-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.text-html-scene-reset-btn {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.text-html-scene-reset-btn:hover {
+  border-color: var(--joy-accent);
+  color: var(--joy-text);
+}
+.text-html-scene-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.text-html-scene-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.text-html-scene-slot-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--joy-text-secondary);
+}
+.text-html-scene-slot-label code {
+  color: var(--joy-accent);
+  font-size: 12px;
+  opacity: 0.85;
+}
+.text-html-scene-slot-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--joy-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text);
+  font-size: 12.5px;
+}
+.text-html-scene-slot-input:focus {
+  outline: none;
+  border-color: var(--joy-accent);
 }
 .feature-hub--create .voices-panel-viewport,
 .feature-hub--create .speech-captions-panel > .joy-panel-body {

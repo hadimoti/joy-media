@@ -1,10 +1,15 @@
-import { useState } from 'react';
-import type { HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
+import { useEffect, useMemo, useState } from 'react';
+import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
+import {
+  extractEditableHtmlSceneTexts,
+  upsertHtmlSceneTextOverride,
+} from '../html-scene-text-slots.js';
 import { ChevronDownIcon } from '../icons.js';
 import './SceneOverridesSection.css';
 
 export interface SceneOverridesSectionProps {
   readonly sceneId: string;
+  readonly agentScene?: AgentHtmlSceneRecordV1 | undefined;
   readonly overrides: readonly HtmlSceneDomOverrideV1[];
   readonly orphanedSelectors?: readonly string[] | undefined;
   readonly onChange: (nextOverrides: readonly HtmlSceneDomOverrideV1[]) => void;
@@ -12,12 +17,38 @@ export interface SceneOverridesSectionProps {
 
 export function SceneOverridesSection({
   sceneId,
+  agentScene,
   overrides,
   orphanedSelectors = [],
   onChange,
 }: SceneOverridesSectionProps) {
-  const [open, setOpen] = useState(false);
+  const textSlots = useMemo(() => extractEditableHtmlSceneTexts(agentScene), [agentScene]);
+  const textSlotSelectorSet = useMemo(
+    () => new Set(textSlots.map((slot) => slot.selector)),
+    [textSlots],
+  );
+  const [open, setOpen] = useState(textSlots.length > 0);
+  useEffect(() => {
+    setOpen(textSlots.length > 0);
+  }, [sceneId, textSlots.length]);
   const orphanSet = new Set(orphanedSelectors);
+  const nonSlotOverrides = useMemo(
+    () =>
+      overrides
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => {
+          if (item.n !== undefined || !textSlotSelectorSet.has(item.at)) return true;
+          return (
+            item.translatePx !== undefined ||
+            item.scale !== undefined ||
+            item.rotateDeg !== undefined ||
+            item.hidden === true ||
+            (item.runs !== undefined && item.runs.length > 0) ||
+            (item.style !== undefined && Object.keys(item.style).length > 0)
+          );
+        }),
+    [overrides, textSlotSelectorSet],
+  );
 
   const updateAt = (index: number, patch: Partial<HtmlSceneDomOverrideV1>) => {
     const next = overrides.map((item, idx) => (idx === index ? { ...item, ...patch } : item));
@@ -41,7 +72,11 @@ export function SceneOverridesSection({
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
         >
-          <span>Scene Overrides ({overrides.length})</span>
+          <span>
+            {textSlots.length > 0
+              ? `Scene Text & Overrides (${textSlots.length})`
+              : `Scene Overrides (${overrides.length})`}
+          </span>
           <span className="joy-scene-overrides-chevron">
             <ChevronDownIcon />
           </span>
@@ -70,17 +105,55 @@ export function SceneOverridesSection({
 
       {open && (
         <div className="joy-scene-overrides-body">
-          {overrides.length === 0 ? (
+          {textSlots.length > 0 && (
+            <div className="joy-scene-text-slots" data-testid="inspector-scene-text-slots">
+              {textSlots.map((slot) => {
+                const matched = overrides.find(
+                  (ov) => ov.at === slot.selector && ov.n === undefined && ov.text !== undefined,
+                );
+                const val = matched?.text ?? slot.defaultText;
+                return (
+                  <label key={slot.selector} className="joy-scene-text-slot">
+                    <span className="joy-scene-text-slot-meta">
+                      <span>{slot.label}</span>
+                      <code className="joy-scene-override-selector">{slot.selector}</code>
+                    </span>
+                    <input
+                      type="text"
+                      dir="auto"
+                      className="joy-scene-override-text"
+                      aria-label={`Scene text ${slot.label}`}
+                      value={val}
+                      onChange={(e) =>
+                        onChange(
+                          upsertHtmlSceneTextOverride(
+                            overrides,
+                            slot.selector,
+                            e.currentTarget.value,
+                            slot.defaultText,
+                          ),
+                        )
+                      }
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {overrides.length === 0 && textSlots.length === 0 ? (
             <p className="joy-scene-overrides-empty">
               No manual DOM overrides yet. User tweaks persist non-destructively across agent scene
               rewrites.
             </p>
-          ) : (
+          ) : nonSlotOverrides.length > 0 ? (
             <ul className="joy-scene-overrides-list">
-              {overrides.map((item, idx) => {
+              {nonSlotOverrides.map(({ item, idx }) => {
                 const isOrphan = orphanSet.has(item.at);
                 const tx = item.translatePx?.[0] ?? 0;
                 const ty = item.translatePx?.[1] ?? 0;
+                const showInlineText =
+                  item.text !== undefined &&
+                  (item.n !== undefined || !textSlotSelectorSet.has(item.at));
                 return (
                   <li
                     key={`${item.at}:${item.n ?? 0}:${idx}`}
@@ -139,7 +212,7 @@ export function SceneOverridesSection({
                       </label>
                     </div>
 
-                    {item.text !== undefined && (
+                    {showInlineText && item.text !== undefined && (
                       <input
                         type="text"
                         dir="auto"
@@ -153,7 +226,7 @@ export function SceneOverridesSection({
                 );
               })}
             </ul>
-          )}
+          ) : null}
         </div>
       )}
     </div>

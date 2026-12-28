@@ -5248,6 +5248,7 @@ export function AgentPanel({
   }
 
   function submitPrompt(prompt: string, options?: { readonly skipUserMessage?: boolean }) {
+    isNearBottomRef.current = true;
     const rawTrimmedInput = prompt.trim();
     if (rawTrimmedInput.length > MAX_COMPOSER_PROMPT_CHARS) {
       appendMessage(
@@ -5551,6 +5552,8 @@ export function AgentPanel({
       const collectedTextCodeState: StreamedProseCodeState = createStreamedProseCodeState();
       let lastProseSegmentCodeState: StreamedProseCodeState = createStreamedProseCodeState();
       let currentActiveTool: PublicToolPartItem | undefined;
+      const activeToolsInFlight = new Map<string, PublicToolPartItem>();
+      let autoToolCallSeq = 0;
       let currentCompletedTools: PublicToolPartItem[] = [];
       let currentSteps: PublicTaskStepItem[] = [];
       let currentTimeline: PublicTurnTimelineSegment[] = [];
@@ -5693,16 +5696,75 @@ export function AgentPanel({
         }
       };
 
+      const emitActiveToolPresence = (tool: PublicToolPartItem) => {
+        const formattedTool = formatToolStep({
+          label: tool.label,
+          status: 'running',
+          argsSummary: tool.argsSummary,
+        });
+        // BUG-DESKTOP-v123-07: Classify targetSurface strictly from the tool name,
+        // never from filenames or words like "render"/".glb" inside Bash/Read args,
+        // so the floating activity pill stays docked outside Program Monitor.
+        let surface: NonNullable<
+          Parameters<JoyAgentPresenceBridge['emitActivity']>[0]['targetSurface']
+        > = 'composer';
+        let phase: JoyAgentPhase = 'inspecting';
+        if (/^joy_edit\b|^joy_undo\b/i.test(tool.label)) {
+          surface = 'timeline';
+          phase = 'applying';
+        } else if (/^joy_project_inspect\b|^joy_targets_discover\b/i.test(tool.label)) {
+          surface = 'timeline';
+          phase = 'inspecting';
+        } else if (/^joy_scene_|^joy_render\b/i.test(tool.label)) {
+          surface = 'monitor';
+          phase = 'previewing';
+        } else if (formattedTool.kind === 'render') {
+          phase = 'previewing';
+        } else if (formattedTool.kind === 'run' || formattedTool.kind === 'write') {
+          phase = 'applying';
+        } else if (formattedTool.kind === 'wait' || formattedTool.kind === 'task') {
+          phase = 'planning';
+        }
+        acpPresenceBridge.emitActivity({
+          revision: latestSessionRef.current.historyCursorSequence,
+          phase,
+          stepLabel: formattedTool.fullTitle.slice(0, 72),
+          operationKind: `acp.tool.${tool.label.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 32)}`,
+          targetSurface: surface,
+          autoOpenTarget: false,
+          canStop: true,
+        });
+      };
+
       const upsertToolRecord = (tc: Record<string, unknown>) => {
-        const callId = String(tc['callId'] ?? `acp-tc-${currentCompletedTools.length + 1}`);
-        const title = String(tc['title'] ?? 'tool');
         const statusRaw = String(tc['status'] ?? 'in_progress').toLowerCase();
-        const argsSummary = serializePayload(tc['input']);
+        const rawTitle = typeof tc['title'] === 'string' ? tc['title'].trim() : '';
+        const rawCallId = tc['callId'];
+        let callId: string;
+        if (rawCallId !== undefined && rawCallId !== null && String(rawCallId).trim().length > 0) {
+          callId = String(rawCallId);
+        } else if (statusRaw === 'completed' || statusRaw === 'failed') {
+          const inFlightValues = Array.from(activeToolsInFlight.values());
+          const matchedByTitle =
+            rawTitle.length > 0
+              ? [...inFlightValues].reverse().find((item) => item.label === rawTitle)
+              : undefined;
+          const fallbackMatch = matchedByTitle ?? inFlightValues.at(-1);
+          callId = fallbackMatch?.id ?? `acp-tc-${++autoToolCallSeq}`;
+        } else {
+          callId = `acp-tc-${++autoToolCallSeq}`;
+        }
+        const prevActive = activeToolsInFlight.get(callId);
+        const title =
+          rawTitle.length > 0 && rawTitle.toLowerCase() !== 'tool'
+            ? rawTitle
+            : (prevActive?.label ?? (rawTitle || 'tool'));
+        const incomingArgs = serializePayload(tc['input']);
+        const argsSummary = incomingArgs ?? prevActive?.argsSummary;
         const outSummary = serializePayload(tc['output']);
         if (statusRaw === 'completed' || statusRaw === 'failed') {
-          if (currentActiveTool?.id === callId) {
-            currentActiveTool = undefined;
-          }
+          activeToolsInFlight.delete(callId);
+          currentActiveTool = Array.from(activeToolsInFlight.values()).at(-1);
           const settled: PublicToolPartItem = {
             id: callId,
             label: title,
@@ -5732,52 +5794,21 @@ export function AgentPanel({
               autoOpenTarget: false,
               canStop: true,
             });
+          } else {
+            emitActiveToolPresence(currentActiveTool);
           }
         } else {
-          currentActiveTool = {
+          const runningItem: PublicToolPartItem = {
             id: callId,
             label: title,
             status: 'running',
             ...(argsSummary !== undefined ? { argsSummary } : {}),
           };
-          upsertTimelineTool(currentActiveTool);
-          const formattedTool = formatToolStep({
-            label: title,
-            status: 'running',
-            argsSummary,
-          });
-          // BUG-DESKTOP-v123-07: Classify targetSurface strictly from the tool name,
-          // never from filenames or words like "render"/".glb" inside Bash/Read args,
-          // so the floating activity pill stays docked outside Program Monitor.
-          let surface: NonNullable<
-            Parameters<JoyAgentPresenceBridge['emitActivity']>[0]['targetSurface']
-          > = 'composer';
-          let phase: JoyAgentPhase = 'inspecting';
-          if (/^joy_edit\b|^joy_undo\b/i.test(title)) {
-            surface = 'timeline';
-            phase = 'applying';
-          } else if (/^joy_project_inspect\b|^joy_targets_discover\b/i.test(title)) {
-            surface = 'timeline';
-            phase = 'inspecting';
-          } else if (/^joy_scene_|^joy_render\b/i.test(title)) {
-            surface = 'monitor';
-            phase = 'previewing';
-          } else if (formattedTool.kind === 'render') {
-            phase = 'previewing';
-          } else if (formattedTool.kind === 'run' || formattedTool.kind === 'write') {
-            phase = 'applying';
-          } else if (formattedTool.kind === 'wait' || formattedTool.kind === 'task') {
-            phase = 'planning';
-          }
-          acpPresenceBridge.emitActivity({
-            revision: latestSessionRef.current.historyCursorSequence,
-            phase,
-            stepLabel: formattedTool.fullTitle.slice(0, 72),
-            operationKind: `acp.tool.${title.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 32)}`,
-            targetSurface: surface,
-            autoOpenTarget: false,
-            canStop: true,
-          });
+          activeToolsInFlight.delete(callId);
+          activeToolsInFlight.set(callId, runningItem);
+          currentActiveTool = runningItem;
+          upsertTimelineTool(runningItem);
+          emitActiveToolPresence(runningItem);
         }
         const extractedChips = extractScoutedAssetChipsFromTool({
           label: title,
@@ -6148,7 +6179,18 @@ export function AgentPanel({
       const stopNow = (opts?: { readonly keepPresenceForPause?: boolean }) => {
         if (finalized) return;
         finalized = true;
-        if (currentActiveTool !== undefined) {
+        if (activeToolsInFlight.size > 0) {
+          for (const inFlightTool of activeToolsInFlight.values()) {
+            const interruptedTool: PublicToolPartItem = {
+              ...inFlightTool,
+              status: 'failed',
+              errorDetail: 'Interrupted',
+            };
+            upsertTimelineTool(interruptedTool);
+          }
+          activeToolsInFlight.clear();
+          currentActiveTool = undefined;
+        } else if (currentActiveTool !== undefined) {
           const interruptedTool: PublicToolPartItem = {
             ...currentActiveTool,
             status: 'failed',
@@ -10101,6 +10143,7 @@ export function AgentPanel({
   ]);
 
   useEffect(() => {
+    isNearBottomRef.current = true;
     setLiveToolParts([]);
     setLivePlanSteps([]);
     setLivePublicPartsExpanded({});
@@ -10116,7 +10159,8 @@ export function AgentPanel({
       activeThread.messages.length === 0 &&
       lastRun === undefined &&
       !hasDecisionCards &&
-      activityStatus === undefined
+      activityStatus === undefined &&
+      acpLiveTurn === undefined
     )
       return;
     scrollMessagesToEnd();
@@ -10997,6 +11041,8 @@ export function AgentPanel({
             ref={messagesScrollRef}
             onLoadCapture={scrollMessagesToEnd}
             className={`joy-code-messages${activeThread?.messages.length === 0 ? ' is-empty' : ''}`}
+            role="log"
+            aria-label="Joy Code conversation"
             aria-live="polite"
             hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
             onScroll={(event) => {

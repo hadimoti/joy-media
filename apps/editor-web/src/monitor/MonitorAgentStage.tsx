@@ -367,17 +367,20 @@ export function MonitorAgentStage({
                 onClick={handleFocusApproval}
               >
                 <span className="monitor-stage-dot is-warning" aria-hidden="true" />
-                <span>AWAITING APPROVAL · Review →</span>
+                <span className="monitor-stage-pill-label">AWAITING APPROVAL · Review →</span>
               </button>
             ) : (
               <span
-                className="monitor-stage-pill"
+                className="monitor-stage-pill monitor-stage-pill--agent"
                 dir="ltr"
+                title={stage.agentLabel}
                 data-testid="monitor-stage-status-pill"
               >
                 <span className="monitor-stage-dot" aria-hidden="true" />
-                <span>{stage.agentLabel.toUpperCase()}</span>
-                <span aria-hidden="true">·</span>
+                <span className="monitor-stage-pill-label">{stage.agentLabel.toUpperCase()}</span>
+                <span className="monitor-stage-pill-sep" aria-hidden="true">
+                  ·
+                </span>
                 <StageTimecodeClock startedAtMs={stage.startedAtMs} />
               </span>
             )}
@@ -579,15 +582,25 @@ export function MonitorAgentStage({
           ) : isRetained ? (
             <span className="monitor-stage-pill" dir="ltr" data-testid="monitor-stage-status-pill">
               <span aria-hidden="true">◇</span>
-              <span>
+              <span className="monitor-stage-pill-label">
                 CAPTURED DAILIES · {dailies.length} {dailies.length === 1 ? 'FRAME' : 'FRAMES'}
               </span>
             </span>
           ) : (
-            <span className="monitor-stage-pill" dir="ltr" data-testid="monitor-stage-status-pill">
+            <span
+              className="monitor-stage-pill monitor-stage-pill--agent"
+              dir="ltr"
+              title={`Live from ${stage.agentLabel}`}
+              data-testid="monitor-stage-status-pill"
+            >
               <span className="monitor-stage-dot is-live" aria-hidden="true" />
-              <span>LIVE FROM {stage.agentLabel.toUpperCase()}</span>
-              <span aria-hidden="true">·</span>
+              <span className="monitor-stage-pill-label">
+                <span className="monitor-stage-pill-prefix">LIVE FROM </span>
+                {stage.agentLabel.toUpperCase()}
+              </span>
+              <span className="monitor-stage-pill-sep" aria-hidden="true">
+                ·
+              </span>
               <StageTimecodeClock startedAtMs={stage.startedAtMs} />
             </span>
           )}
@@ -787,12 +800,19 @@ export function TimelineAgentWhisper({
       aria-live="polite"
       data-testid="timeline-agent-whisper"
     >
-      <span className="timeline-agent-whisper-glyph" aria-hidden="true">
-        ◇
-      </span>
-      <span className="timeline-agent-whisper-text" dir="auto">
-        {`${stage.agentLabel} active · ${stage.phaseLabel.toLowerCase()} (${metric}) — tracks populate automatically when edits commit`}
-      </span>
+      <div className="timeline-agent-whisper-viewport" dir="ltr">
+        <div
+          className="timeline-agent-whisper-marquee"
+          data-testid="timeline-agent-whisper-marquee"
+        >
+          <span className="timeline-agent-whisper-glyph" aria-hidden="true">
+            ◇
+          </span>
+          <span className="timeline-agent-whisper-text" dir="auto">
+            {`${stage.agentLabel} active · ${stage.phaseLabel.toLowerCase()} (${metric}) — tracks populate automatically when edits commit`}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

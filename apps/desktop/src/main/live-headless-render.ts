@@ -20,6 +20,10 @@ import type {
   LiveHeadlessRenderResult,
 } from './acp/joy-live-mcp-bridge.js';
 import { HEADLESS_RENDER_ARGUMENT } from './headless-render.js';
+import {
+  createWindowsRenderLifeline,
+  type WindowsRenderLifelineServer,
+} from './windows-render-lifeline.js';
 
 export const LIVE_RENDER_TIMEOUT_MS = 10 * 60_000;
 
@@ -124,7 +128,7 @@ export interface LiveNativeHeadlessRenderDeps {
           readonly cwd: string;
           readonly env: NodeJS.ProcessEnv;
           readonly windowsHide: boolean;
-          readonly stdio: ['pipe', 'ignore', 'ignore'];
+          readonly stdio: ['pipe' | 'ignore', 'ignore', 'ignore'];
         },
       ) => ChildProcess)
     | undefined;
@@ -188,11 +192,8 @@ export async function executeNativeLiveHeadlessRender(
   writeFileSync(requestPath, JSON.stringify(renderRequest), 'utf8');
 
   const { command, prefixArgs } = deps.resolveElectronLaunch();
-  const spawnArgs = [
-    ...prefixArgs,
-    `${HEADLESS_RENDER_ARGUMENT}${requestPath}`,
-    '--joy-media-parent-pipe',
-  ];
+  const useWindowsLifeline = process.platform === 'win32';
+  let lifeline: WindowsRenderLifelineServer | undefined;
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
   delete env['ELECTRON_RUN_AS_NODE'];
 
@@ -201,6 +202,14 @@ export async function executeNativeLiveHeadlessRender(
   let childClosedPromise: Promise<void> | undefined;
 
   try {
+    if (useWindowsLifeline) {
+      lifeline = await createWindowsRenderLifeline(stageDir);
+    }
+    const spawnArgs = [
+      ...prefixArgs,
+      `${HEADLESS_RENDER_ARGUMENT}${requestPath}`,
+      useWindowsLifeline ? '--joy-media-parent-socket' : '--joy-media-parent-pipe',
+    ];
     await new Promise<void>((resolveChild, rejectChild) => {
       if (input.signal.aborted) {
         rejectChild(new Error('joy_render was cancelled.'));
@@ -210,9 +219,12 @@ export async function executeNativeLiveHeadlessRender(
         cwd: tmpdir(),
         env,
         windowsHide: true,
-        stdio: ['pipe', 'ignore', 'ignore'],
+        stdio: [useWindowsLifeline ? 'ignore' : 'pipe', 'ignore', 'ignore'],
       });
       activeChild = child;
+      if (lifeline !== undefined && typeof child.pid === 'number' && child.pid > 0) {
+        lifeline.setChildPid(child.pid);
+      }
       childClosedPromise = new Promise<void>((resolveClose) => {
         child.once('close', () => resolveClose());
         child.once('error', () => resolveClose());
@@ -227,10 +239,12 @@ export async function executeNativeLiveHeadlessRender(
         else resolveChild();
       };
       const onAbort = () => {
+        lifeline?.disconnect();
         stopTree(child);
         finish(new Error('joy_render was cancelled.'));
       };
       const timer = setTimeout(() => {
+        lifeline?.disconnect();
         stopTree(child);
         finish(new Error(`joy_render timed out after ${Math.round(timeoutMs / 1000)}s.`));
       }, timeoutMs);
@@ -310,6 +324,7 @@ export async function executeNativeLiveHeadlessRender(
     };
   } finally {
     if (activeChild && activeChild.exitCode === null && childClosedPromise) {
+      lifeline?.disconnect();
       stopTree(activeChild);
       await Promise.race([
         childClosedPromise,
@@ -320,6 +335,9 @@ export async function executeNativeLiveHeadlessRender(
           }
         }),
       ]);
+    }
+    if (lifeline !== undefined) {
+      await lifeline.close().catch(() => undefined);
     }
     try {
       rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

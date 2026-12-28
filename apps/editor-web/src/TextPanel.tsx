@@ -1,5 +1,5 @@
 import { editableSeedScene, seedSceneText, updateSeedSceneText } from './seed-scene-text.js';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useState, type ComponentType } from 'react';
 import type {
   JoyProjectV1,
   TextDocumentV1,
@@ -16,18 +16,31 @@ import {
   textDocumentToString,
 } from '@joy-media/project-schema';
 import { PanelShell } from './PanelShell.js';
-import { SlidingTabFrame } from './SlidingTabFrame.js';
+import { LibraryRail, libraryTabPanelProps, type LibraryRailItem } from './LibraryRail.js';
 import { ColorSwatchPicker } from './ColorPickerPopover.js';
 import { PropertyRow } from './components/PropertyRow.js';
 import {
   SliderPropertyControl,
   useTransientPropertyControl,
 } from './components/PropertyControlAdapters.js';
-import { TextTabIcon } from './icons.js';
+import {
+  EnhanceIcon,
+  LibraryIcon,
+  LowerThirdIcon,
+  SocialIcon,
+  TextTabIcon,
+} from './icons.js';
+import {
+  clearHtmlSceneTextOverrides,
+  extractEditableHtmlSceneTexts,
+  getAgentHtmlSceneRecord,
+  upsertHtmlSceneTextOverride,
+} from './html-scene-text-slots.js';
 import { resolveObjectIdForSelection } from './sticker-bindings.js';
 import { TEXT_TEMPLATES, type TextTemplateV1 } from './text-template-catalog.js';
 import { insertTextTemplate } from './text-template-transaction.js';
 import type { EditorSession } from './editor-session.js';
+import './library-panels.css';
 
 function TextRangeRow({
   targetKey,
@@ -115,12 +128,16 @@ export function createProjectFontSelectionGuard() {
   };
 }
 
-const CATEGORIES: readonly TextCategory[] = [
-  'All',
-  'Titles',
-  'Lower thirds',
-  'Highlights',
-  'Social',
+const CATEGORY_VIEWS: readonly {
+  readonly id: TextCategory;
+  readonly label: string;
+  readonly icon: ComponentType;
+}[] = [
+  { id: 'All', label: 'All', icon: LibraryIcon },
+  { id: 'Titles', label: 'Titles', icon: TextTabIcon },
+  { id: 'Lower thirds', label: 'Lower thirds', icon: LowerThirdIcon },
+  { id: 'Highlights', label: 'Highlights', icon: EnhanceIcon },
+  { id: 'Social', label: 'Social', icon: SocialIcon },
 ];
 const SPAN_GRADIENT_PRESETS = [
   {
@@ -186,12 +203,26 @@ export function TextPanel({
   /** 1B-09: Direct Inspector edit handoff after inserting a text preset. */
   readonly onRequestInspectorEdit?: ((clipId: string) => void) | undefined;
 }) {
+  const railPanelId = useId();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<TextCategory>('All');
   const [activeTab, setActiveTab] = useState<TextTab>('templates');
   const boundId = resolveObjectIdForSelection(project, selectedIds);
   const boundObject = boundId === undefined ? undefined : project.visualObjects[boundId];
   const sceneId = editableSeedScene(project, boundObject);
+  const selectedAgentHtmlSceneObject =
+    boundObject?.kind === 'html-scene' && boundObject.agentSceneId !== undefined
+      ? boundObject
+      : undefined;
+  const selectedAgentHtmlScene = getAgentHtmlSceneRecord(
+    project,
+    selectedAgentHtmlSceneObject?.agentSceneId,
+  );
+  const htmlSceneTextSlots = useMemo(
+    () => extractEditableHtmlSceneTexts(selectedAgentHtmlScene),
+    [selectedAgentHtmlScene],
+  );
+  const canEditHtmlSceneText = selectedAgentHtmlSceneObject !== undefined;
   const objectId = sceneId === undefined ? resolveTextObjectId(project, selectedIds) : sceneId;
   const selectedObject = objectId === undefined ? undefined : project.visualObjects[objectId];
   const selectedText = selectedObject?.kind === 'text' ? selectedObject : undefined;
@@ -202,9 +233,23 @@ export function TextPanel({
   useLayoutEffect(() => () => projectFontSelection.invalidate(), [projectFontSelection]);
 
   useEffect(() => {
-    if (selectedText === undefined && sceneId === undefined && activeTab === 'edit')
+    if (
+      selectedText === undefined &&
+      sceneId === undefined &&
+      !canEditHtmlSceneText &&
+      activeTab === 'edit'
+    )
       setActiveTab('templates');
-  }, [activeTab, selectedText, sceneId]);
+  }, [activeTab, selectedText, sceneId, canEditHtmlSceneText]);
+
+  const categoryRailItems: readonly LibraryRailItem[] = useMemo(
+    () =>
+      CATEGORY_VIEWS.map((item) => {
+        const CategoryIcon = item.icon;
+        return { id: item.id, label: item.label, icon: <CategoryIcon /> };
+      }),
+    [],
+  );
 
   const filteredTemplates = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -241,48 +286,44 @@ export function TextPanel({
         {
           id: 'edit',
           label: 'Edit',
-          disabled: selectedText === undefined && sceneId === undefined,
+          disabled: selectedText === undefined && sceneId === undefined && !canEditHtmlSceneText,
         },
       ]}
       activeTab={activeTab}
       onTabChange={(id) => setActiveTab(id as TextTab)}
     >
       {activeTab === 'templates' ? (
-        <section className="text-templates-view" aria-label="Text templates">
-          <div className="text-category-row" role="tablist" aria-label="Text template categories">
-            <SlidingTabFrame activeKey={category} />
-            {CATEGORIES.map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                aria-selected={category === item}
-                className="text-category-button"
-                onClick={() => setCategory(item)}
-              >
-                {item}
-              </button>
-            ))}
+        <div className="library-browser text-templates-browser">
+          <LibraryRail
+            label="Text template categories"
+            items={categoryRailItems}
+            selectedId={category}
+            onSelect={(id) => setCategory(id as TextCategory)}
+            panelId={railPanelId}
+          />
+          <div className="library-browser-main" {...libraryTabPanelProps(railPanelId, category)}>
+            <section className="text-templates-view" aria-label="Text templates">
+              <div className="text-template-grid">
+                {filteredTemplates.map((template) => (
+                  <button
+                    key={template.id}
+                    type="button"
+                    className="text-template-card"
+                    aria-label={`Add ${template.label}`}
+                    onClick={() => addTemplate(template)}
+                  >
+                    <TemplatePreview template={template} />
+                    <span className="text-template-card-label">{template.label}</span>
+                    <span className="text-template-card-description">{template.description}</span>
+                  </button>
+                ))}
+              </div>
+              {filteredTemplates.length === 0 && (
+                <p className="text-empty-hint">No text templates match this search.</p>
+              )}
+            </section>
           </div>
-          <div className="text-template-grid">
-            {filteredTemplates.map((template) => (
-              <button
-                key={template.id}
-                type="button"
-                className="text-template-card"
-                aria-label={`Add ${template.label}`}
-                onClick={() => addTemplate(template)}
-              >
-                <TemplatePreview template={template} />
-                <span className="text-template-card-label">{template.label}</span>
-                <span className="text-template-card-description">{template.description}</span>
-              </button>
-            ))}
-          </div>
-          {filteredTemplates.length === 0 && (
-            <p className="text-empty-hint">No text templates match this search.</p>
-          )}
-        </section>
+        </div>
       ) : sceneId !== undefined ? (
         <section aria-label="Sample title text">
           {Object.entries(seedSceneText(project, sceneId)).map(([field, value]) => (
@@ -299,6 +340,86 @@ export function TextPanel({
               />
             </label>
           ))}
+        </section>
+      ) : selectedAgentHtmlSceneObject !== undefined ? (
+        <section className="text-html-scene-editor" aria-label="HTML scene text">
+          <div className="text-html-scene-editor-head">
+            <strong className="text-html-scene-editor-title" dir="auto">
+              {selectedAgentHtmlScene?.title ?? selectedAgentHtmlSceneObject.agentSceneId}
+            </strong>
+            {selectedAgentHtmlSceneObject.domOverrides?.some((ov) => ov.text !== undefined) && (
+              <button
+                type="button"
+                className="text-html-scene-reset-btn"
+                onClick={() => {
+                  onProjectPreview?.(undefined);
+                  onProjectChange({
+                    ...project,
+                    visualObjects: {
+                      ...project.visualObjects,
+                      [selectedAgentHtmlSceneObject.id]: {
+                        ...selectedAgentHtmlSceneObject,
+                        domOverrides: clearHtmlSceneTextOverrides(
+                          selectedAgentHtmlSceneObject.domOverrides ?? [],
+                        ),
+                      },
+                    },
+                  });
+                }}
+              >
+                Reset text
+              </button>
+            )}
+          </div>
+          {htmlSceneTextSlots.length === 0 ? (
+            <p className="text-empty-hint">
+              No static HTML text nodes found in this scene. Use Joy Code or Scene Overrides in the
+              Inspector to adjust dynamic elements.
+            </p>
+          ) : (
+            <div className="text-html-scene-slots">
+              {htmlSceneTextSlots.map((slot) => {
+                const activeOverride = selectedAgentHtmlSceneObject.domOverrides?.find(
+                  (ov) => ov.at === slot.selector && ov.n === undefined && ov.text !== undefined,
+                );
+                const currentValue = activeOverride?.text ?? slot.defaultText;
+                return (
+                  <label key={slot.selector} className="text-html-scene-slot">
+                    <span className="text-html-scene-slot-label">
+                      <span>{slot.label}</span>
+                      <code>{slot.selector}</code>
+                    </span>
+                    <input
+                      type="text"
+                      dir="auto"
+                      className="text-html-scene-slot-input"
+                      aria-label={`Edit ${slot.label}`}
+                      value={currentValue}
+                      onChange={(event) => {
+                        const nextOverrides = upsertHtmlSceneTextOverride(
+                          selectedAgentHtmlSceneObject.domOverrides ?? [],
+                          slot.selector,
+                          event.currentTarget.value,
+                          slot.defaultText,
+                        );
+                        onProjectPreview?.(undefined);
+                        onProjectChange({
+                          ...project,
+                          visualObjects: {
+                            ...project.visualObjects,
+                            [selectedAgentHtmlSceneObject.id]: {
+                              ...selectedAgentHtmlSceneObject,
+                              domOverrides: nextOverrides,
+                            },
+                          },
+                        });
+                      }}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          )}
         </section>
       ) : selectedText === undefined ? (
         <section className="text-empty-state">
