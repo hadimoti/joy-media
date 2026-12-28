@@ -1,8 +1,8 @@
 # JOY Media — Current State & Architecture Ledger
 
-**Last Updated:** 2026-12-23 (UTC)
-**Target Release:** `v1.2.2` (Pre-publication candidate — MIT Open Source; latest tagged release: `v1.2.1`)
-**Primary Surfaces:** Local-First Desktop NLE (Windows x64 installer/ZIP, macOS from source), Headless CLI & 11-Tool Stdio MCP Server (Windows/macOS/Linux)
+**Last Updated:** 2026-12-28 (UTC)
+**Target Release:** `v1.2.3` (MIT Open Source)
+**Primary Surfaces:** Local-First Desktop NLE (Windows x64 installer/ZIP, macOS from source), Headless CLI & 15-Tool Stdio MCP Server (Windows/macOS/Linux)
 **Public Landing Site:** Static bilingual EN/FA RTL site at [`https://joyst.ir`](https://joyst.ir) / [`https://joyst.ir/fa`](https://joyst.ir/fa) (`apps/site`, zero scripts, zero forms, zero cookies, zero server API)  
 **Historical Log:** Preserved at [`docs/archive/STATE-historical-2026-09-18.md`](docs/archive/STATE-historical-2026-09-18.md)
 
@@ -16,36 +16,37 @@ JOY Media is a **100% local-first, open-source MIT video editor, headless CLI, a
 ┌────────────────────────────────────────────────────────────────────────────┐
 │                       JOY Media Desktop & Headless CLI                     │
 │  Electron + React 19 · Native .joyproj WAL SQLite · Rational Microseconds  │
-│  Pixi/WebGL 3D & Effects · Offline openfilm-0.1 HTML Scenes (Strict CSP)   │
+│  Embedded Circular Color Wheels/Curves/HSL/Scopes · 60fps Precision Ruler  │
+│  Pixi/WebGL 3D & Effects · Offline openfilm-0.1 + Beat-Reactive Runtime    │
 │  Parallel Chromium Pool · FFmpeg 4K UHD & ProRes 4444 Alpha Interchange    │
-│  Joy Code (Scoped Creative Skills · 36 ACP Harnesses · Point-to-Agent)     │
-│  11-Tool Local Stdio MCP Server (joy-media mcp) · OS Credential Vault      │
+│  Joy Code (Scoped Skills · 36 ACP Harnesses · Strata LLM & WanGP Bridges)  │
+│  15-Tool Local Stdio MCP Server (joy-media mcp) · OS Credential Vault      │
 └────────────────────────────────────────────────────────────────────────────┘
                                      │
-                 Direct optional provider / local CLI calls
-             (User's own API keys, OAuth sessions, local CLIs, or
-              opt-in personal Telegram bot; zero JOY server or telemetry)
+         Direct optional local bridges, cloud providers, or local CLIs
+       (Loopback Strata/WanGP allowed in Local-only mode; user's own keys,
+        OAuth sessions, local CLIs, or opt-in Telegram bot; zero JOY server)
 ```
 
-- **Transactional `.joyproj` Persistence:** Authoritative WAL SQLite project heads with revision-fenced CAS commits, idempotent command replay, atomic Undo/Redo shared across Desktop and CLI, and portable `.joyproject.json` packages.
-- **Native Persian RTL & Self-Hosted Fonts:** Bundled SIL OFL-1.1 Inter, Vazirmatn, Noto Sans Arabic, and Noto Naskh Arabic across the editor, safe-margin RTL titles and captions (preserving literal `U+200C` half-spaces), and `joyst.ir/fa`.
-- **Agentic Editing & Extensions:** Joy Code combines a deterministic zero-LLM creative skill router (4K/8K budgeted, read-only QC isolated), 36 local ACP coding harnesses, Point-to-Agent canvas/timeline context pills (`[1]`, `[2]`), optional desktop-hosted Telegram remote control (`/rc`, off by default, with timeline editing, authorized `/workspace` coding controls, supported provider/audited Qwen Code routes, and `/approve off|auto|all`), Personal AI media providers (Runway & Kling Chrome OAuth 2.1 + PKCE), and skill-bundled extensions (`skills/<name>/SKILL.md`) with Safe Mode isolation.
+- **Transactional `.joyproj` Persistence:** Authoritative WAL SQLite project heads with revision-fenced CAS commits, idempotent command replay, atomic Undo/Redo (bounded `<= 200` snapshots) shared across Desktop and CLI, and portable `.joyproject.json` packages.
+- **Pro Color Grading & Native Persian RTL:** Embedded `ColorPanel` (`Inspector -> Color`) with circular 3-Way + Offset Color Wheels, RGB Curves, 8-Band HSL, Looks, and Live Scopes; unified 3-Gray Obsidian Studio Palette (`#262626`/`#191919`/`#323232`); bundled SIL OFL-1.1 Inter, Vazirmatn, Noto Sans Arabic, and Noto Naskh Arabic; MIT Persian Chatterbox presets & fine-tuned Persian Whisper v2 STT.
+- **Agentic Editing, Local Bridges & Extensions:** Joy Code combines a deterministic zero-LLM creative skill router (4K/8K budgeted, read-only QC isolated), local open-weight model bridges (**Strata** LLM/vision + **WanGP** MCP v2.1 visual generation with single-GPU VRAM handoff), 36 local ACP coding harnesses, Point-to-Agent canvas/timeline context pills (`[1]`, `[2]`), optional desktop-hosted Telegram remote control (`/rc`, off by default, with timeline editing, final MP4 export delivery, authorized `/workspace` coding controls, supported provider/audited Qwen Code routes, and `/approve off|auto|all`), Personal AI media providers (Runway & Kling Chrome OAuth 2.1 + PKCE), and skill-bundled extensions (`skills/<name>/SKILL.md`) with Safe Mode isolation.
 
 ---
 
-## 2. Release v1.2.2 Candidate Highlights
+## 2. Release v1.2.3 Highlights
 
-See [`RELEASE_NOTES_v1.2.2.md`](RELEASE_NOTES_v1.2.2.md) and [`docs/USER-GUIDE-v1.2.2.md`](docs/USER-GUIDE-v1.2.2.md) for the complete user-facing breakdown (historical [`RELEASE_NOTES_v1.2.1.md`](RELEASE_NOTES_v1.2.1.md) and [`RELEASE_NOTES_v1.2.0.md`](RELEASE_NOTES_v1.2.0.md) remain intact):
+See [`RELEASE_NOTES_v1.2.3.md`](RELEASE_NOTES_v1.2.3.md) and [`docs/USER-GUIDE-v1.2.3.md`](docs/USER-GUIDE-v1.2.3.md) for the complete user-facing breakdown (historical `RELEASE_NOTES_v1.2.2.md`, `RELEASE_NOTES_v1.2.1.md`, and `RELEASE_NOTES_v1.2.0.md` remain intact):
 
-1. **Joy Code Creative Skill Router & Read-Only QC Isolation** (`packages/agent-tools/src/creative-skill-directory.ts`, `apps/editor-web/src/joy-agent/`): deterministic EN/FA skill routing, host-enforced `allowedOperationKinds`, bounded 4K/8K context budgeting, strict read-only QC inspection, exact target/direction trim validation, and a local-only checkpointed coding loop (`apps/desktop/src/main/coding/`).
-2. **Optional Desktop-Hosted Telegram Remote Control (`/rc`)** (`apps/desktop/src/main/telegram/`, `apps/editor-web/src/joy-agent/ui/TelegramConnection.tsx`): off by default with zero startup network traffic; OS-encrypted local BotFather token storage (distinct from Telegram server transport for messages/replies/diffs/approvals and direct calls to the selected cloud/local model provider); single-use `XXX-XXX` pairing; `/rc` session sharing (`timeline-editing` default for new shares; legacy `replies-only` grants supported without defining new shares), `/sessions`, `/detach`, and revocation; remote timeline editing and authorized `/workspace` coding controls over configured providers or audited ACP harnesses (currently Qwen Code, failing closed for unverified harnesses); ephemeral per-attachment `/approve off` (ask every time), `/approve auto` (safe timeline additions only), and `/approve all` (session-scoped automatic timeline edits including destructive timeline edits plus non-destructive coding actions, while destructive coding actions still require approval; resets on `/approve off`, switch, detach, or restart; `/undo` rollback).
-3. **Enhance Previews, Live Looks & Studio Polish** (`tooling/previews/`, `apps/editor-web/src/EnhanceLooksHost.tsx`, `apps/editor-web/src/LooksPanel.tsx`): rebuilt photographic previews across 37 GPU effects, 38 animated GL transition strips, and live clip/output Looks with instant compare, plus 3D thumbnails and synchronized preview playback.
-4. **RTL Title Anchoring, Multi-Track Z-Order & Immediate Export** (`apps/editor-web/src/text-template-transaction.ts`, `packages/project-persistence/src/prepared-title.ts`, `apps/editor-web/src/video-clip-spec.ts`, `apps/editor-web/src/desktop-project-open.tsx`): first-strong-letter RTL anchor calculation, consistent multi-track video layering across Program Monitor and MP4 export, and settled save/revision reconciliation for immediate MP4 export.
-5. **11-Tool Stdio MCP & Truthful Bilingual `apps/site` Builds** (`packages/agent-tools/src/mcp-server.ts`, `apps/site/`): 11 local stdio MCP tools (including `joy_scene_write_html` and `joy_scene_inspect_frame`) and dynamic `v1.2.2` English/Persian RTL site rendering with explicit pre-release checksum status and fail-closed `--require-sums` publishing guard.
+1. **Local Open-Weight Model Bridges (Strata LLM + WanGP Visuals)** (`apps/desktop/src/main/providers/local-bridges*`, `apps/editor-web/src/LocalBridgesSection.tsx`, `apps/editor-web/src/PersonalGenerationStudio.tsx`): loopback & opt-in RFC1918 LAN bridges for user-hosted Strata (MIT) and WanGP (WanGP Community License 2.0, zero code/weights bundled), automatic single-GPU VRAM handoff (`/v1/unload?wait=1` -> `/v1/load` or `/v1/vram`), 0-credit `wangp_validate` preflight, I2V start/end/reference frame staging, `'local-generation'` permission isolation for Local-only mode, `Joy Code -> Local Bridges (Strata & WanGP)…` menu entry, and 3-way parity across Joy Code, Live Desktop MCP, Stdio MCP, and CLI (`joy-media bridges`, `joy-media generate`).
+2. **Embedded Pro Color Grading & 3-Gray Obsidian Studio Palette** (`apps/editor-web/src/InspectorPanel.tsx`, `apps/editor-web/src/ColorPanel.tsx`, `apps/editor-web/src/styles/`): full lazy-loaded `ColorPanel` embedded in `Inspector -> Color` (circular 3-Way Lift/Gamma/Gain + Offset Color Wheels, RGB Curves, 8-Band HSL, Looks, Live Scopes + floating Scopes window), `Enhance -> Looks -> Grade in Inspector` handoff, unified `#262626`/`#191919`/`#323232` polarity preserving `#000000` top bar & inputs, always-labeled dock tabs with inline close buttons, and custom optical iris Joy Code emblem.
+3. **OpenCut-Inspired Precision Timeline Ruler, Grid & 60fps Overhaul** (`apps/editor-web/src/timeline-ruler-scale.ts`, `apps/editor-web/src/TimelineRuler.tsx`, `apps/editor-web/src/TimelinePanel.tsx`): adaptive ruler intervals, compact `MM:SS` / `Nf` frame labels, device-pixel snapping, logarithmic zoom curves (MIT reference from `opencut-app/opencut`), separated track gutter with inset horizontal scrollbar, unified track spacing, camera/music-note SVG track icons, and 60fps scrub/scroll/zoom fixes.
+4. **MIT Persian Speech, GemJam Beat-Reactive Runtime & Live Monitor Stage** (`packages/html-scene-runtime/src/beat-reactive.ts`, `packages/agent-tools/src/compact-grounding.ts`, `apps/editor-web/src/MonitorAgentStage.tsx`, `apps/desktop/src/main/telegram/`): MIT Persian Chatterbox presets + fine-tuned Persian Whisper v2 STT, stateless deterministic `f(t)` beat-reactive library and offline scene validator (Apache-2.0 GemJam adaptations), live Program Monitor build stage, reliable ACP completion summaries, and final MP4 export attachment in Joy Code & Telegram `/rc`.
+5. **15-Tool Local Stdio MCP, `6x` Faster CLI & Wave H Deep Debug** (`packages/agent-tools/src/mcp-server.ts`, `apps/cli/`, `apps/editor-web/vite.config.ts`): expanded `joy-media mcp` to 15 tools (`joy_bridges_status`, `joy_generation_models`, `joy_generation_submit`, `joy_generation_status`), `~6x` CLI startup speedup, `joy-settings` chunk splitting keeping `editor-*.js` under the 640 KiB ceiling, and 60+ deep-debug reliability and 60Hz rendering fixes.
 
 ---
 
-## 3. Release Status (`v1.2.2` Pre-Publication)
+## 3. Release Status (`v1.2.3`)
 
-- **Tagged & Published Release:** `v1.2.1` remains the latest tagged public release until final `v1.2.2` browser CI, release candidate packaging, six immutable payload SHA-256 checksums (`apps/site/release/v1.2.2/SHA256SUMS.txt`), and owner approval complete.
-- **Placeholder Protection:** `apps/site/scripts/build.mjs` emits `hash_source=placeholder` for `v1.2.2` until final immutable artifacts exist and aborts if `--require-sums` / `SITE_REQUIRE_SUMS=1` is set without `v1.2.2` checksums.
+- **Immutable Release Artifacts & Site Checksums:** Final Windows x64 binaries (`joy-media-setup.exe`, `joy-media-windows-x64-v1.2.3.zip`, `joy-media.exe`, `joy-worker.exe`, `joy-media-bundle.mjs`, `joy-media-release-manifest.json`) are published with verified SHA-256 digests in `apps/site/release/v1.2.3/SHA256SUMS.txt` and `apps/site/scripts/build.mjs --require-sums`.
+- **Historical Checksum Preservation:** `v1.1.0`, `v1.1.1`, `v1.2.0`, `v1.2.1`, and `v1.2.2` `SHA256SUMS.txt` records remain intact under `apps/site/release/`.

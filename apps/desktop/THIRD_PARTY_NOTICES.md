@@ -80,6 +80,21 @@ JOY Media v1.2.1 adapts and vendors selected MIT-licensed runtime modules from O
 
 JOY Media v1.2.2 adapts MIT-licensed patterns from [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) (commits `d02acbd7034a7ee0ef091ba471968e53535ae990` and `b1645bc40fa632d9a2abc3f683c8be608e53487f`, MIT License, Copyright (c) Nous Research) for local-only desktop coding checkpoints (`checkpoints.ts`), bounded coding-loop dispatch/guardrails/verification (`coding-loop.ts`), workspace boundaries (`workspace-boundary.ts`), workspace tools (`workspace-tools.ts`), and Telegram command registration (`command-registry.ts`). Each adapted module retains its MIT attribution header.
 
+## Adapted Google Creative Lab GemJam patterns
+
+JOY Media v1.2.3 adapts Apache-2.0 patterns from [googlecreativelab/agent-skills](https://github.com/googlecreativelab/agent-skills/tree/main/gemjam) (commit `837d0592e5c22efb611826f5cc3ddb150f5eae91`, Copyright 2026 Google LLC) for stateless deterministic `f(t)` beat-reactive envelopes (`beat-reactive.ts`), compact `TimeUs` grounding (`compact-grounding.ts`), and offline `openfilm-0.1` scene validation (`validate-scene.mjs`). Zero `Tone.js`, `VexFlow`, `Essentia.js` (`AGPL-3.0`), or Web Audio dependencies are bundled.
+
+## Timeline ruler and zoom mathematical reference (OpenCut)
+
+JOY Media v1.2.3 adapts MIT-licensed mathematical patterns from [opencut-app/opencut](https://github.com/opencut-app/opencut) (commits `fdb4dff755faff2ee48efb673410438c55214046` and `e668010778568641babef2cc40be4703ae6916d6`, Copyright 2025-2026 OpenCut, MIT License) for adaptive timeline ruler intervals, `MM:SS` / `Nf` frame labels, device-pixel tick snapping, and logarithmic zoom curves.
+
+## Optional Local Open-Weight Model Bridges (Strata & WanGP)
+
+JOY Media v1.2.3 supports connecting user-hosted local servers over loopback HTTP or opt-in RFC1918 LAN. Zero Strata or WanGP source code, weights, or binaries are bundled or redistributed with JOY Media:
+
+- **Strata** ([Niko1221/Strata](https://github.com/Niko1221/Strata), MIT License): optional external OpenAI-compatible local LLM server.
+- **WanGP** ([deepbeepmeep/WanGP](https://github.com/deepbeepmeep/WanGP), WanGP Community License 2.0): external third-party project by DeepBeepMeep accessed solely as a separate process over MCP v2.1 HTTP (§7.4). JOY Media is an independent MIT project and is neither affiliated with nor endorsed by DeepBeepMeep. Users performing Direct Output Sales of WanGP-generated outputs should review WanGP Community License 2.0 §6.2 (`"Made with WanGP"` notice).
+
 ## Showcase video soundtrack
 
-The JOY Media website showcase video (`apps/site/assets/video/joy-media-v120-showcase.webm`) uses background music by Sascha Ende (`ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+The JOY Media website showcase video (`apps/site/assets/video/joy-media-v123-showcase.webm`) uses background music by Sascha Ende (`ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).

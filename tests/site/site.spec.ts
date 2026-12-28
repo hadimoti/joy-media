@@ -13,7 +13,7 @@ const MISSING_PATHS = ['/no-such-page', '/download/missing'];
 /** The release payload is six files (apps/site/src/release.mjs, payloadNames); the unit tests pin the list. */
 const PAYLOAD_FILE_COUNT = 6;
 
-const EXPECTED_RELEASE_TAG = process.env.SITE_RELEASE_TAG ?? 'v1.2.2';
+const EXPECTED_RELEASE_TAG = process.env.SITE_RELEASE_TAG ?? 'v1.2.3';
 const EXPECTED_SITE_COMMIT = process.env.SITE_COMMIT?.trim();
 
 function isOffSite(request: Request, origin: string): boolean {

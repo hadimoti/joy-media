@@ -187,11 +187,13 @@ describe('release records and build script truthfulness', () => {
       const currentText = readFileSync(currentSumsFile, 'utf8');
       const currentMap = parseSha256Sums(currentText, TAG);
       expect([...currentMap.keys()].sort()).toEqual([...NAMES].sort());
-      // Guard against accidentally copying v1.2.1 hashes into v1.2.2.
-      const prevText = readFileSync(join(SITE_DIR, 'release', 'v1.2.1', 'SHA256SUMS.txt'), 'utf8');
-      const prevHashes = new Set(parseSha256Sums(prevText, 'v1.2.1').values());
-      for (const [name, hash] of currentMap.entries()) {
-        expect(prevHashes.has(hash), `${name} must not reuse a v1.2.1 hash`).toBe(false);
+      // Guard against accidentally copying v1.2.1 or v1.2.2 hashes into v1.2.3.
+      for (const prevTag of ['v1.2.1', 'v1.2.2']) {
+        const prevText = readFileSync(join(SITE_DIR, 'release', prevTag, 'SHA256SUMS.txt'), 'utf8');
+        const prevHashes = new Set(parseSha256Sums(prevText, prevTag).values());
+        for (const [name, hash] of currentMap.entries()) {
+          expect(prevHashes.has(hash), `${name} must not reuse a ${prevTag} hash`).toBe(false);
+        }
       }
       return;
     }
@@ -365,7 +367,7 @@ describe('static checks (PLAN-v4 7e, source and build)', () => {
   it('includes a static Persian RTL landing page at /fa with self-hosted Vazirmatn font and hero logo', () => {
     const assets = join(SITE_DIR, 'assets');
     expect(files['fa.html']).toContain('<html lang="fa" dir="rtl">');
-    expect(files['fa.html']).toContain('/video/joy-media-v120-showcase.webm');
+    expect(files['fa.html']).toContain('/video/joy-media-v123-showcase.webm');
     expect(files['fa.html']).toContain('class="hero-logo"');
     expect(files['fa.html']).toContain('همه نسخه‌ها');
     expect(files['index.html']).toContain('class="hero-logo"');

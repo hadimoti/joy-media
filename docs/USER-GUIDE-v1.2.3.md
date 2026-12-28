@@ -27,7 +27,7 @@ Edit locally on Windows x64 (or build from source on macOS Desktop / Linux CLI) 
 
 JOY Media `v1.2.3` can connect directly to separately installed, user-hosted **Strata** (local LLM/vision inference) and **WanGP** (local video/image generation via MCP v2.1) servers running on your workstation. Zero Strata or WanGP code, weights, or binaries are bundled inside JOY Media.
 
-Open **Settings -> Local Models & Runtimes** (or follow the quick link from **AI Models & Providers**) to configure either bridge. Non-secret bridge settings are stored locally (`joy-media.local-bridges.v1` mirrored to `~/.joy-media/local-bridges.json`), while any optional API keys or Bearer tokens are stored exclusively in OS-encrypted DPAPI storage.
+Open **`Joy Code -> Local Bridges (Strata & WanGP)…`** (or **`Ctrl+K`** -> _"Local Bridges"_) or **Settings -> Local Models & Runtimes** (also linked from **AI Models & Providers**) to configure either bridge. Non-secret bridge settings are stored locally (`joy-media.local-bridges.v1` mirrored to `~/.joy-media/local-bridges.json`), while any optional API keys or Bearer tokens are stored exclusively in OS-encrypted DPAPI storage.
 
 ### Connecting Strata (Local LLM Bridge)
 
@@ -95,8 +95,9 @@ $revision  = $created.result.revision
 - **36 Local ACP Harnesses:** Open **Joy Code -> Settings -> AI Models -> External Coding Agents (ACP)** to auto-detect installed local CLIs with searchable model pickers and interactive approval for `joy_edit` operations.
 - **Optional Desktop-Hosted Telegram Remote Control (`/rc`, Off by Default):** Open **Joy Code -> Settings -> Telegram** on Desktop to connect your own dedicated BotFather token (stored in OS-encrypted local storage with no plaintext fallback) and pair one private 1:1 Telegram account via a 5-minute single-use deep link with desktop `XXX-XXX` confirmation. Share a conversation from Desktop with `/rc` (revoke with `/rc off`, `/detach`, or Disconnect), select it in Telegram with `/sessions` if needed, and optionally authorize a project coding folder via `/workspace`. Approval modes always start at **`/approve off`** (ask every time), with **`/approve auto`** and session-scoped **`/approve all`** available, and edits/checkpoints can be previewed and reverted via `/undo`.
 
-## Typography, Enhance Previews, Multi-Track Video & Immediate Export
+## Embedded Color Grading, Typography, Enhance Previews & Immediate Export
 
+- **Embedded Pro Color Grading (`Inspector -> Color`):** Click **Color** in the Inspector to access **Adjust**, circular **3-Way Lift / Gamma / Gain + Offset Color Wheels**, **RGB Curves**, **8-Band HSL + Eyedropper**, **Looks**, and **Live Scopes** (docked or floating window), or jump straight there via **`Enhance -> Looks -> Grade in Inspector`**.
 - **Safe-margin Persian RTL & multi-line titles:** First-strong-letter direction detection anchors Persian RTL titles cleanly inside safe margins with `U+200C` (ZWNJ) preserved across Desktop, Joy Code, and CLI. Use **Split at playhead** to clone an independent text object so edits never leak across the cut.
 - **Rebuilt Enhance Previews & Live Looks:** Preview 37 GPU effects, 38 animated GL transition strips, and live clip/output Looks with intensity, bypass, and instant before/after compare.
 - **Multi-track z-order & immediate MP4 export:** Higher video tracks (`V2` over `V1`, including nested compound clips) composite consistently in both the live Program Monitor and MP4 exports. Settled save/revision reconciliation lets you click **Start MP4 export** immediately after editing without reopening the project.
@@ -131,7 +132,7 @@ joy-media verify export .\master.mp4 --format json
 
 ## Connect External Agents via MCP (`joy-media mcp`)
 
-JOY Media ships a local stdio MCP server (`joy-media mcp`) plus portable skills (`joy-media-desktop`, `joy-media-cli`, `joy-film-craft`, `joy-media-assets`):
+JOY Media ships a **15-tool** local stdio MCP server (`joy-media mcp` — including `joy_bridges_status`, `joy_generation_models`, `joy_generation_submit`, and `joy_generation_status`) plus portable skills (`joy-media-desktop`, `joy-media-cli`, `joy-film-craft`, `joy-media-assets`):
 
 ```powershell
 # Example: register JOY Media MCP in Codex CLI
