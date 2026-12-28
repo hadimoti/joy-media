@@ -14890,6 +14890,46 @@ function EditorWorkspace({
               }
             : {})}
           onOpenAnimationGraph={context.openAnimationGraph}
+          outputColorControls={
+            <Suspense fallback={null}>
+              <LazyColorPanel
+                embedded
+                project={visualProject}
+                onChange={context.replaceVisualProject}
+                onDispatch={context.dispatchProject}
+                playheadUs={state.playheadUs}
+              />
+            </Suspense>
+          }
+          clipColorControls={(() => {
+            const gradeableTimelineClip =
+              selectedTimelineVideo !== undefined &&
+              selectedElementKind !== 'audio' &&
+              visualProject.assets[selectedTimelineVideo.clip.assetId]?.kind !== 'audio'
+                ? selectedTimelineVideo
+                : undefined;
+            return (
+              <Suspense fallback={null}>
+                <LazyColorPanel
+                  embedded
+                  project={visualProject}
+                  onChange={context.replaceVisualProject}
+                  onDispatch={context.dispatchProject}
+                  {...(gradeableTimelineClip === undefined
+                    ? {}
+                    : {
+                        selectedClipId: gradeableTimelineClip.clip.id,
+                        selectedClipName:
+                          visualProject.assets[gradeableTimelineClip.clip.assetId]?.displayName ??
+                          gradeableTimelineClip.clip.id,
+                        selectedClipStartUs: gradeableTimelineClip.clip.startUs,
+                        selectedClipDurationUs: gradeableTimelineClip.clip.durationUs,
+                      })}
+                  playheadUs={state.playheadUs}
+                />
+              </Suspense>
+            );
+          })()}
         />
       );
     }
@@ -15281,7 +15321,13 @@ function EditorWorkspace({
               ],
             });
           }}
-          onOpenColorInspector={() => context.activatePanel('inspector')}
+          onOpenColorInspector={() => {
+            context.activatePanel('inspector');
+            setInspectorTabRequest((current) => ({
+              tab: 'color',
+              serial: (current?.serial ?? 0) + 1,
+            }));
+          }}
         />,
       );
     }

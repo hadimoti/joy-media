@@ -1716,6 +1716,14 @@ export function InspectorPanel({
                 </div>
               </SectionAccordion>
             </>
+          ) : outputColorControls !== undefined ? (
+            <div
+              id="inspector-output-color"
+              data-section-anchor="inspector-output-color"
+              className="inspector-embedded-color"
+            >
+              {outputColorControls}
+            </div>
           ) : (
             <SectionAccordion
               title="Output Color"
@@ -1724,24 +1732,22 @@ export function InspectorPanel({
               open={isContextualOpen('output-color')}
               onOpenChange={(open) => setContextualSectionOpen('output-color', open)}
             >
-              {outputColorControls ?? (
-                <InspectorColorReceiver
-                  targetKind="output"
-                  targetId={project?.rootCompositionId ?? 'output'}
-                  targetLabel={sequenceSummary.compositionName}
-                  agentOpenSections={agentTargets.colorSubSections}
-                  {...(colorGrade === undefined ? {} : { value: colorGrade })}
-                  compareActive={colorCompareActive}
-                  scopesActive={colorScopesActive}
-                  {...(onToggleColorCompare === undefined
-                    ? {}
-                    : { onToggleCompare: onToggleColorCompare })}
-                  {...(onToggleColorScopes === undefined
-                    ? {}
-                    : { onToggleScopes: onToggleColorScopes })}
-                  {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
-                />
-              )}
+              <InspectorColorReceiver
+                targetKind="output"
+                targetId={project?.rootCompositionId ?? 'output'}
+                targetLabel={sequenceSummary.compositionName}
+                agentOpenSections={agentTargets.colorSubSections}
+                {...(colorGrade === undefined ? {} : { value: colorGrade })}
+                compareActive={colorCompareActive}
+                scopesActive={colorScopesActive}
+                {...(onToggleColorCompare === undefined
+                  ? {}
+                  : { onToggleCompare: onToggleColorCompare })}
+                {...(onToggleColorScopes === undefined
+                  ? {}
+                  : { onToggleScopes: onToggleColorScopes })}
+                {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+              />
             </SectionAccordion>
           )}
         </div>
@@ -1784,38 +1790,56 @@ export function InspectorPanel({
           </div>
         </div>
       )}
-      {!inspectorInactive && effectiveContextualShell && activeShellMode === 'color' && (
-        <SectionAccordion
-          title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
-          summary={title}
-          anchorId="inspector-clip-color"
-          open={isContextualOpen('clip-color')}
-          onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
-        >
-          {clipColorControls ?? outputColorControls ?? (
-            <InspectorColorReceiver
-              targetKind={contextualSelection.targetKind === 'audio' ? 'output' : 'clip'}
-              targetId={
-                contextualSelection.targetKind === 'audio'
-                  ? (project?.rootCompositionId ?? 'output')
-                  : contextualSelection.targetId
-              }
-              targetLabel={title}
-              agentOpenSections={agentTargets.colorSubSections}
-              {...(colorGrade === undefined ? {} : { value: colorGrade })}
-              compareActive={colorCompareActive}
-              scopesActive={colorScopesActive}
-              {...(onToggleColorCompare === undefined
-                ? {}
-                : { onToggleCompare: onToggleColorCompare })}
-              {...(onToggleColorScopes === undefined
-                ? {}
-                : { onToggleScopes: onToggleColorScopes })}
-              {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
-            />
-          )}
-        </SectionAccordion>
-      )}
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'color' &&
+        (() => {
+          const embeddedColorNode =
+            contextualSelection.targetKind === 'audio'
+              ? outputColorControls
+              : (clipColorControls ?? outputColorControls);
+          if (embeddedColorNode !== undefined) {
+            return (
+              <div
+                id="inspector-clip-color"
+                data-section-anchor="inspector-clip-color"
+                className="inspector-embedded-color"
+              >
+                {embeddedColorNode}
+              </div>
+            );
+          }
+          return (
+            <SectionAccordion
+              title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
+              summary={title}
+              anchorId="inspector-clip-color"
+              open={isContextualOpen('clip-color')}
+              onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
+            >
+              <InspectorColorReceiver
+                targetKind={contextualSelection.targetKind === 'audio' ? 'output' : 'clip'}
+                targetId={
+                  contextualSelection.targetKind === 'audio'
+                    ? (project?.rootCompositionId ?? 'output')
+                    : contextualSelection.targetId
+                }
+                targetLabel={title}
+                agentOpenSections={agentTargets.colorSubSections}
+                {...(colorGrade === undefined ? {} : { value: colorGrade })}
+                compareActive={colorCompareActive}
+                scopesActive={colorScopesActive}
+                {...(onToggleColorCompare === undefined
+                  ? {}
+                  : { onToggleCompare: onToggleColorCompare })}
+                {...(onToggleColorScopes === undefined
+                  ? {}
+                  : { onToggleScopes: onToggleColorScopes })}
+                {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+              />
+            </SectionAccordion>
+          );
+        })()}
       {!inspectorInactive && lockStrip.locked && (
         <div
           className="inspector-lock-strip"

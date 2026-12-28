@@ -91,6 +91,7 @@ const ADJUST_RANGES = [
 
 interface ColorPanelProps {
   readonly title?: string;
+  readonly embedded?: boolean;
   readonly project: JoyProjectV1;
   readonly onChange: (next: JoyProjectV1) => void;
   readonly onDispatch?: (transaction: VisualObjectTransaction) => void;
@@ -142,6 +143,7 @@ function scopesWindowViewport(): ViewportSize | undefined {
 
 export function ColorPanel({
   title = 'Color',
+  embedded = false,
   project,
   onChange,
   onDispatch,
@@ -158,6 +160,16 @@ export function ColorPanel({
   // composition graph, so validating against it would disable Clip mode.
   const clipAvailable = selectedClipId !== undefined;
   const [target, setTarget] = useState<'clip' | 'output'>(clipAvailable ? 'clip' : 'output');
+  const prevClipAvailableRef = useRef(clipAvailable);
+  useEffect(() => {
+    const wasAvailable = prevClipAvailableRef.current;
+    prevClipAvailableRef.current = clipAvailable;
+    if (!wasAvailable && clipAvailable) {
+      setTarget('clip');
+    } else if (embedded && !clipAvailable) {
+      setTarget('output');
+    }
+  }, [clipAvailable, embedded]);
   const [tab, setTab] = useState<TabId>('adjust');
   const editorContext = useContext(EditorPanelContext);
   const showToast = editorContext?.showToast;
@@ -575,8 +587,9 @@ export function ColorPanel({
   return (
     <PanelShell
       title={title}
+      panelId="color"
       iconUrl={panelTabIconUrl('color')}
-      className="color-panel"
+      className={embedded ? 'color-panel color-panel--embedded' : 'color-panel'}
       tabs={TABS}
       activeTab={tab}
       onTabChange={(id) => setTab(id as TabId)}
