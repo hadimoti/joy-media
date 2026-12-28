@@ -198,6 +198,23 @@ export interface CliFlags {
   presetFallback?: string | undefined;
   scultaBin?: string | undefined;
   scultaSource?: string | undefined;
+  probe?: boolean | undefined;
+  allowLan?: boolean | undefined;
+  noAllowLan?: boolean | undefined;
+  coexistence?: string | undefined;
+  effort?: string | undefined;
+  timeoutMs?: number | undefined;
+  auth?: string | undefined;
+  enable?: boolean | undefined;
+  disable?: boolean | undefined;
+  prompt?: string | undefined;
+  template?: string | undefined;
+  aspect?: string | undefined;
+  resolution?: string | undefined;
+  seed?: number | undefined;
+  steps?: number | undefined;
+  negativePrompt?: string | undefined;
+  startImage?: string | undefined;
 }
 
 /**
@@ -371,6 +388,22 @@ export const CLI_OPTIONS = {
   'preset-fallback': { type: 'string' },
   'sculta-bin': { type: 'string' },
   'sculta-source': { type: 'string' },
+  probe: { type: 'boolean' },
+  'allow-lan': { type: 'boolean' },
+  'no-allow-lan': { type: 'boolean' },
+  coexistence: { type: 'string' },
+  effort: { type: 'string' },
+  auth: { type: 'string' },
+  enable: { type: 'boolean' },
+  disable: { type: 'boolean' },
+  prompt: { type: 'string' },
+  template: { type: 'string' },
+  aspect: { type: 'string' },
+  resolution: { type: 'string' },
+  seed: { type: 'string', numeric: true },
+  steps: { type: 'string', numeric: true },
+  'negative-prompt': { type: 'string' },
+  'start-image': { type: 'string' },
 } as const satisfies Record<string, CliOptionSpec>;
 
 interface CommandHelp {
@@ -1469,6 +1502,54 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--json', 'Emit machine-readable JSON output'],
     ],
   },
+  bridges: {
+    summary: 'Inspect or configure local open-weight model bridges (Strata LLM + WanGP visuals)',
+    usage: 'joy-media bridges <status|set strata|set wangp> [options]',
+    subcommands: [
+      ['status [--probe]', 'Read ~/.joy-media/local-bridges.json and optionally probe health'],
+      [
+        'set strata --url <url>',
+        'Update Strata endpoint, LAN opt-in, coexistence mode, effort, and timeout',
+      ],
+      ['set wangp --url <url>', 'Update WanGP MCP v2.1 endpoint, LAN opt-in, and auth mode'],
+    ],
+    options: [
+      ['--probe', 'Probe Strata and WanGP endpoints during status'],
+      ['--url <url>', 'Bridge endpoint URL (normalizes /v1 or /mcp)'],
+      ['--allow-lan / --no-allow-lan', 'Opt in or disable RFC1918 LAN bridge addresses'],
+      [
+        '--coexistence <unload-during-visual|elastic-vram|keep-loaded>',
+        'Single-GPU Strata/WanGP VRAM handoff mode',
+      ],
+      ['--effort <off|low|medium|high>', 'Default Strata reasoning effort'],
+      ['--timeout-ms <ms>', 'Strata request timeout in milliseconds'],
+      ['--auth <none|bearer-token|mcp-oauth>', 'WanGP MCP authentication mode'],
+      ['--enable / --disable', 'Enable or disable the selected bridge'],
+      ['--json', 'Emit machine-readable JSON output'],
+    ],
+  },
+  generate: {
+    summary: 'Generate local 0-credit video or image assets via WanGP MCP v2.1',
+    usage: 'joy-media generate --provider wangp --kind <video|image> --prompt "..." [options]',
+    options: [
+      ['--provider <wangp>', 'Generation bridge provider (default: wangp)'],
+      ['--kind <video|image>', 'Media kind to generate (required)'],
+      ['--prompt "..."', 'Generation prompt (required)'],
+      ['--model <id>', 'WanGP model ID'],
+      ['--template <id>', 'WanGP template ID'],
+      ['--project <dir>', 'Project directory for default output staging'],
+      ['--aspect <ratio>', 'Aspect ratio preset (16:9, 9:16, 1:1, 4:5, 4:3)'],
+      ['--resolution <WxH>', 'Explicit pixel resolution'],
+      ['--duration <s>', 'Video duration in seconds'],
+      ['--fps <n>', 'Video frame rate'],
+      ['--seed <n>', 'Deterministic seed integer'],
+      ['--steps <n>', 'Diffusion step count'],
+      ['--negative-prompt "..."', 'Optional negative prompt'],
+      ['--start-image <path>', 'Local image file for I2V / edit conditioning'],
+      ['--output <path>', 'Explicit output file path'],
+      ['--json', 'Emit machine-readable JSON output'],
+    ],
+  },
 };
 
 const COMMANDS = Object.keys(COMMAND_HELP);
@@ -1799,6 +1880,23 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     presetFallback: str('preset-fallback'),
     scultaBin: str('sculta-bin'),
     scultaSource: str('sculta-source'),
+    probe: v.probe === true,
+    allowLan: v['allow-lan'] === true,
+    noAllowLan: v['no-allow-lan'] === true,
+    coexistence: str('coexistence'),
+    effort: str('effort'),
+    timeoutMs: parseIntFlag('timeout-ms', v['timeout-ms'], { min: 1, max: 1_800_000 }),
+    auth: str('auth'),
+    enable: v.enable === true,
+    disable: v.disable === true,
+    prompt: str('prompt'),
+    template: str('template'),
+    aspect: str('aspect'),
+    resolution: str('resolution'),
+    seed: parseIntFlag('seed', v.seed, { min: -2_147_483_648, max: 2_147_483_647 }),
+    steps: parseIntFlag('steps', v.steps, { min: 1, max: 200 }),
+    negativePrompt: str('negative-prompt'),
+    startImage: str('start-image'),
   };
 }
 
@@ -2282,6 +2380,14 @@ async function dispatchParsed(
       case 'assets': {
         const { handleAssetsCommand } = await import('./commands/assets-cmd.js');
         return await handleAssetsCommand(subArgs, flags);
+      }
+      case 'bridges': {
+        const { handleBridgesCommand } = await import('./commands/bridges-cmd.js');
+        return await handleBridgesCommand(subArgs, flags);
+      }
+      case 'generate': {
+        const { handleGenerateCommand } = await import('./commands/generate-cmd.js');
+        return await handleGenerateCommand(subArgs, flags);
       }
       case 'stock': {
         const { handleStockCommand } = await import('./commands/stock-cmd.js');

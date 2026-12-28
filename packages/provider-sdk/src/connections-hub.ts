@@ -1,9 +1,13 @@
 import {
   CUSTOM_PROVIDER_AUTH,
+  LOCAL_BRIDGE_AUTH,
+  STRATA_PROVIDER_ID,
+  WANGP_PROVIDER_ID,
   evaluateEndpoint,
   findRegistryProvider,
   generationSupport,
   isCustomProviderId,
+  isLocalBridgeProviderId,
 } from './registry.js';
 import {
   findLeakedCredentials,
@@ -174,6 +178,7 @@ export interface HubConnectionInput {
   readonly entitlement?: Partial<ConnectionEntitlement>;
   readonly termsEvidence?: Partial<ConnectionTermsEvidence>;
   readonly acknowledgedPublicEndpoint?: boolean;
+  readonly allowExplicitLanBridge?: boolean;
   readonly advertisedCapabilities?: readonly HubModalityCapability[];
   readonly unavailableReasons?: Readonly<
     Partial<
@@ -215,21 +220,24 @@ export function createConnectionDescriptor(input: HubConnectionInput): HubConnec
   const localCliSession =
     input.routeKind === 'cli-session' && /^local:\/\/[a-z0-9-]+$/i.test(input.baseUrl);
   let destinationHost: string | undefined;
-  const localOnly = isLocalRuntimeRoute;
+  let isLanBridge = false;
 
   if (!localWorker && !localCliSession) {
     const endpointProvider =
-      input.routeKind === 'cli-session' || input.category === 'local-endpoint'
+      input.routeKind === 'cli-session' ||
+      (input.category === 'local-endpoint' && !isLocalBridgeProviderId(input.providerId))
         ? 'openai-compatible'
         : input.providerId;
     const verdict = evaluateEndpoint(endpointProvider, input.baseUrl, {
       consentToPublicEndpoint: input.acknowledgedPublicEndpoint === true,
+      allowExplicitLanBridge: input.allowExplicitLanBridge === true,
     });
     if (!verdict.allowed) {
       throw new Error(`Refused connection endpoint for '${input.id}': ${verdict.reason}`);
     }
     destinationHost = new URL(input.baseUrl).host;
-    if (isLocalRuntimeRoute && verdict.kind !== 'loopback') {
+    isLanBridge = verdict.kind === 'lan-bridge';
+    if (isLocalRuntimeRoute && verdict.kind !== 'loopback' && verdict.kind !== 'lan-bridge') {
       throw new Error(
         `Local endpoint connection '${input.id}' must target a loopback host or local://worker.`,
       );
@@ -239,6 +247,8 @@ export function createConnectionDescriptor(input: HubConnectionInput): HubConnec
   } else {
     destinationHost = input.providerId;
   }
+
+  const localOnly = isLocalRuntimeRoute && !isLanBridge;
 
   const registryRow = findRegistryProvider(input.providerId);
   const authState: ConnectionAuthState = input.authState ?? 'connected';
@@ -281,15 +291,23 @@ export function createConnectionDescriptor(input: HubConnectionInput): HubConnec
     source:
       input.termsEvidence?.source ??
       registryRow?.auth.source ??
-      (isCustomProviderId(input.providerId)
-        ? CUSTOM_PROVIDER_AUTH.source
-        : `${input.displayName} route declaration`),
-    sourceDate: input.termsEvidence?.sourceDate ?? registryRow?.auth.sourceDate ?? '2026-12-09',
+      (isLocalBridgeProviderId(input.providerId)
+        ? LOCAL_BRIDGE_AUTH.source
+        : isCustomProviderId(input.providerId)
+          ? CUSTOM_PROVIDER_AUTH.source
+          : `${input.displayName} route declaration`),
+    sourceDate:
+      input.termsEvidence?.sourceDate ??
+      registryRow?.auth.sourceDate ??
+      (isLocalBridgeProviderId(input.providerId) ? LOCAL_BRIDGE_AUTH.sourceDate : '2026-12-09'),
     riskNotice:
       input.termsEvidence?.riskNotice ??
       (input.routeKind === 'oauth' || input.routeKind === 'cli-session'
         ? 'Sign-in uses a third-party app/session route and the provider may change or revoke it at any time. An API key is the dependable fallback when explicitly chosen.'
-        : (registryRow?.auth.note ?? CUSTOM_PROVIDER_AUTH.note)),
+        : (registryRow?.auth.note ??
+          (isLocalBridgeProviderId(input.providerId)
+            ? LOCAL_BRIDGE_AUTH.note
+            : CUSTOM_PROVIDER_AUTH.note))),
     permitted: input.termsEvidence?.permitted ?? true,
   };
 
@@ -300,12 +318,19 @@ export function createConnectionDescriptor(input: HubConnectionInput): HubConnec
         defaultPayloadScope: 'none-local',
         summary: 'Runs locally on this device; project media and prompts do not leave this PC.',
       }
-    : {
-        dataLeavesProject: true,
-        ...(destinationHost === undefined ? {} : { destinationHost }),
-        defaultPayloadScope: 'excerpt-only',
-        summary: `Sends only bounded excerpts by default to ${destinationHost ?? input.baseUrl}. Full originals require explicit per-run consent.`,
-      };
+    : isLanBridge
+      ? {
+          dataLeavesProject: true,
+          ...(destinationHost === undefined ? {} : { destinationHost }),
+          defaultPayloadScope: 'excerpt-only',
+          summary: `Sends data over your local network (LAN) to ${destinationHost ?? input.baseUrl}. Data leaves this device.`,
+        }
+      : {
+          dataLeavesProject: true,
+          ...(destinationHost === undefined ? {} : { destinationHost }),
+          defaultPayloadScope: 'excerpt-only',
+          summary: `Sends only bounded excerpts by default to ${destinationHost ?? input.baseUrl}. Full originals require explicit per-run consent.`,
+        };
 
   const defaultAdvertised: readonly HubModalityCapability[] =
     input.advertisedCapabilities ?? defaultCapabilitiesForRoute(input.providerId, input.routeKind);
@@ -357,6 +382,8 @@ function defaultCapabilitiesForRoute(
   routeKind: ConnectionRouteKind,
 ): readonly HubModalityCapability[] {
   if (routeKind === 'local-worker') return ['text', 'speech'];
+  if (providerId === WANGP_PROVIDER_ID) return ['image', 'video'];
+  if (providerId === STRATA_PROVIDER_ID) return ['text'];
   if (providerId === 'minimax') return ['text', 'image', 'video'];
   if (providerId === 'openai') return ['text', 'speech', 'image'];
   return ['text'];

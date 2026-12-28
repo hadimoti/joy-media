@@ -17,6 +17,7 @@ import {
   type DesktopStockProviderStatus,
 } from './desktop-client.js';
 import { LocalRuntimesSection } from './LocalRuntimesSection.js';
+import { LocalBridgesSection } from './LocalBridgesSection.js';
 import {
   PersonalProviderAccountPanel,
   type PersonalProviderAccountEntry,
@@ -788,13 +789,16 @@ export function UnifiedSettingsDialog({
             )}
 
             {activeSection === 'local-runtimes' && (
-              <LocalRuntimesSection
-                authority={runtimeAuthority}
-                jobTracker={runtimeJobTracker}
-                focusedRuntimeId={resolvedRoute.runtimeId}
-                pendingTaskIntent={resolvedRoute.pendingTaskIntent}
-                onJobCancelled={onRuntimeJobCancelled}
-              />
+              <>
+                <LocalRuntimesSection
+                  authority={runtimeAuthority}
+                  jobTracker={runtimeJobTracker}
+                  focusedRuntimeId={resolvedRoute.runtimeId}
+                  pendingTaskIntent={resolvedRoute.pendingTaskIntent}
+                  onJobCancelled={onRuntimeJobCancelled}
+                />
+                <LocalBridgesSection />
+              </>
             )}
 
             {activeSection === 'diagnostics' && (

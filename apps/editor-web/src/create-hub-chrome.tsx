@@ -10,7 +10,7 @@ import {
   DEFAULT_CREATE_TOOL_ID,
   type CanonicalCreateToolId,
 } from './feature-architecture.js';
-import { AudioIcon, FilmIcon, LayersIcon, TextTabIcon } from './icons.js';
+import { AudioIcon, FilmIcon, LayersIcon, StarIcon, TextTabIcon } from './icons.js';
 import { navigatePanelTabs } from './panel-tab-keyboard.js';
 import './create-hub-chrome.css';
 
@@ -35,6 +35,8 @@ function CreateToolIcon({ id }: { readonly id: CanonicalCreateToolId }) {
       return <TextTabIcon />;
     case 'voices':
       return <AudioIcon />;
+    case 'generate':
+      return <StarIcon />;
     case 'media':
     default:
       return <FilmIcon />;

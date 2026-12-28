@@ -19,6 +19,7 @@ import {
   type DirectProviderProbeReport,
   type GenerationKind,
   type SecretStore,
+  STRATA_DEFAULT_TIMEOUT_MS,
   evaluateEndpoint,
   findRegistryProvider,
   generationSupport,
@@ -191,6 +192,12 @@ export interface BrokerProfile {
   readonly bindingDigest?: string | undefined;
   /** The key version the binding was made for. A key written since then no longer matches. */
   readonly bindingSecretDigest?: string | undefined;
+  /** Explicit opt-in allowing RFC1918 LAN IPv4 addresses for local bridge profiles (`strata`). */
+  readonly allowExplicitLanBridge?: boolean | undefined;
+  /** Optional model-advertised output token ceiling (used to raise `strata-local` up to 32,768). */
+  readonly maxOutputTokens?: number | undefined;
+  /** Optional default reasoning budget tokens for Strata requests. */
+  readonly reasoningBudgetTokens?: number | undefined;
 }
 
 export interface ProviderBrokerStore {
@@ -213,6 +220,8 @@ export interface ProviderDraft {
   readonly apiKey: string;
   /** The owner has confirmed this public endpoint for this one call (S8). */
   readonly acknowledgedPublicEndpoint?: boolean | undefined;
+  /** Explicit opt-in allowing RFC1918 LAN IPv4 addresses for `strata` draft model listings. */
+  readonly allowExplicitLanBridge?: boolean | undefined;
 }
 
 export type ProviderFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -263,7 +272,12 @@ export interface ProviderBrokerDeps {
   /** Records the vetted addresses of a public endpoint host, so its connections are pinned to them (S8 item 4). */
   readonly pinPublicHost?: (hostname: string, addresses: readonly string[]) => void;
   /** Test hook: shorter timeouts. Production uses the defaults above. */
-  readonly timeoutMs?: { readonly complete?: number; readonly control?: number };
+  readonly timeoutMs?: {
+    readonly complete?: number;
+    readonly control?: number;
+    readonly strataComplete?: number;
+    readonly strataIdle?: number;
+  };
   /** The clock for ChatGPT token expiry. Production uses the system clock. */
   readonly now?: () => number;
 }
@@ -364,6 +378,10 @@ interface Endpoint {
   readonly screened?: readonly string[];
   /** Account/credential generation scope for ContinuationState invalidation on account or key switches (6A-08). */
   readonly credentialGeneration?: string;
+  /** Optional model-advertised output token cap (`strata-local` scales up to 32,768). */
+  readonly maxOutputTokens?: number | undefined;
+  /** Optional Strata reasoning budget tokens. */
+  readonly reasoningBudgetTokens?: number | undefined;
 }
 
 /** Thrown inside the broker, turned into a BrokerFailure at each public method. */
@@ -379,6 +397,9 @@ class BrokerError extends Error {
 export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
   const resolveHost = deps.resolveHost ?? defaultResolveHost;
   const completeMs = deps.timeoutMs?.complete ?? COMPLETE_TIMEOUT_MS;
+  const strataCompleteMs =
+    deps.timeoutMs?.strataComplete ?? deps.timeoutMs?.complete ?? STRATA_DEFAULT_TIMEOUT_MS;
+  const strataIdleMs = deps.timeoutMs?.strataIdle ?? strataCompleteMs;
   const controlMs = deps.timeoutMs?.control ?? CONTROL_TIMEOUT_MS;
   const nowMs = deps.now ?? Date.now;
   // The provider state each tool call of a reply carries back. Kept here, never sent on in a reply.
@@ -647,6 +668,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
     }
     const verdict = evaluateEndpoint(profile.provider, profile.baseUrl, {
       consentToPublicEndpoint: publicEndpointConfirmed(profile),
+      allowExplicitLanBridge: profile.allowExplicitLanBridge === true,
     });
     if (!verdict.allowed) throw new BrokerError('ENDPOINT_REFUSED', verdict.reason);
     const expected = endpointBindingDigest(profile.id, verdict.origin, verdict.basePath);
@@ -757,12 +779,19 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         verdict.kind,
       ),
       credentialGeneration: `${profile.secretHandleId}:${profile.bindingSecretDigest ?? ''}`,
+      ...(profile.maxOutputTokens === undefined
+        ? {}
+        : { maxOutputTokens: profile.maxOutputTokens }),
+      ...(profile.reasoningBudgetTokens === undefined
+        ? {}
+        : { reasoningBudgetTokens: profile.reasoningBudgetTokens }),
     };
   }
 
   async function resolveDraft(draft: ProviderDraft): Promise<Endpoint> {
     const verdict = evaluateEndpoint(draft.provider, draft.baseUrl, {
       consentToPublicEndpoint: draft.acknowledgedPublicEndpoint === true,
+      allowExplicitLanBridge: draft.allowExplicitLanBridge === true,
     });
     if (!verdict.allowed) throw new BrokerError('ENDPOINT_REFUSED', verdict.reason);
     const hostname = new URL(draft.baseUrl).hostname;
@@ -832,7 +861,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         endpoint.api === 'chatgpt-responses',
         stream === undefined
           ? undefined
-          : async (response, responseSignal) => {
+          : async (response, responseSignal, resetIdle) => {
               const mime = response.headers
                 .get('content-type')
                 ?.split(';')[0]
@@ -843,6 +872,10 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
                 return readBounded(response, MAX_RESPONSE_BYTES);
               }
               if (response.body === null) return notUnderstood();
+              const streamBody =
+                endpoint.provider === 'strata' && resetIdle !== undefined
+                  ? withStreamActivity(response.body, resetIdle)
+                  : response.body;
               const screener = createStreamingCredentialScreener(screenedOf(endpoint));
               const publishEvent = (
                 event: Extract<JoyCodeStreamEvent, { type: 'accepted' | 'part' }>,
@@ -904,7 +937,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
                   }
                 }
                 const chatResult = await readDesktopChatStreamWithContinuation(
-                  response.body,
+                  streamBody,
                   stream.identity,
                   requested,
                   responseSignal,
@@ -939,6 +972,7 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
                 return notUnderstood();
               }
             },
+        endpoint.provider === 'strata' ? strataIdleMs : undefined,
       ),
       endpoint,
     );
@@ -1053,10 +1087,11 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
             ? resolved
             : { ...resolved, modelId: safeModelId(request.modelId) };
         await assertChatGptModelListed(endpoint);
+        const effectiveTimeoutMs = endpoint.provider === 'strata' ? strataCompleteMs : completeMs;
         const text = await run(
           endpoint,
           parsed.body,
-          completeMs,
+          effectiveTimeoutMs,
           limit,
           request.signal,
           request.stream,
@@ -1428,17 +1463,19 @@ function makeEndpoint(
   baseUrl: string,
   modelId: string,
   apiKey: string | undefined,
-  verdictKind: 'registry' | 'loopback' | 'public',
+  verdictKind: 'registry' | 'loopback' | 'public' | 'lan-bridge',
 ): Endpoint {
   const api = findRegistryProvider(provider)?.api ?? 'chat-completions';
   const adapterKind: JoyAgentAdapterKind =
-    api === 'anthropic-messages'
-      ? 'anthropic-messages'
-      : api === 'chatgpt-responses'
-        ? 'chatgpt-responses'
-        : verdictKind === 'loopback'
-          ? 'local-loopback'
-          : 'chat-completions';
+    provider === 'strata'
+      ? 'strata-local'
+      : api === 'anthropic-messages'
+        ? 'anthropic-messages'
+        : api === 'chatgpt-responses'
+          ? 'chatgpt-responses'
+          : verdictKind === 'loopback'
+            ? 'local-loopback'
+            : 'chat-completions';
   return {
     profileId,
     api,
@@ -2037,7 +2074,18 @@ function prepareCompletion(
       body,
       stream,
       purpose,
-      adapter: endpoint.adapterKind === 'local-loopback' ? 'local-loopback' : 'chat-completions',
+      adapter:
+        endpoint.adapterKind === 'strata-local'
+          ? 'strata-local'
+          : endpoint.adapterKind === 'local-loopback'
+            ? 'local-loopback'
+            : 'chat-completions',
+      ...(endpoint.maxOutputTokens === undefined
+        ? {}
+        : { maxOutputTokenCeiling: endpoint.maxOutputTokens }),
+      ...(endpoint.reasoningBudgetTokens === undefined
+        ? {}
+        : { reasoningBudgetTokens: endpoint.reasoningBudgetTokens }),
       // OpenAI's newer models take the completion limit under this name.
       tokenLimitKey: endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens',
       extraContentFor: stateFor,
@@ -2075,10 +2123,15 @@ async function exchange<T>(
   timeoutMs: number,
   secrets: readonly string[],
   signal: AbortSignal | undefined,
-  handle: (response: Response, signal: AbortSignal) => Promise<T>,
+  handle: (response: Response, signal: AbortSignal, resetIdle: () => void) => Promise<T>,
+  idleTimeoutMs?: number,
 ): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
+  const resetIdle = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), idleTimeoutMs ?? timeoutMs);
+  };
   const abortFromCaller = (): void => controller.abort();
   if (signal?.aborted) controller.abort();
   signal?.addEventListener('abort', abortFromCaller, { once: true });
@@ -2099,7 +2152,7 @@ async function exchange<T>(
       );
     }
     controller.signal.throwIfAborted();
-    return await handle(response, controller.signal);
+    return await handle(response, controller.signal, resetIdle);
   } catch (error) {
     if (signal?.aborted) throw cancelledRequest();
     if (error instanceof BrokerError) throw error;
@@ -2110,6 +2163,32 @@ async function exchange<T>(
     clearTimeout(timer);
     signal?.removeEventListener('abort', abortFromCaller);
   }
+}
+
+/** Wraps a response stream so every incoming byte chunk (including SSE `: keep-alive` comments) resets the idle timer. */
+function withStreamActivity(
+  body: ReadableStream<Uint8Array>,
+  onActivity: () => void,
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (next.done) {
+          controller.close();
+          return;
+        }
+        onActivity();
+        controller.enqueue(next.value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+    },
+  });
 }
 
 function cancelledRequest(): BrokerError {
@@ -2127,34 +2206,44 @@ async function send(
   secrets: readonly string[],
   signal?: AbortSignal,
   planLimits = false,
-  read: (response: Response, signal: AbortSignal) => Promise<string> = (response) =>
-    readBounded(response, MAX_RESPONSE_BYTES),
+  read: (response: Response, signal: AbortSignal, resetIdle?: () => void) => Promise<string> = (
+    response,
+  ) => readBounded(response, MAX_RESPONSE_BYTES),
+  idleTimeoutMs?: number,
 ): Promise<string> {
-  return exchange(fetchImpl, call, timeoutMs, secrets, signal, async (response, responseSignal) => {
-    if (planLimits && !response.ok && (await isPlanLimitReply(response))) {
-      throw new BrokerError('PLAN_LIMIT_REACHED', PLAN_LIMIT_MESSAGE);
-    }
-    if (response.status === 401 || response.status === 403) {
-      throw new BrokerError(
-        'AUTH_FAILED',
-        `The provider rejected the credentials (HTTP ${response.status}).`,
-      );
-    }
-    if (response.status === 402) {
-      throw new BrokerError('BILLING_REQUIRED', BILLING_REQUIRED_MESSAGE);
-    }
-    // HTTP 429 is the provider's usage limit, not a refusal of the request. The text is safe to show.
-    if (response.status === 429) {
-      throw new BrokerError('RATE_LIMITED', USAGE_LIMIT_MESSAGE);
-    }
-    if (!response.ok) {
-      throw new BrokerError(
-        'PROVIDER_HTTP_ERROR',
-        `The provider returned HTTP ${response.status}.`,
-      );
-    }
-    return await read(response, responseSignal);
-  });
+  return exchange(
+    fetchImpl,
+    call,
+    timeoutMs,
+    secrets,
+    signal,
+    async (response, responseSignal, resetIdle) => {
+      if (planLimits && !response.ok && (await isPlanLimitReply(response))) {
+        throw new BrokerError('PLAN_LIMIT_REACHED', PLAN_LIMIT_MESSAGE);
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new BrokerError(
+          'AUTH_FAILED',
+          `The provider rejected the credentials (HTTP ${response.status}).`,
+        );
+      }
+      if (response.status === 402) {
+        throw new BrokerError('BILLING_REQUIRED', BILLING_REQUIRED_MESSAGE);
+      }
+      // HTTP 429 is the provider's usage limit, not a refusal of the request. The text is safe to show.
+      if (response.status === 429) {
+        throw new BrokerError('RATE_LIMITED', USAGE_LIMIT_MESSAGE);
+      }
+      if (!response.ok) {
+        throw new BrokerError(
+          'PROVIDER_HTTP_ERROR',
+          `The provider returned HTTP ${response.status}.`,
+        );
+      }
+      return await read(response, responseSignal, resetIdle);
+    },
+    idleTimeoutMs,
+  );
 }
 
 /**

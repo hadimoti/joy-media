@@ -9,6 +9,7 @@ import {
   LayersIcon,
   LibraryIcon,
   SlidersIcon,
+  StarIcon,
   TextTabIcon,
   TransitionUiIcon,
   VideoIcon,
@@ -38,6 +39,8 @@ function FeatureGlyph({ id }: { readonly id: FeatureToolId }) {
       return <LibraryIcon />;
     case 'voices':
       return <VoiceIcon />;
+    case 'generate':
+      return <StarIcon />;
     case 'motion':
       return <WorkflowPathIcon />;
     case 'transitions':

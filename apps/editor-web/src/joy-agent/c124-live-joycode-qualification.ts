@@ -97,14 +97,15 @@ export async function runPackagedJoyCodeQualificationMatrix() {
     adapterCeilingAnthropic: JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS['anthropic-messages'],
     approvalBeforeExpiry,
     approvalAfterExpiry,
-    distinctPermissionClasses: JOY_AGENT_PERMISSION_CLASSES.length === 5,
+    distinctPermissionClasses: JOY_AGENT_PERMISSION_CLASSES.length === 6,
     permissionMatrix,
     ok:
       overridePolicy.maxExchanges === 64 &&
       !approvalBeforeExpiry &&
       approvalAfterExpiry &&
-      JOY_AGENT_PERMISSION_CLASSES.length === 5 &&
+      JOY_AGENT_PERMISSION_CLASSES.length === 6 &&
       permissionMatrix['local-read'] === 'allow' &&
+      permissionMatrix['local-generation'] === 'allow' &&
       permissionMatrix.upload === 'deny' &&
       permissionMatrix.edit === 'require-approval',
   };

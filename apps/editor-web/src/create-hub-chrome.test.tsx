@@ -52,13 +52,14 @@ describe('1A-03: Minimal Create hub chrome', () => {
       );
     });
 
-    // Exactly one hub strip with 4 canonical tabs; no nested PanelShell; scope strip omitted when empty.
+    // Exactly one hub strip with 5 canonical tabs; no nested PanelShell; scope strip omitted when empty.
     const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"][data-create-tool]')];
     expect(tabs.map((tab) => tab.dataset.createTool)).toEqual([
       'media',
       'templates',
       'text',
       'voices',
+      'generate',
     ]);
     expect(host.querySelectorAll('.joy-panel-header')).toHaveLength(0);
     expect(host.querySelectorAll('.create-hub-scope-strip')).toHaveLength(0);

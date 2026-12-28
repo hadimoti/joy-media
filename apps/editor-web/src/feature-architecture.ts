@@ -1,7 +1,7 @@
 import type { TimelineElementKind } from './timeline-element-kind.js';
 
-export type CreateToolId = 'media' | 'text' | 'captions' | 'audio' | 'templates';
-export type CanonicalCreateToolId = 'media' | 'templates' | 'text' | 'voices';
+export type CreateToolId = 'media' | 'text' | 'captions' | 'audio' | 'templates' | 'generate';
+export type CanonicalCreateToolId = 'media' | 'templates' | 'text' | 'voices' | 'generate';
 export type EnhanceToolId =
   'motion' | 'transitions' | 'effects' | 'filters' | 'color' | 'adjust' | 'looks';
 export type CanonicalEnhanceToolId = 'effects' | 'transitions' | 'motion' | 'looks' | 'audio';
@@ -19,7 +19,7 @@ export interface CanonicalCreateToolDefinition {
 }
 
 /**
- * Canonical 1A-01 four-tool Create hub map (`Media` default, `Templates`, `Text`, `Voices`).
+ * Canonical Create hub map (`Media` default, `Templates`, `Text`, `Voices`, `Generate`).
  * Kept alongside `FEATURE_HUBS` while legacy `captions`/`audio` receivers qualify.
  */
 export const CANONICAL_CREATE_TOOLS: readonly CanonicalCreateToolDefinition[] = Object.freeze([
@@ -51,10 +51,23 @@ export const CANONICAL_CREATE_TOOLS: readonly CanonicalCreateToolDefinition[] = 
     timelineKinds: ['audio', 'caption'],
     timelineBehavior: 'media',
   },
+  {
+    id: 'generate',
+    label: 'Generate',
+    shortLabel: 'Generate',
+    timelineKinds: ['video', 'overlay'],
+    timelineBehavior: 'media',
+  },
 ]);
 
 export function isCanonicalCreateToolId(value: string): value is CanonicalCreateToolId {
-  return value === 'media' || value === 'templates' || value === 'text' || value === 'voices';
+  return (
+    value === 'media' ||
+    value === 'templates' ||
+    value === 'text' ||
+    value === 'voices' ||
+    value === 'generate'
+  );
 }
 
 /**
@@ -180,6 +193,13 @@ export const FEATURE_HUBS: Readonly<Record<FeatureHubId, FeatureHubDefinition>> 
         timelineKinds: ['text', 'motion', 'scene3d'],
         timelineBehavior: 'layer',
       },
+      {
+        id: 'generate',
+        label: 'Generate',
+        shortLabel: 'Generate',
+        timelineKinds: ['video', 'overlay'],
+        timelineBehavior: 'media',
+      },
     ],
   },
   enhance: {
@@ -249,6 +269,7 @@ const FEATURE_ACTIVATION_ROUTES: Readonly<Record<string, FeatureActivationRoute>
   captions: { hub: 'create', dockPanelId: 'media', toolId: 'captions' },
   audio: { hub: 'create', dockPanelId: 'media', toolId: 'audio' },
   templates: { hub: 'create', dockPanelId: 'media', toolId: 'templates' },
+  generate: { hub: 'create', dockPanelId: 'media', toolId: 'generate' },
   effects: { hub: 'enhance', dockPanelId: 'effects', toolId: 'effects' },
   motion: { hub: 'enhance', dockPanelId: 'effects', toolId: 'motion' },
   transitions: { hub: 'enhance', dockPanelId: 'effects', toolId: 'transitions' },

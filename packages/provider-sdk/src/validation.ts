@@ -8,11 +8,13 @@ import {
   CUSTOM_PROVIDER_ALIAS,
   CUSTOM_PROVIDER_ID,
   REGISTRY_PROVIDER_IDS,
+  STRATA_PROVIDER_ID,
   evaluateEndpoint,
 } from './registry.js';
 
 export const BYOK_PROVIDERS = [
   ...REGISTRY_PROVIDER_IDS,
+  STRATA_PROVIDER_ID,
   CUSTOM_PROVIDER_ID,
   CUSTOM_PROVIDER_ALIAS,
 ] as const;
@@ -24,6 +26,8 @@ export interface ProviderProfileInput {
   readonly modelId: string;
   /** The owner has confirmed this public endpoint (S8). Without it, a public custom endpoint is refused. */
   readonly acknowledgedPublicEndpoint?: boolean | undefined;
+  /** Explicit opt-in permitting RFC1918 LAN bridge addresses for local bridge providers (`strata`/`wangp`). */
+  readonly allowExplicitLanBridge?: boolean | undefined;
 }
 
 export interface ValidationIssue {
@@ -56,6 +60,7 @@ export function validateProviderProfileInput(
   } else {
     const verdict = evaluateEndpoint(input.provider, input.baseUrl, {
       consentToPublicEndpoint: input.acknowledgedPublicEndpoint === true,
+      allowExplicitLanBridge: input.allowExplicitLanBridge === true,
     });
     if (!verdict.allowed) issues.push({ code: verdict.code, message: verdict.reason });
   }

@@ -164,7 +164,10 @@ import { openChatGptInChrome, openPersonalProviderInChrome } from './oauth/chrom
 import { createPersonalMcpService } from './providers/generation/personal-mcp-service.js';
 import { createRunwayPersonalAdapter } from './providers/generation/runway-adapter.js';
 import { createKlingPersonalAdapter } from './providers/generation/kling-adapter.js';
+import { createWanGpPersonalAdapter } from './providers/generation/wangp-adapter.js';
 import { createPersonalGenerationOrchestrator } from './providers/generation/personal-generation-orchestrator.js';
+import { createLocalBridgesStore } from './store/local-bridges-store.js';
+import { createStrataGpuHandoffCoordinator } from './providers/strata-bridge.js';
 import { createSignInAttempts } from './oauth/sign-in-attempts.js';
 import { CALLBACK_TIMEOUT_MS } from '@joy-media/provider-oauth';
 import { revokeChatGptRefreshToken } from './oauth/chatgpt.js';
@@ -684,11 +687,33 @@ if (invalidManagedProfile) {
       return { status: 'unavailable' as const };
     },
   });
+  const localBridgesStore = createLocalBridgesStore({
+    db: localDatabase,
+    secrets: secretStore,
+  });
+  const strataGpuHandoff = createStrataGpuHandoffCoordinator({
+    getConfig: () => localBridgesStore.getConfig().strata,
+    getApiKey: () => localBridgesStore.getStrataApiKey(),
+  });
   // Public custom endpoints are reached only at the addresses vetted before each request (S8 item 4).
   const publicHostPins = new Map<string, readonly string[]>();
   const providerBroker = createProviderBroker({
     store: {
-      getProfile: (id) => localDatabase.getProviderProfile(id),
+      getProfile: (id) => {
+        const profile = localDatabase.getProviderProfile(id);
+        if (profile === undefined || profile.provider !== 'strata') return profile;
+        const strata = localBridgesStore.getConfig().strata;
+        return {
+          ...profile,
+          allowExplicitLanBridge: strata.allowLan,
+          ...(strata.detectedMeta?.maxOutputTokens !== undefined
+            ? { maxOutputTokens: strata.detectedMeta.maxOutputTokens }
+            : {}),
+          ...(strata.reasoningBudgetTokens !== undefined
+            ? { reasoningBudgetTokens: strata.reasoningBudgetTokens }
+            : {}),
+        };
+      },
       isDisabledLegacy: (id) =>
         localDatabase
           .listProfileStates()
@@ -735,12 +760,35 @@ if (invalidManagedProfile) {
     },
     fetch: (url, init) => fetch(url, init),
   });
+  const wangpInstallId = loadOrCreateInstallId(localDatabase);
   const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
     database: localDatabase,
     mcpService: personalMcpService,
+    localGpuHandoff: strataGpuHandoff,
     adapters: {
       runway: createRunwayPersonalAdapter({ mcpService: personalMcpService }),
       kling: createKlingPersonalAdapter({ mcpService: personalMcpService }),
+      wangp: createWanGpPersonalAdapter({
+        agentId: wangpInstallId,
+        getConfig: () => localBridgesStore.getConfig().wangp,
+        getBearerToken: () => localBridgesStore.getWanGpBearerToken(),
+        getOAuthAccessToken: async () => {
+          const bound = personalMcpService.getBoundAccount('wangp');
+          if (!bound) return undefined;
+          const raw = await secretStore.get(`joy.pa.oauth.v1:wangp:${bound.accountRefId}`);
+          if (!raw) return undefined;
+          try {
+            const parsed = JSON.parse(raw) as { readonly accessToken?: unknown };
+            return typeof parsed.accessToken === 'string' && parsed.accessToken.trim().length > 0
+              ? parsed.accessToken
+              : undefined;
+          } catch {
+            return undefined;
+          }
+        },
+        fileRegistry,
+        fetch: (url, init) => fetch(url, init),
+      }),
     },
     probeMedia: async (filePath, expectedKind) => {
       try {
@@ -1338,7 +1386,157 @@ if (invalidManagedProfile) {
         ? matchesActiveProjectAlias(requestedProjectId, [path.basename(folderRoot)])
         : false;
     },
-    rpc: liveRpc,
+    rpc: {
+      ...liveRpc,
+      quotePersonalGeneration: async (args) => {
+        const providerId =
+          args['providerId'] === 'wangp' ||
+          args['providerId'] === 'runway' ||
+          args['providerId'] === 'kling'
+            ? args['providerId']
+            : undefined;
+        const projectId = typeof args['projectId'] === 'string' ? args['projectId'] : '';
+        const modelId = typeof args['modelId'] === 'string' ? args['modelId'] : '';
+        const mediaKind =
+          args['mediaKind'] === 'image' || args['mediaKind'] === 'video'
+            ? args['mediaKind']
+            : undefined;
+        const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : '';
+        if (!providerId || !projectId || !modelId || !mediaKind || !prompt) {
+          throw new Error('Invalid personal generation quote arguments.');
+        }
+        const refIds = Array.isArray(args['referenceAssetIds'])
+          ? args['referenceAssetIds'].filter(
+              (v): v is string => typeof v === 'string' && v.trim().length > 0,
+            )
+          : undefined;
+        const quoted = await personalGenerationOrchestrator.quote({
+          projectId,
+          providerId,
+          modelId,
+          mediaKind,
+          prompt,
+          ...(typeof args['durationSeconds'] === 'number'
+            ? { durationSeconds: args['durationSeconds'] }
+            : {}),
+          ...(typeof args['aspectRatio'] === 'string' ? { aspectRatio: args['aspectRatio'] } : {}),
+          ...(typeof args['resolution'] === 'string' ? { resolution: args['resolution'] } : {}),
+          ...(typeof args['fps'] === 'number' ? { fps: args['fps'] } : {}),
+          ...(typeof args['seed'] === 'number' && Number.isInteger(args['seed'])
+            ? { seed: args['seed'] }
+            : {}),
+          ...(typeof args['templateId'] === 'string' ? { templateId: args['templateId'] } : {}),
+          ...(typeof args['steps'] === 'number' && Number.isInteger(args['steps'])
+            ? { steps: args['steps'] }
+            : {}),
+          ...(typeof args['negativePrompt'] === 'string'
+            ? { negativePrompt: args['negativePrompt'] }
+            : {}),
+          ...(typeof args['startAssetId'] === 'string'
+            ? { startImageRef: args['startAssetId'] }
+            : {}),
+          ...(refIds && refIds.length > 0 ? { referenceAssetRefs: refIds } : {}),
+        });
+        return {
+          durableJobId: quoted.durableJobId,
+          quote: quoted.quote,
+          approvalDigest: quoted.approvalDigest,
+        };
+      },
+      submitApprovedPersonalGeneration: async (req, signal) => {
+        const job = await personalGenerationOrchestrator.submitApproved({
+          durableJobId: req.durableJobId,
+          projectId: req.projectId,
+          approvedRootId: req.approvedRootId ?? 'default',
+          providerId: req.providerId,
+          accountRefId: req.accountRefId,
+          connectionGeneration: req.connectionGeneration,
+          modelId: req.modelId,
+          mediaKind: req.mediaKind,
+          prompt: req.prompt,
+          ...(req.durationSeconds === undefined ? {} : { durationSeconds: req.durationSeconds }),
+          ...(req.aspectRatio === undefined ? {} : { aspectRatio: req.aspectRatio }),
+          ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
+          ...(req.fps === undefined ? {} : { fps: req.fps }),
+          ...(req.seed === undefined ? {} : { seed: req.seed }),
+          ...(req.templateId === undefined ? {} : { templateId: req.templateId }),
+          ...(req.steps === undefined ? {} : { steps: req.steps }),
+          ...(req.negativePrompt === undefined ? {} : { negativePrompt: req.negativePrompt }),
+          ...(req.startAssetId === undefined ? {} : { startImageRef: req.startAssetId }),
+          ...(req.referenceAssetIds && req.referenceAssetIds.length > 0
+            ? { referenceAssetRefs: req.referenceAssetIds }
+            : {}),
+          ...(req.quote?.known === true && req.quote.quoteId !== undefined
+            ? { quoteId: req.quote.quoteId }
+            : {}),
+          ...(req.quote?.known === true && req.quote.estimatedCredits !== undefined
+            ? { estimatedCredits: req.quote.estimatedCredits }
+            : {}),
+          ...(req.quote?.known === true && req.quote.pricingSource !== undefined
+            ? { pricingSource: req.quote.pricingSource }
+            : {}),
+          ...(req.quote?.blocksCharge === undefined
+            ? {}
+            : { blocksCharge: req.quote.blocksCharge }),
+          approvalDigest: req.approvalDigest ?? '',
+        });
+        if (req.awaitCompletion === true) {
+          const deadline = Date.now() + 120_000;
+          while (!signal.aborted && Date.now() < deadline) {
+            const latest = personalGenerationOrchestrator
+              .listJobs()
+              .find((item) => item.durableJobId === job.durableJobId);
+            if (
+              latest &&
+              (latest.phase === 'completed' ||
+                latest.phase === 'failed' ||
+                latest.phase === 'cancelled' ||
+                latest.lifecycle.cancellationState === 'stop-tracking')
+            ) {
+              return {
+                job: latest,
+                libraryAssetIds: latest.importedOutputs.map((out) => out.libraryAssetId),
+              };
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+          }
+        }
+        return {
+          job,
+          libraryAssetIds: job.importedOutputs.map((out) => out.libraryAssetId),
+        };
+      },
+      getPersonalGenerationStatus: async (args) => {
+        const action =
+          args['action'] === 'cancel' || args['action'] === 'get' ? args['action'] : 'list';
+        const jobId = typeof args['jobId'] === 'string' ? args['jobId'] : undefined;
+        if (action === 'cancel' && jobId) {
+          const job = await personalGenerationOrchestrator.cancelOrStop(jobId, 'cancel');
+          return {
+            action: 'cancel',
+            job,
+            libraryAssetIds: job.importedOutputs.map((out) => out.libraryAssetId),
+          };
+        }
+        const jobs = personalGenerationOrchestrator.listJobs();
+        if (action === 'get' && jobId) {
+          const found = jobs.find((item) => item.durableJobId === jobId);
+          if (!found) {
+            throw new Error(`Generation job "${jobId}" was not found.`);
+          }
+          return {
+            action: 'get',
+            job: found,
+            libraryAssetIds: found.importedOutputs.map((out) => out.libraryAssetId),
+          };
+        }
+        const limit = typeof args['limit'] === 'number' ? args['limit'] : 25;
+        return {
+          action: 'list',
+          jobs: jobs.slice(0, limit),
+        };
+      },
+    },
   })
     .then((bridge) => {
       liveMcpBridge = bridge;
@@ -1392,6 +1590,7 @@ if (invalidManagedProfile) {
     providerBroker,
     personalMcpService,
     personalGenerationOrchestrator,
+    localBridgesStore,
     providerSignIn: (provider, context, call) => signInRunner(provider, context, call),
     openExternal: (url) => shell.openExternal(url),
     signInAttempts,

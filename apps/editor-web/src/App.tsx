@@ -289,6 +289,11 @@ const UnifiedSettingsDialog = lazy(() =>
     default: module.UnifiedSettingsDialog,
   })),
 );
+const PersonalGenerationStudio = lazy(() =>
+  import('./PersonalGenerationStudio.js').then((module) => ({
+    default: module.PersonalGenerationStudio,
+  })),
+);
 
 interface LoadedFinalEncodedExportVerifier {
   readonly verifier: FinalEncodedExportVerifier;
@@ -3527,6 +3532,8 @@ function EditorWorkspace({
     | 'agent-settings'
     | 'agent-execution'
     | 'library-gear'
+    | 'local-runtimes'
+    | 'runtime-whisper'
     | null
   >(null);
   const unifiedSettingsReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -3538,7 +3545,9 @@ function EditorWorkspace({
         | 'keyboard-shortcut'
         | 'agent-settings'
         | 'agent-execution'
-        | 'library-gear',
+        | 'library-gear'
+        | 'local-runtimes'
+        | 'runtime-whisper',
     ) => {
       unifiedSettingsReturnFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -13583,6 +13592,7 @@ function EditorWorkspace({
     const isStaticOnScrubAndZoom =
       effectivePanelId === 'media' ||
       effectivePanelId === 'templates' ||
+      effectivePanelId === 'generate' ||
       effectivePanelId === 'effects' ||
       (enhanceHub &&
         (effectivePanelId === 'filters' ||
@@ -16631,6 +16641,36 @@ function EditorWorkspace({
     }
     if (api.id === 'plugins') {
       return <PluginsPanel pluginHost={context.pluginHost} onChange={context.bumpPluginRevision} />;
+    }
+    if (effectivePanelId === 'generate') {
+      return withFeatureHub(
+        <Suspense
+          fallback={
+            <div className="empty-hint" role="status">
+              Loading Generation Studio…
+            </div>
+          }
+        >
+          <PersonalGenerationStudio
+            projectId={controlPlaneProject.controlPlaneProjectId}
+            standalone
+            onOpenLocalBridgesSettings={() => {
+              setUnifiedSettingsEntry('runtime-whisper');
+            }}
+            onRevealLibraryAsset={(assetId) => {
+              notifyAssetLibraryChanged();
+              showToast(`Generated asset ${assetId} saved in Media Library.`, 'info');
+            }}
+            onPlaceOnTimeline={(assetId) => {
+              notifyAssetLibraryChanged();
+              showToast(
+                `Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`,
+                'info',
+              );
+            }}
+          />
+        </Suspense>,
+      );
     }
     if (effectivePanelId === 'templates') {
       return withFeatureHub(

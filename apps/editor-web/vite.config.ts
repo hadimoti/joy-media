@@ -132,6 +132,15 @@ function editorChunk(id: string): string | undefined {
   if (moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx')) {
     return 'joy-export-dialog';
   }
+  // Keep settings, sign-in, runtime, and local generation dialogs out of the
+  // main entry chunk so editor-*.js stays comfortably below the 640 KiB cap.
+  if (
+    /\/apps\/editor-web\/src\/(?:settings\/)?(?:UnifiedSettingsDialog|JoyAgentSettingsDialog|LocalBridgesSection|LocalRuntimesSection|PersonalGenerationStudio|PersonalProviderAccountPanel|ProviderSignInPanel(?:\.hub)?|AgentSlotsSection|GenerationApprovalDialog)\.(?:[jt]sx?|css)(?:\?|$)/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-settings';
+  }
   if (
     /\/apps\/editor-web\/src\/(preview-video-decoder-pool|preview-media-seek|preview-video-sync)\.ts$/.test(
       moduleId,

@@ -1424,7 +1424,15 @@ describe('CLI-V123-03/04/05/06/07: multi-step undo, HTML scenes, visualObject.re
     });
     await server.handleRequest({ jsonrpc: '2.0', method: 'notifications/initialized' });
 
-    expect(server.listTools()).toHaveLength(11);
+    expect(server.listTools()).toHaveLength(15);
+    expect(server.listTools().map((t) => t.name)).toEqual(
+      expect.arrayContaining([
+        'joy_bridges_status',
+        'joy_generation_models',
+        'joy_generation_submit',
+        'joy_generation_status',
+      ]),
+    );
     const inspectFrameResp = await server.handleRequest({
       jsonrpc: '2.0',
       id: 2,

@@ -77,6 +77,19 @@ export interface PersonalGenerationJobPublic {
   readonly approvalDigest: string;
   readonly estimatedCredits?: number | undefined;
   readonly unitLabel?: string | undefined;
+  readonly pricingSource?:
+    'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown' | undefined;
+  readonly blocksCharge?: boolean | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
   readonly phase: DurableGenerationJobPhase;
   readonly providerTaskRef?: string | undefined;
   readonly progressPercent?: number | undefined;
@@ -103,6 +116,16 @@ export interface PersonalGenerationQuotePayload {
   readonly prompt: string;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
   readonly quote: GenerationCreditQuote;
   readonly approvalDigest: string;
 }
@@ -119,9 +142,26 @@ export interface PersonalGenerationSubmitPayload {
   readonly prompt: string;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
   readonly quoteId?: string | undefined;
   readonly estimatedCredits?: number | undefined;
+  readonly pricingSource?:
+    'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown' | undefined;
+  readonly blocksCharge?: boolean | undefined;
   readonly approvalDigest: string;
+}
+
+export interface LocalGpuHandoffCoordinator {
+  readonly prepareForVisualGeneration: () => Promise<() => Promise<void>>;
 }
 
 export interface PersonalGenerationOrchestratorDeps {
@@ -130,9 +170,15 @@ export interface PersonalGenerationOrchestratorDeps {
     'getSetting' | 'setSetting' | 'getAssetLibraryDirectories'
   >;
   readonly mcpService: PersonalMcpService;
-  readonly adapters: Readonly<Record<PersonalMcpProviderId, PersonalMcpGenerationAdapter>>;
+  readonly adapters: Readonly<Record<'runway' | 'kling', PersonalMcpGenerationAdapter>> &
+    Readonly<
+      Partial<
+        Record<Exclude<PersonalMcpProviderId, 'runway' | 'kling'>, PersonalMcpGenerationAdapter>
+      >
+    >;
   readonly probeMedia: PersonalMediaProbe;
   readonly defaultLibraryRoot: () => string;
+  readonly localGpuHandoff?: LocalGpuHandoffCoordinator | undefined;
   readonly registerImportedAsset?: (input: {
     readonly rootDir: string;
     readonly filePath: string;
@@ -160,6 +206,71 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
   const queue = new DurableGenerationJobQueue({ nowMs: now });
   const jobsMap = new Map<string, PersonalGenerationJobPublic>();
   const activePollers = new Set<string>();
+  const gpuRestoreCallbacks = new Map<string, () => Promise<void>>();
+
+  function getAdapter(providerId: PersonalMcpProviderId): PersonalMcpGenerationAdapter {
+    const adapter = deps.adapters[providerId];
+    if (!adapter) {
+      throw new Error(`${providerId} generation adapter is not configured.`);
+    }
+    return adapter;
+  }
+
+  function resolveAccountBinding(providerId: PersonalMcpProviderId): {
+    readonly accountRefId: string;
+    readonly connectionGeneration: number;
+  } {
+    const bound = deps.mcpService.getBoundAccount(providerId);
+    if (bound) {
+      return {
+        accountRefId: bound.accountRefId,
+        connectionGeneration: bound.connectionGeneration,
+      };
+    }
+    if (providerId === 'wangp') {
+      // Keyless loopback WanGP operates without requiring a Chrome OAuth binding.
+      return { accountRefId: 'local_wangp', connectionGeneration: 1 };
+    }
+    throw new Error(`${providerId} personal account is not connected.`);
+  }
+
+  function collectOpaqueInputRefs(input: {
+    readonly startImageRef?: string | undefined;
+    readonly endImageRef?: string | undefined;
+    readonly referenceAssetRefs?: readonly string[] | undefined;
+  }): readonly string[] {
+    const refs: string[] = [];
+    if (input.startImageRef) refs.push(`start:${input.startImageRef}`);
+    if (input.endImageRef) refs.push(`end:${input.endImageRef}`);
+    if (input.referenceAssetRefs) {
+      for (const r of input.referenceAssetRefs) refs.push(r);
+    }
+    return refs;
+  }
+
+  function isFreeLocalWanGpSubmission(payload: {
+    readonly providerId: PersonalMcpProviderId;
+    readonly estimatedCredits?: number | undefined;
+    readonly pricingSource?: string | undefined;
+    readonly blocksCharge?: boolean | undefined;
+  }): boolean {
+    return (
+      payload.providerId === 'wangp' &&
+      payload.estimatedCredits === 0 &&
+      (payload.blocksCharge === false || payload.pricingSource === 'free-local')
+    );
+  }
+
+  async function releaseGpuHandoffOnce(durableJobId: string): Promise<void> {
+    const restore = gpuRestoreCallbacks.get(durableJobId);
+    if (!restore) return;
+    gpuRestoreCallbacks.delete(durableJobId);
+    try {
+      await restore();
+    } catch {
+      /* never fail completed/imported visual job due to local LLM reload error */
+    }
+  }
 
   function loadPersisted(): void {
     const raw = deps.database.getSetting(PERSONAL_GENERATION_JOBS_SETTING_KEY);
@@ -240,7 +351,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
   async function downloadVerifyAndImport(
     job: PersonalGenerationJobPublic,
   ): Promise<PersonalGenerationJobPublic> {
-    const adapter = deps.adapters[job.providerId];
+    const adapter = getAdapter(job.providerId);
     const refs = job.pendingResultRefs ?? [];
     if (refs.length === 0) {
       return saveJob({
@@ -382,7 +493,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           return current;
         }
 
-        const adapter = deps.adapters[current.providerId];
+        const adapter = getAdapter(current.providerId);
         const pollRes = await adapter.poll({
           durableJobId: current.durableJobId,
           accountRefId: current.originalAccountRefId,
@@ -459,6 +570,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       });
     } finally {
       activePollers.delete(durableJobId);
+      await releaseGpuHandoffOnce(durableJobId);
     }
   }
 
@@ -474,11 +586,8 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
     },
 
     async discover(providerId: PersonalMcpProviderId): Promise<GenerationDiscoverySnapshot> {
-      const bound = deps.mcpService.getBoundAccount(providerId);
-      if (!bound) {
-        throw new Error(`${providerId} personal account is not connected.`);
-      }
-      const res = await deps.adapters[providerId].discover({
+      const bound = resolveAccountBinding(providerId);
+      const res = await getAdapter(providerId).discover({
         accountRefId: bound.accountRefId,
         connectionGeneration: bound.connectionGeneration,
       });
@@ -501,15 +610,22 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       readonly prompt: string;
       readonly durationSeconds?: number | undefined;
       readonly aspectRatio?: string | undefined;
+      readonly resolution?: string | undefined;
+      readonly fps?: number | undefined;
+      readonly seed?: number | undefined;
+      readonly templateId?: string | undefined;
+      readonly steps?: number | undefined;
+      readonly negativePrompt?: string | undefined;
+      readonly loraPreset?: string | undefined;
+      readonly startImageRef?: string | undefined;
+      readonly endImageRef?: string | undefined;
+      readonly referenceAssetRefs?: readonly string[] | undefined;
     }): Promise<PersonalGenerationQuotePayload> {
-      const bound = deps.mcpService.getBoundAccount(input.providerId);
-      if (!bound) {
-        throw new Error(`${input.providerId} personal account is not connected.`);
-      }
+      const bound = resolveAccountBinding(input.providerId);
       const durableJobId = `pajob_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
       const approvedRootId = input.approvedRootId ?? deps.defaultLibraryRoot();
 
-      const quoteRes = await deps.adapters[input.providerId].quote({
+      const quoteRes = await getAdapter(input.providerId).quote({
         accountRefId: bound.accountRefId,
         connectionGeneration: bound.connectionGeneration,
         mediaKind: input.mediaKind,
@@ -517,6 +633,16 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         prompt: input.prompt,
         ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
         ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+        ...(input.resolution ? { resolution: input.resolution } : {}),
+        ...(input.fps !== undefined ? { fps: input.fps } : {}),
+        ...(input.seed !== undefined ? { seed: input.seed } : {}),
+        ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(input.steps !== undefined ? { steps: input.steps } : {}),
+        ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+        ...(input.loraPreset ? { loraPreset: input.loraPreset } : {}),
+        ...(input.startImageRef ? { startImageRef: input.startImageRef } : {}),
+        ...(input.endImageRef ? { endImageRef: input.endImageRef } : {}),
+        ...(input.referenceAssetRefs ? { referenceAssetRefs: input.referenceAssetRefs } : {}),
       });
       if (quoteRes.status !== 'succeeded') {
         throw new Error(
@@ -528,6 +654,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         );
       }
 
+      const opaqueInputAssetRefs = collectOpaqueInputRefs(input);
       const approvalDigest = computeGenerationApprovalDigest({
         durableJobId,
         projectId: input.projectId,
@@ -538,7 +665,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         modelId: input.modelId,
         mediaKind: input.mediaKind,
         prompt: input.prompt,
-        opaqueInputAssetRefs: [],
+        opaqueInputAssetRefs,
         quantity: 1,
         ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
         ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
@@ -557,6 +684,16 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         prompt: input.prompt,
         ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
         ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+        ...(input.resolution ? { resolution: input.resolution } : {}),
+        ...(input.fps !== undefined ? { fps: input.fps } : {}),
+        ...(input.seed !== undefined ? { seed: input.seed } : {}),
+        ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(input.steps !== undefined ? { steps: input.steps } : {}),
+        ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+        ...(input.loraPreset ? { loraPreset: input.loraPreset } : {}),
+        ...(input.startImageRef ? { startImageRef: input.startImageRef } : {}),
+        ...(input.endImageRef ? { endImageRef: input.endImageRef } : {}),
+        ...(input.referenceAssetRefs ? { referenceAssetRefs: input.referenceAssetRefs } : {}),
         quote: quoteRes.data,
         approvalDigest,
       };
@@ -572,6 +709,16 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         return existing;
       }
 
+      const isFreeLocal = isFreeLocalWanGpSubmission(payload);
+      // Fail-closed PA-Q spend gate for paid cloud providers (Runway & Kling).
+      // Local 0-credit WanGP jobs bypass the paid-credit block.
+      if (!isFreeLocal && payload.blocksCharge === true) {
+        throw new Error(
+          `Refused chargeable ${payload.providerId} generation: credit quote blocks charge.`,
+        );
+      }
+
+      const opaqueInputAssetRefs = collectOpaqueInputRefs(payload);
       const expectedDigest = computeGenerationApprovalDigest({
         durableJobId: payload.durableJobId,
         projectId: payload.projectId,
@@ -582,7 +729,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         modelId: payload.modelId,
         mediaKind: payload.mediaKind,
         prompt: payload.prompt,
-        opaqueInputAssetRefs: [],
+        opaqueInputAssetRefs,
         quantity: 1,
         ...(payload.durationSeconds !== undefined
           ? { durationSeconds: payload.durationSeconds }
@@ -614,7 +761,19 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         ...(payload.estimatedCredits !== undefined
           ? { estimatedCredits: payload.estimatedCredits }
           : {}),
-        unitLabel: 'credits',
+        unitLabel: isFreeLocal ? 'local GPU (0 credits)' : 'credits',
+        ...(payload.pricingSource ? { pricingSource: payload.pricingSource } : {}),
+        ...(payload.blocksCharge !== undefined ? { blocksCharge: payload.blocksCharge } : {}),
+        ...(payload.startImageRef ? { startImageRef: payload.startImageRef } : {}),
+        ...(payload.endImageRef ? { endImageRef: payload.endImageRef } : {}),
+        ...(payload.referenceAssetRefs ? { referenceAssetRefs: payload.referenceAssetRefs } : {}),
+        ...(payload.resolution ? { resolution: payload.resolution } : {}),
+        ...(payload.fps !== undefined ? { fps: payload.fps } : {}),
+        ...(payload.seed !== undefined ? { seed: payload.seed } : {}),
+        ...(payload.templateId ? { templateId: payload.templateId } : {}),
+        ...(payload.steps !== undefined ? { steps: payload.steps } : {}),
+        ...(payload.negativePrompt !== undefined ? { negativePrompt: payload.negativePrompt } : {}),
+        ...(payload.loraPreset ? { loraPreset: payload.loraPreset } : {}),
         phase: 'submitting',
         lifecycle: createSeparatedJobLifecycle(payload.durableJobId),
         importedOutputs: [],
@@ -622,22 +781,46 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         updatedAt: createdAt,
       });
 
-      const subRes = await deps.adapters[payload.providerId].submit({
-        durableJobId: payload.durableJobId,
-        approvalDigest: payload.approvalDigest,
-        accountRefId: payload.accountRefId,
-        connectionGeneration: payload.connectionGeneration,
-        mediaKind: payload.mediaKind,
-        modelId: payload.modelId,
-        prompt: payload.prompt,
-        ...(payload.durationSeconds !== undefined
-          ? { durationSeconds: payload.durationSeconds }
-          : {}),
-        ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
-        ...(payload.quoteId ? { quoteId: payload.quoteId } : {}),
-      });
+      if (payload.providerId === 'wangp' && deps.localGpuHandoff) {
+        const restore = await deps.localGpuHandoff.prepareForVisualGeneration();
+        gpuRestoreCallbacks.set(payload.durableJobId, restore);
+      }
+
+      let subRes: Awaited<ReturnType<PersonalMcpGenerationAdapter['submit']>>;
+      try {
+        subRes = await getAdapter(payload.providerId).submit({
+          durableJobId: payload.durableJobId,
+          approvalDigest: payload.approvalDigest,
+          accountRefId: payload.accountRefId,
+          connectionGeneration: payload.connectionGeneration,
+          mediaKind: payload.mediaKind,
+          modelId: payload.modelId,
+          prompt: payload.prompt,
+          ...(payload.durationSeconds !== undefined
+            ? { durationSeconds: payload.durationSeconds }
+            : {}),
+          ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
+          ...(payload.resolution ? { resolution: payload.resolution } : {}),
+          ...(payload.fps !== undefined ? { fps: payload.fps } : {}),
+          ...(payload.seed !== undefined ? { seed: payload.seed } : {}),
+          ...(payload.templateId ? { templateId: payload.templateId } : {}),
+          ...(payload.steps !== undefined ? { steps: payload.steps } : {}),
+          ...(payload.negativePrompt !== undefined
+            ? { negativePrompt: payload.negativePrompt }
+            : {}),
+          ...(payload.loraPreset ? { loraPreset: payload.loraPreset } : {}),
+          ...(payload.startImageRef ? { startImageRef: payload.startImageRef } : {}),
+          ...(payload.endImageRef ? { endImageRef: payload.endImageRef } : {}),
+          ...(payload.referenceAssetRefs ? { referenceAssetRefs: payload.referenceAssetRefs } : {}),
+          ...(payload.quoteId ? { quoteId: payload.quoteId } : {}),
+        });
+      } catch (err) {
+        await releaseGpuHandoffOnce(payload.durableJobId);
+        throw err;
+      }
 
       if (subRes.status !== 'succeeded') {
+        await releaseGpuHandoffOnce(payload.durableJobId);
         const isUncertain = subRes.status === 'failed' && subRes.code === 'NETWORK_OR_TIMEOUT';
         const subErr =
           subRes.status === 'failed' || subRes.status === 'refused' || subRes.status === 'pending'
@@ -658,10 +841,16 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       });
 
       if (options?.awaitCompletion) {
-        return await pollUntilTerminal(pollingJob.durableJobId);
+        try {
+          return await pollUntilTerminal(pollingJob.durableJobId);
+        } finally {
+          await releaseGpuHandoffOnce(pollingJob.durableJobId);
+        }
       }
 
-      void pollUntilTerminal(pollingJob.durableJobId).catch(() => undefined);
+      void pollUntilTerminal(pollingJob.durableJobId).catch(async () => {
+        await releaseGpuHandoffOnce(pollingJob.durableJobId);
+      });
       return pollingJob;
     },
 
@@ -673,6 +862,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       if (!current) throw new Error('Generation job not found.');
 
       if (mode === 'stop-tracking') {
+        await releaseGpuHandoffOnce(durableJobId);
         return saveJob({
           ...current,
           phase: 'cancelled',
@@ -681,6 +871,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       }
 
       if (!current.providerTaskRef) {
+        await releaseGpuHandoffOnce(durableJobId);
         return saveJob({
           ...current,
           phase: 'cancelled',
@@ -690,7 +881,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         });
       }
 
-      const cancelRes = await deps.adapters[current.providerId].cancel({
+      const cancelRes = await getAdapter(current.providerId).cancel({
         durableJobId: current.durableJobId,
         accountRefId: current.originalAccountRefId,
         connectionGeneration: current.originalConnectionGeneration,
@@ -698,6 +889,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       });
 
       if (cancelRes.status === 'unsupported') {
+        await releaseGpuHandoffOnce(durableJobId);
         return saveJob({
           ...current,
           safeError: cancelRes.reason,
@@ -713,6 +905,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
               : undefined,
         });
       }
+      await releaseGpuHandoffOnce(durableJobId);
       return saveJob({
         ...current,
         phase: 'cancelled',

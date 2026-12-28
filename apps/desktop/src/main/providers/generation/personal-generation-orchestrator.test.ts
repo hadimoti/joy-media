@@ -159,7 +159,7 @@ function makeAdapter(
 }
 
 function makeMcp(): PersonalMcpService {
-  const accounts: Record<PersonalMcpProviderId, BoundPersonalAccountRecord> = {
+  const accounts: Partial<Record<PersonalMcpProviderId, BoundPersonalAccountRecord>> = {
     runway: {
       accountRefId: 'pa_runway_acct1',
       providerId: 'runway',
@@ -379,5 +379,127 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
     const stopped = await orch.cancelOrStop(kJob.durableJobId, 'cancel');
     expect(stopped.lifecycle.cancellationState).toBe('stop-tracking');
     expect(stopped.lifecycle.impliesRefund).toBe(false);
+  });
+
+  it('runs 0-credit local WanGP jobs without OAuth, bypasses paid-credit block, coordinates GPU handoff restore once, and imports via probeMedia', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-wgp-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    const runway = makeAdapter('runway');
+    const kling = makeAdapter('kling');
+    const wangp = makeAdapter('wangp', {
+      quote: vi.fn(async (req) => ({
+        status: 'succeeded' as const,
+        data: {
+          known: true as const,
+          quoteId: 'q_wangp_local',
+          accountRefId: req.accountRefId,
+          connectionGeneration: req.connectionGeneration,
+          estimatedCredits: 0,
+          upperBoundCredits: 0,
+          unitLabel: 'local GPU (0 credits)',
+          quotedAt: '2026-12-28T00:00:00.000Z',
+          blocksCharge: false as const,
+          pricingSource: 'free-local' as const,
+        },
+      })),
+    });
+
+    const events: string[] = [];
+    const restoreFn = vi.fn(async () => {
+      events.push('gpu-restore');
+    });
+    const prepareFn = vi.fn(async () => {
+      events.push('gpu-prepare');
+      return restoreFn;
+    });
+
+    const origSubmit = wangp.submit;
+    const wrappedWangp: PersonalMcpGenerationAdapter = {
+      ...wangp,
+      submit: vi.fn(async (req) => {
+        events.push('wangp-submit');
+        return origSubmit(req);
+      }),
+    };
+
+    const probeMedia = vi.fn(async () => ({
+      ok: true as const,
+      width: 720,
+      height: 1280,
+      durationSec: 4,
+    }));
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling, wangp: wrappedWangp },
+      probeMedia,
+      localGpuHandoff: { prepareForVisualGeneration: prepareFn },
+      defaultLibraryRoot: () => rootDir,
+      pollIntervalMsOverride: 1,
+    });
+
+    const quoted = await orch.quote({
+      projectId: 'proj-local',
+      approvedRootId: rootDir,
+      providerId: 'wangp',
+      modelId: 'wan22_i2v_14b',
+      mediaKind: 'video',
+      prompt: 'Rain on neon glass',
+      aspectRatio: '9:16',
+      seed: 7,
+      startImageRef: 'opaque_start_ref_1',
+    });
+    expect(quoted.accountRefId).toBe('local_wangp');
+    expect(quoted.quote.known && quoted.quote.estimatedCredits).toBe(0);
+
+    const finished = await orch.submitApproved(
+      {
+        durableJobId: quoted.durableJobId,
+        projectId: 'proj-local',
+        approvedRootId: rootDir,
+        providerId: 'wangp',
+        accountRefId: quoted.accountRefId,
+        connectionGeneration: quoted.connectionGeneration,
+        modelId: quoted.modelId,
+        mediaKind: quoted.mediaKind,
+        prompt: quoted.prompt,
+        aspectRatio: quoted.aspectRatio,
+        seed: quoted.seed,
+        startImageRef: quoted.startImageRef,
+        quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+        estimatedCredits: 0,
+        pricingSource: 'free-local',
+        blocksCharge: false,
+        approvalDigest: quoted.approvalDigest,
+      },
+      { awaitCompletion: true },
+    );
+
+    expect(finished.phase).toBe('completed');
+    expect(finished.unitLabel).toBe('local GPU (0 credits)');
+    expect(finished.importedOutputs).toHaveLength(1);
+    expect(probeMedia).toHaveBeenCalledTimes(1);
+    expect(prepareFn).toHaveBeenCalledTimes(1);
+    expect(restoreFn).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['gpu-prepare', 'wangp-submit', 'gpu-restore']);
+
+    // Paid Runway submission with blocksCharge: true MUST still be refused fail-closed!
+    await expect(
+      orch.submitApproved({
+        durableJobId: 'pajob_paid_blocked',
+        projectId: 'proj-1',
+        approvedRootId: rootDir,
+        providerId: 'runway',
+        accountRefId: 'pa_runway_acct1',
+        connectionGeneration: 1,
+        modelId: 'gen4_turbo',
+        mediaKind: 'video',
+        prompt: 'Paid clip',
+        blocksCharge: true,
+        approvalDigest: 'a'.repeat(64),
+      }),
+    ).rejects.toThrow(/blocks charge/i);
   });
 });

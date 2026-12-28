@@ -455,6 +455,72 @@ export interface JoyMcpSceneToolHandlers {
   readonly inspectSceneFrame?: (
     input: JoyMcpSceneInspectFrameInput,
   ) => Promise<JoyMcpSceneInspectFrameResult> | JoyMcpSceneInspectFrameResult;
+  readonly bridgesStatus?: (
+    input: JoyMcpBridgeStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationModels?: (
+    input: JoyMcpGenerationModelsInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationSubmit?: (
+    input: JoyMcpGenerationSubmitInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationStatus?: (
+    input: JoyMcpGenerationStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+}
+
+export interface JoyMcpBridgeStatusInput {
+  readonly probe?: boolean;
+}
+
+export interface JoyMcpGenerationModelsInput {
+  readonly providerId?: 'wangp';
+  readonly kind?: 'all' | 'video' | 'image';
+  readonly search?: string;
+  readonly limit?: number;
+}
+
+export interface JoyMcpGenerationSubmitInput {
+  readonly providerId?: 'wangp';
+  readonly kind: 'video' | 'image';
+  readonly prompt: string;
+  readonly modelId?: string;
+  readonly templateId?: string;
+  readonly aspectRatio?: string;
+  readonly resolution?: string;
+  readonly durationSeconds?: number;
+  readonly fps?: number;
+  readonly seed?: number;
+  readonly steps?: number;
+  readonly negativePrompt?: string;
+  readonly startImagePath?: string;
+  readonly outputPath?: string;
+  readonly projectId?: string;
+  readonly projectPath?: string;
+  readonly idempotencyKey?: string;
+  readonly awaitCompletion?: boolean;
+}
+
+export interface JoyMcpGenerationStatusInput {
+  readonly providerId?: 'wangp';
+  readonly jobId?: string;
+  readonly action?: 'get' | 'list' | 'cancel';
+  readonly limit?: number;
+}
+
+export interface JoyMcpBridgeToolHandlers {
+  readonly bridgesStatus?: (
+    input: JoyMcpBridgeStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationModels?: (
+    input: JoyMcpGenerationModelsInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationSubmit?: (
+    input: JoyMcpGenerationSubmitInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationStatus?: (
+    input: JoyMcpGenerationStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
 export interface JoyMcpServerOptions {
@@ -466,6 +532,13 @@ export interface JoyMcpServerOptions {
    * By default, each scene tool is registered automatically whenever its callback is provided.
    */
   readonly advertiseUnavailableSceneTools?: boolean;
+  /** Decoupled host callbacks for local open-weight bridges & WanGP generation (v1.2.3). */
+  readonly bridgeTools?: JoyMcpBridgeToolHandlers;
+  /**
+   * When true, advertises `joy_bridges_status`, `joy_generation_models`, `joy_generation_submit`,
+   * and `joy_generation_status` even if callbacks are omitted (returning `JOY_HOST_UNAVAILABLE`).
+   */
+  readonly advertiseUnavailableBridgeTools?: boolean;
 }
 
 export interface JoyMcpHostAdapter {
@@ -541,6 +614,18 @@ export interface JoyMcpHostAdapter {
   readonly inspectSceneFrame?: (
     input: JoyMcpSceneInspectFrameInput,
   ) => Promise<JoyMcpSceneInspectFrameResult> | JoyMcpSceneInspectFrameResult;
+  readonly bridgesStatus?: (
+    input: JoyMcpBridgeStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationModels?: (
+    input: JoyMcpGenerationModelsInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationSubmit?: (
+    input: JoyMcpGenerationSubmitInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationStatus?: (
+    input: JoyMcpGenerationStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
 export interface JoyMcpToolDefinition {
@@ -723,7 +808,12 @@ function assertNoInjectionStrings(value: unknown, allowTextContent = false): voi
         }
         continue;
       }
-      const isTextLeaf = k === 'content' || k === 'text' || k === 'scultaInlineSource';
+      const isTextLeaf =
+        k === 'content' ||
+        k === 'text' ||
+        k === 'scultaInlineSource' ||
+        k === 'prompt' ||
+        k === 'negativePrompt';
       assertNoInjectionStrings(v, isTextLeaf);
     }
   }
@@ -1810,6 +1900,125 @@ export const JOY_MCP_SCENE_TOOL_NAMES = [
   'joy_scene_inspect_frame',
 ] as const;
 
+const BRIDGES_STATUS_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_bridges_status',
+  description:
+    'Read local open-weight bridge configuration (Strata LLM + WanGP visual generation) from ~/.joy-media/local-bridges.json and optionally probe live health.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      probe: { type: 'boolean' },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+const GENERATION_MODELS_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_generation_models',
+  description:
+    'List available local visual generation models and templates from the configured WanGP MCP v2.1 bridge (0 credits).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      providerId: { enum: ['wangp'] },
+      kind: { enum: ['all', 'video', 'image'] },
+      search: { type: 'string', maxLength: 200 },
+      limit: { type: 'integer', minimum: 1, maximum: 200 },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+const GENERATION_SUBMIT_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_generation_submit',
+  description:
+    'Validate and submit a 0-credit local visual generation job via the configured WanGP MCP v2.1 bridge (supports optional Strata VRAM handoff, I2V startImagePath, and SHA-256 verified downloads).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      providerId: { enum: ['wangp'] },
+      kind: { enum: ['video', 'image'] },
+      prompt: { type: 'string', minLength: 1, maxLength: 8000 },
+      modelId: { type: 'string', minLength: 1, maxLength: 256 },
+      templateId: { type: 'string', minLength: 1, maxLength: 256 },
+      aspectRatio: { type: 'string', minLength: 1, maxLength: 32 },
+      resolution: { type: 'string', minLength: 3, maxLength: 32 },
+      durationSeconds: { type: 'number', minimum: 0.5, maximum: 120 },
+      fps: { type: 'number', minimum: 1, maximum: 120 },
+      seed: { type: 'integer' },
+      steps: { type: 'integer', minimum: 1, maximum: 200 },
+      negativePrompt: { type: 'string', maxLength: 4000 },
+      startImagePath: { type: 'string', minLength: 1, maxLength: 4096 },
+      outputPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      projectId: { type: 'string', minLength: 1, maxLength: 256 },
+      projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      idempotencyKey: { type: 'string', minLength: 1, maxLength: 256 },
+      awaitCompletion: { type: 'boolean' },
+    },
+    required: ['kind', 'prompt'],
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+const GENERATION_STATUS_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_generation_status',
+  description:
+    'Poll a local WanGP generation job by jobId, list active/recent jobs, or cancel a job by jobId.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      providerId: { enum: ['wangp'] },
+      jobId: { type: 'string', minLength: 1, maxLength: 256 },
+      action: { enum: ['get', 'list', 'cancel'] },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+export const JOY_MCP_BRIDGE_TOOL_DEFINITIONS: readonly [
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+] = [
+  BRIDGES_STATUS_TOOL_DEFINITION,
+  GENERATION_MODELS_TOOL_DEFINITION,
+  GENERATION_SUBMIT_TOOL_DEFINITION,
+  GENERATION_STATUS_TOOL_DEFINITION,
+];
+
+export const JOY_MCP_BRIDGE_TOOL_NAMES = [
+  'joy_bridges_status',
+  'joy_generation_models',
+  'joy_generation_submit',
+  'joy_generation_status',
+] as const;
+
 export const JOY_MCP_TOOL_NAMES: readonly string[] = TOOL_DEFINITIONS.map((tool) => tool.name);
 
 function formatValidationFailure(
@@ -1944,6 +2153,13 @@ export function createJoyMcpServer(
   const writeHtmlSceneHandler = options?.sceneTools?.writeHtmlScene ?? adapter.writeHtmlScene;
   const inspectSceneFrameHandler =
     options?.sceneTools?.inspectSceneFrame ?? adapter.inspectSceneFrame;
+  const bridgesStatusHandler = options?.bridgeTools?.bridgesStatus ?? adapter.bridgesStatus;
+  const generationModelsHandler =
+    options?.bridgeTools?.generationModels ?? adapter.generationModels;
+  const generationSubmitHandler =
+    options?.bridgeTools?.generationSubmit ?? adapter.generationSubmit;
+  const generationStatusHandler =
+    options?.bridgeTools?.generationStatus ?? adapter.generationStatus;
   const activeTools: readonly JoyMcpToolDefinition[] = [
     ...TOOL_DEFINITIONS,
     ...(writeHtmlSceneHandler !== undefined || options?.advertiseUnavailableSceneTools === true
@@ -1951,6 +2167,18 @@ export function createJoyMcpServer(
       : []),
     ...(inspectSceneFrameHandler !== undefined || options?.advertiseUnavailableSceneTools === true
       ? [SCENE_INSPECT_FRAME_TOOL_DEFINITION]
+      : []),
+    ...(bridgesStatusHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [BRIDGES_STATUS_TOOL_DEFINITION]
+      : []),
+    ...(generationModelsHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [GENERATION_MODELS_TOOL_DEFINITION]
+      : []),
+    ...(generationSubmitHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [GENERATION_SUBMIT_TOOL_DEFINITION]
+      : []),
+    ...(generationStatusHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [GENERATION_STATUS_TOOL_DEFINITION]
       : []),
   ];
 
@@ -2729,6 +2957,107 @@ export function createJoyMcpServer(
           consoleErrors: result.consoleErrors,
           orphanedOverrideSelectors: result.orphanedOverrideSelectors,
         };
+      }
+      case 'joy_bridges_status': {
+        if (bridgesStatusHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local bridges status handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        const probe = args.probe === true;
+        return await bridgesStatusHandler({ probe });
+      }
+      case 'joy_generation_models': {
+        if (generationModelsHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local generation model discovery handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        return await generationModelsHandler({
+          ...(args.providerId === 'wangp' ? { providerId: 'wangp' } : {}),
+          ...(args.kind === 'all' || args.kind === 'video' || args.kind === 'image'
+            ? { kind: args.kind }
+            : {}),
+          ...(typeof args.search === 'string' ? { search: args.search } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        });
+      }
+      case 'joy_generation_submit': {
+        if (generationSubmitHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local generation submission handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        return await generationSubmitHandler({
+          providerId: 'wangp',
+          kind: args.kind as 'video' | 'image',
+          prompt: args.prompt as string,
+          ...(typeof args.modelId === 'string' ? { modelId: args.modelId } : {}),
+          ...(typeof args.templateId === 'string' ? { templateId: args.templateId } : {}),
+          ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio } : {}),
+          ...(typeof args.resolution === 'string' ? { resolution: args.resolution } : {}),
+          ...(typeof args.durationSeconds === 'number'
+            ? { durationSeconds: args.durationSeconds }
+            : {}),
+          ...(typeof args.fps === 'number' ? { fps: args.fps } : {}),
+          ...(typeof args.seed === 'number' ? { seed: args.seed } : {}),
+          ...(typeof args.steps === 'number' ? { steps: args.steps } : {}),
+          ...(typeof args.negativePrompt === 'string'
+            ? { negativePrompt: args.negativePrompt }
+            : {}),
+          ...(typeof args.startImagePath === 'string'
+            ? { startImagePath: args.startImagePath }
+            : {}),
+          ...(typeof args.outputPath === 'string' ? { outputPath: args.outputPath } : {}),
+          ...(typeof args.projectId === 'string' ? { projectId: args.projectId } : {}),
+          ...(typeof args.projectPath === 'string' ? { projectPath: args.projectPath } : {}),
+          ...(typeof args.idempotencyKey === 'string'
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+          ...(typeof args.awaitCompletion === 'boolean'
+            ? { awaitCompletion: args.awaitCompletion }
+            : {}),
+        });
+      }
+      case 'joy_generation_status': {
+        if (generationStatusHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local generation status handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        const jobId = typeof args.jobId === 'string' ? args.jobId : undefined;
+        const action =
+          args.action === 'get' || args.action === 'list' || args.action === 'cancel'
+            ? args.action
+            : jobId !== undefined
+              ? 'get'
+              : 'list';
+        if ((action === 'get' || action === 'cancel') && jobId === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            `joy_generation_status requires jobId when action is "${action}".`,
+            'protocol',
+            -32602,
+          );
+        }
+        return await generationStatusHandler({
+          providerId: 'wangp',
+          action,
+          ...(jobId === undefined ? {} : { jobId }),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        });
       }
       default:
         throw new JoyMcpError(

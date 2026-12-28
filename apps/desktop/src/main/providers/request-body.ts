@@ -1,5 +1,10 @@
 import { isRecord } from '@joy-media/provider-oauth';
-import { parseAgentReasoningEffort, type AgentReasoningEffort } from '@joy-media/provider-sdk';
+import {
+  STRATA_MAX_REASONING_BUDGET_TOKENS,
+  STRATA_MIN_REASONING_BUDGET_TOKENS,
+  parseAgentReasoningEffort,
+  type AgentReasoningEffort,
+} from '@joy-media/provider-sdk';
 
 export { isRecord } from '@joy-media/provider-oauth';
 
@@ -10,7 +15,7 @@ export { isRecord } from '@joy-media/provider-oauth';
 
 export const MAX_MESSAGES = 512;
 export const MAX_TOOLS = 128;
-const MAX_MAX_TOKENS = 32_000;
+const MAX_MAX_TOKENS = 32_768;
 
 export interface CompletionBody {
   readonly messages: readonly Record<string, unknown>[];
@@ -19,6 +24,7 @@ export interface CompletionBody {
   readonly temperature?: number;
   readonly max_tokens?: number;
   readonly reasoning_effort?: AgentReasoningEffort;
+  readonly reasoning_budget_tokens?: number;
 }
 
 export type CompletionBodyResult =
@@ -34,6 +40,7 @@ export function parseCompletionBody(value: unknown): CompletionBodyResult {
     temperature,
     max_tokens: maxTokens,
     reasoning_effort: rawReasoningEffort,
+    reasoning_budget_tokens: rawReasoningBudgetTokens,
   } = value;
 
   if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_MESSAGES) {
@@ -75,6 +82,20 @@ export function parseCompletionBody(value: unknown): CompletionBodyResult {
       return invalid('reasoning_effort must be one of off, low, medium or high.');
     }
   }
+  let reasoningBudgetTokens: number | undefined;
+  if (rawReasoningBudgetTokens !== undefined) {
+    if (
+      typeof rawReasoningBudgetTokens !== 'number' ||
+      !Number.isInteger(rawReasoningBudgetTokens) ||
+      rawReasoningBudgetTokens < STRATA_MIN_REASONING_BUDGET_TOKENS ||
+      rawReasoningBudgetTokens > STRATA_MAX_REASONING_BUDGET_TOKENS
+    ) {
+      return invalid(
+        `reasoning_budget_tokens must be an integer from ${STRATA_MIN_REASONING_BUDGET_TOKENS} to ${STRATA_MAX_REASONING_BUDGET_TOKENS}.`,
+      );
+    }
+    reasoningBudgetTokens = rawReasoningBudgetTokens;
+  }
 
   return {
     ok: true,
@@ -87,6 +108,9 @@ export function parseCompletionBody(value: unknown): CompletionBodyResult {
       ...(temperature === undefined ? {} : { temperature }),
       ...(maxTokens === undefined ? {} : { max_tokens: maxTokens as number }),
       ...(reasoningEffort === undefined ? {} : { reasoning_effort: reasoningEffort }),
+      ...(reasoningBudgetTokens === undefined
+        ? {}
+        : { reasoning_budget_tokens: reasoningBudgetTokens }),
     },
   };
 }

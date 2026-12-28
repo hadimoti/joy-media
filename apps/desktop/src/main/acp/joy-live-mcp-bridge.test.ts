@@ -3771,4 +3771,136 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       await bridge.close();
     }
   });
+
+  it('Wave G 2C: routes 0-credit local WanGP through write-approval policy and exposes joy_personal_generation_status', async () => {
+    const statusCalls: Array<Record<string, unknown>> = [];
+    const { coordinator, rpc, submittedGen } = createHarness({
+      policy: 'auto-apply-reversible',
+      rpcOverrides: {
+        getPersonalGenerationStatus: vi.fn(async (args) => {
+          statusCalls.push(args);
+          if (args['action'] === 'list') {
+            return { ok: true, jobs: [{ jobId: 'wgp-1', status: 'running', progressPercent: 45 }] };
+          }
+          if (args['action'] === 'cancel') {
+            return { ok: true, jobId: args['jobId'], status: 'cancelled' };
+          }
+          return {
+            ok: true,
+            jobId: args['jobId'],
+            status: 'done',
+            phase: 'imported',
+            progressPercent: 100,
+            libraryAssetId: 'asset-gen-42',
+          };
+        }),
+      },
+    });
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      writeApprovalPolicy: 'auto-apply-reversible',
+      isSpendDigestApproved: () => false,
+    });
+    bridges.push(bridge);
+
+    // Tool listing advertises joy_personal_generation_status
+    const listRes = await rpcCall(bridge, { jsonrpc: '2.0', id: 100, method: 'tools/list' });
+    const toolNames = (listRes.json['result'] as { tools: Array<{ name: string }> }).tools.map(
+      (t) => t.name,
+    );
+    expect(toolNames).toContain('joy_personal_generation_status');
+
+    // Local 0-credit WanGP succeeds without PA-Q paid-credit approval under auto-apply-reversible
+    const wangpRes = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 101,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'wangp',
+          modelId: 'wan2.2-i2v',
+          mediaKind: 'video',
+          prompt: 'Slow dolly shot across obsidian sculpture',
+          startAssetId: 'asset-start-1',
+          referenceAssetIds: ['asset-ref-1'],
+          seed: 7,
+          steps: 24,
+          negativePrompt: 'blurry, flicker',
+          awaitCompletion: true,
+        },
+      },
+    });
+    const wangpPayload = parseToolPayload(wangpRes.json);
+    expect(wangpPayload.isError).toBe(false);
+    expect(submittedGen).toHaveLength(1);
+    expect(submittedGen[0]).toMatchObject({
+      providerId: 'wangp',
+      startAssetId: 'asset-start-1',
+      referenceAssetIds: ['asset-ref-1'],
+      seed: 7,
+      steps: 24,
+      negativePrompt: 'blurry, flicker',
+      awaitCompletion: true,
+    });
+
+    // Under staged-proposal policy, local WanGP stages instead of blocking on PA-Q spend
+    bridge.setWriteApprovalPolicy('staged-proposal');
+    const stagedRes = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 102,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'wangp',
+          modelId: 'flux-dev',
+          mediaKind: 'image',
+          prompt: 'Minimal title background',
+        },
+      },
+    });
+    const stagedPayload = parseToolPayload(stagedRes.json);
+    expect(stagedPayload.isError).toBe(false);
+    expect(stagedPayload.data['staged']).toBe(true);
+    expect(submittedGen).toHaveLength(1);
+
+    // Status poll, list, and cancel work via joy_personal_generation_status
+    const getRes = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 103,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_status',
+        arguments: { jobId: 'wgp-1' },
+      },
+    });
+    expect(parseToolPayload(getRes.json).data).toMatchObject({
+      ok: true,
+      jobId: 'wgp-1',
+      status: 'done',
+      libraryAssetId: 'asset-gen-42',
+    });
+
+    const listJobsRes = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 104,
+      method: 'tools/call',
+      params: { name: 'joy_personal_generation_status', arguments: {} },
+    });
+    expect(parseToolPayload(listJobsRes.json).data['jobs']).toHaveLength(1);
+
+    const cancelRes = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 105,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_status',
+        arguments: { jobId: 'wgp-1', action: 'cancel' },
+      },
+    });
+    expect(parseToolPayload(cancelRes.json).data['status']).toBe('cancelled');
+    expect(statusCalls.map((c) => c['action'])).toEqual(['get', 'list', 'cancel']);
+  });
 });

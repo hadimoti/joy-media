@@ -406,6 +406,7 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
     expect(safety.compactionTriggerPercent).toBe(75);
     expect(safety.permissionClasses).toEqual([
       'local-read',
+      'local-generation',
       'upload',
       'network',
       'generation',

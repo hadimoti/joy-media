@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <title>Strata</title>
+  <path d="M12 3.5L20.5 7.75L12 12L3.5 7.75L12 3.5Z" fill="#F2F2F2" stroke="#F2F2F2" stroke-width="0.9" stroke-linejoin="round" />
+  <path d="M4.5 11.75L12 15.5L19.5 11.75" stroke="#D4D4D4" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M4.5 16.25L12 20L19.5 16.25" stroke="#A3A3A3" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

@@ -201,6 +201,47 @@ defined by ADR-0033.
   - `skills/joy-media-desktop/scripts/validate-scene.mjs` and the 4-layer skill structure under `skills/joy-media-desktop/` — adapted from `validate-clip.mjs` and GemJam's progressive-disclosure skill layout for offline `openfilm-0.1` scene validation (see `skills/joy-media-desktop/NOTICE.md`).
 - Scope boundary: Zero `Tone.js`, `VexFlow`, `Essentia.js` (`AGPL-3.0`), or third-party sample recordings/models are included.
 
+## Optional Local Open-Weight Model Bridges (`v1.2.3`)
+
+JOY Media supports connecting separately installed, user-hosted local inference
+servers over loopback HTTP (or explicitly opted-in RFC1918 LAN addresses).
+Zero external server code, model weights, or runtime binaries are bundled in
+JOY Media.
+
+### Strata (optional external local LLM bridge)
+
+- Project: [Niko1221/Strata](https://github.com/Niko1221/Strata)
+- License: MIT License
+- Integration boundary: optional user-hosted OpenAI-compatible local LLM server
+  (default endpoint `http://127.0.0.1:8080/v1`) providing chat completions,
+  vision, tool calls, and optional VRAM handoff endpoints (`/v1/unload`,
+  `/v1/load`, `/v1/vram`).
+- Zero Strata source code, binaries, or model weights are bundled or
+  redistributed with JOY Media.
+- Icon: `apps/editor-web/public/assets/ai-icons/strata.svg` is an original
+  MIT-licensed geometric layered-strata mark created for JOY Media.
+
+### WanGP (optional external local visual generation bridge)
+
+- Project: [deepbeepmeep/WanGP](https://github.com/deepbeepmeep/WanGP)
+- License: WanGP Community License 2.0
+- Integration boundary (§7.4): JOY Media connects to a user-hosted WanGP server
+  (`http://127.0.0.1:8000/mcp` or `http://127.0.0.1:7866/mcp`) solely as a
+  separate process through JOY Media's cleanroom MIT TypeScript MCP v2.1
+  Streamable HTTP client. Zero WanGP source code, models, weights, or binaries
+  are bundled, linked into, or redistributed with JOY Media.
+- Nominative disclosure (§7.3(b)): WanGP is an external third-party project by
+  DeepBeepMeep distributed under the WanGP Community License 2.0. JOY Media is
+  an independent, free, open-source MIT product and is neither affiliated with
+  nor endorsed by DeepBeepMeep.
+- Output sales notice (§6.2): Users who perform Direct Output Sales of media
+  generated via their own WanGP instance should review WanGP Community License
+  2.0 §6.2, including the `"Made with WanGP"` credit notice requirement where
+  applicable.
+- Icon: `apps/editor-web/public/assets/ai-icons/wangp.svg` is an original
+  MIT-licensed cleanroom vector icon created for JOY Media; zero WanGP artwork
+  or assets were copied.
+
 ## Release note (`v1.2.1`)
 
 No new third-party runtime dependencies or bundled assets were introduced in JOY Media `v1.2.1`. All licenses and attributions above continue to apply.
@@ -208,6 +249,14 @@ No new third-party runtime dependencies or bundled assets were introduced in JOY
 ## Release note (`v1.2.2`)
 
 JOY Media `v1.2.2` adds the MIT-licensed Hermes Agent pattern adaptations documented under **Adapted Hermes Agent patterns** above. No new third-party runtime dependencies or bundled font/media licenses were introduced; all licenses and attributions above continue to apply.
+
+## Release note (`v1.2.3`)
+
+JOY Media `v1.2.3` adds optional client-side bridge integrations and original
+MIT monochrome vector icons (`strata.svg`, `wangp.svg`) for user-hosted Strata
+and WanGP servers as documented under **Optional Local Open-Weight Model Bridges**
+above. No Strata or WanGP code, weights, binaries, or copyleft dependencies are
+bundled. All licenses and attributions above continue to apply.
 
 ## Timeline ruler and zoom mathematical reference (OpenCut)
 

@@ -77,7 +77,7 @@ describe('FeatureHub narrow tabs', () => {
     expect(nav?.querySelectorAll('[role="tab"][data-feature-tool]')).toHaveLength(6);
   });
 
-  it('renders the canonical four-tool Create hub (Media, Templates, Text, Voices) with keyboard navigation and no obsolete standalone tabs (1A-01)', async () => {
+  it('renders the canonical five-tool Create hub (Media, Templates, Text, Voices, Generate) with keyboard navigation and no obsolete standalone tabs (1A-01)', async () => {
     class ResizeObserverStub {
       observe() {}
       disconnect() {}
@@ -104,9 +104,11 @@ describe('FeatureHub narrow tabs', () => {
       'templates',
       'text',
       'voices',
+      'generate',
     ]);
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
     expect(tabs[3]?.querySelector('svg')).not.toBeNull();
+    expect(tabs[4]?.querySelector('svg')).not.toBeNull();
 
     await act(async () => {
       tabs[3]?.click();

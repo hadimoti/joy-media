@@ -62,6 +62,12 @@ export const DEFAULT_QUALIFIED_CREATE_RECEIVERS: Readonly<
     toolId: 'voices',
     sectionId: 'voices',
   },
+  'create.generate': {
+    dockPanelId: 'media',
+    hub: 'create',
+    toolId: 'generate',
+    sectionId: 'generate',
+  },
   'settings.local-runtimes': {
     dockPanelId: 'media',
     sectionId: 'settings.local-runtimes',
@@ -118,7 +124,7 @@ export function resolveCreateToolRoute(
   ) {
     const toolId: CanonicalCreateToolId =
       rawEntry === '' || rawEntry === 'create' ? DEFAULT_CREATE_TOOL_ID : rawEntry;
-    const dockEntry = toolId === 'voices' ? 'media' : toolId;
+    const dockEntry = toolId === 'voices' || toolId === 'generate' ? 'media' : toolId;
     const request = captureDestinationRequest(dockEntry, context, {
       focus: requestedFocus,
       sectionId: toolId,

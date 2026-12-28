@@ -239,11 +239,12 @@ export class LocalDatabase {
     runMigrations(this.db, { now: this.now, ...(options.migration ?? {}) });
     // A key whose save never reached its profile row belongs to no profile. Nothing is saving while
     // the database opens, so those rows can go now (PLAN-v4 §6c).
-    // Preserve Personal AI provider OAuth tokens (`joy.pa.oauth.*`) and Telegram bot tokens
-    // (`joy.telegram.bot.*`), which are indexed outside `provider_profiles`.
+    // Preserve Personal AI provider OAuth tokens (`joy.pa.oauth.*`), Telegram bot tokens
+    // (`joy.telegram.bot.*`), and local bridge keys (`local-bridge:*`), which are indexed
+    // outside `provider_profiles`.
     this.db
       .prepare(
-        "DELETE FROM secrets WHERE handle_id NOT LIKE 'joy.pa.oauth.%' AND handle_id NOT LIKE 'joy.telegram.bot.%' AND handle_id NOT IN (SELECT secret_handle_id FROM provider_profiles)",
+        "DELETE FROM secrets WHERE handle_id NOT LIKE 'joy.pa.oauth.%' AND handle_id NOT LIKE 'joy.telegram.bot.%' AND handle_id NOT LIKE 'local-bridge:%' AND handle_id NOT IN (SELECT secret_handle_id FROM provider_profiles)",
       )
       .run();
   }

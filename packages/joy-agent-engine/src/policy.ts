@@ -8,8 +8,12 @@ export const JOY_AGENT_ADAPTER_KINDS = [
   'anthropic-messages',
   'chatgpt-responses',
   'local-loopback',
+  'strata-local',
 ] as const;
 export type JoyAgentAdapterKind = (typeof JOY_AGENT_ADAPTER_KINDS)[number];
+
+/** Hard upper bound when a `strata-local` model advertises a higher output-token cap. */
+export const STRATA_LOCAL_HARD_MAX_OUTPUT_TOKENS = 32_768 as const;
 
 /** Per-adapter max output token ceilings applied when clamping `maxOutputTokensPerResponse`. */
 export const JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS: Readonly<
@@ -19,11 +23,13 @@ export const JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS: Readonly<
   'anthropic-messages': 8_192,
   'chatgpt-responses': 16_384,
   'local-loopback': 4_096,
+  'strata-local': 16_384,
 });
 
-/** Explicit 5-class permission model keeping local inspection, uploads, network, generation, and edits distinct. */
+/** Explicit 6-class permission model keeping local inspection, local generation, uploads, network, remote generation, and edits distinct. */
 export const JOY_AGENT_PERMISSION_CLASSES = [
   'local-read',
+  'local-generation',
   'upload',
   'network',
   'generation',
@@ -65,6 +71,8 @@ export type JoyAgentBudgetPolicyInput = Partial<Omit<JoyAgentBudgetPolicy, 'vers
 
 export interface ResolveJoyAgentPolicyOptions {
   readonly adapter?: JoyAgentAdapterKind | undefined;
+  /** Optional model-advertised max output token cap (allows `strata-local` to scale up to `32_768`). */
+  readonly modelMaxOutputTokens?: number | undefined;
 }
 
 export const DEFAULT_JOY_AGENT_POLICY: JoyAgentBudgetPolicy = Object.freeze({
@@ -141,16 +149,44 @@ function resolveIntegerBound(
   return Math.min(requested, ceiling);
 }
 
+/**
+ * Computes the effective max output token ceiling for an adapter, honoring an
+ * optional model-advertised cap (expanding `strata-local` up to `32_768`).
+ */
+export function adapterOutputTokenCeiling(
+  adapter: JoyAgentAdapterKind,
+  modelMaxOutputTokens?: number,
+): number {
+  const baseCeiling = JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS[adapter];
+  if (
+    typeof modelMaxOutputTokens !== 'number' ||
+    !Number.isFinite(modelMaxOutputTokens) ||
+    !Number.isInteger(modelMaxOutputTokens) ||
+    modelMaxOutputTokens < 1
+  ) {
+    return baseCeiling;
+  }
+  if (adapter === 'strata-local') {
+    return Math.min(modelMaxOutputTokens, STRATA_LOCAL_HARD_MAX_OUTPUT_TOKENS);
+  }
+  return Math.min(baseCeiling, modelMaxOutputTokens);
+}
+
 /** Clamps a response output-token limit to the specified adapter's ceiling. */
 export function clampOutputTokensForAdapter(
   requested: number | undefined,
   adapter: JoyAgentAdapterKind,
+  modelMaxOutputTokens?: number,
 ): number {
-  const adapterCeiling = JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS[adapter];
+  const effectiveCeiling = adapterOutputTokenCeiling(adapter, modelMaxOutputTokens);
+  const boundCeiling =
+    adapter === 'strata-local'
+      ? effectiveCeiling
+      : Math.min(CEILING_JOY_AGENT_POLICY.maxOutputTokensPerResponse, effectiveCeiling);
   return resolveIntegerBound(
     requested,
     DEFAULT_JOY_AGENT_POLICY.maxOutputTokensPerResponse,
-    Math.min(CEILING_JOY_AGENT_POLICY.maxOutputTokensPerResponse, adapterCeiling),
+    boundCeiling,
     false,
   );
 }
@@ -177,9 +213,10 @@ export function resolveJoyAgentPolicy(
     );
   }
   if (options?.adapter !== undefined) {
-    resolved.maxOutputTokensPerResponse = Math.min(
-      resolved.maxOutputTokensPerResponse!,
-      JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS[options.adapter],
+    resolved.maxOutputTokensPerResponse = clampOutputTokensForAdapter(
+      candidate.maxOutputTokensPerResponse,
+      options.adapter,
+      options.modelMaxOutputTokens,
     );
   }
   resolved.idleTimeoutMs = Math.min(resolved.idleTimeoutMs!, resolved.activeTimeMs!);
@@ -710,15 +747,34 @@ export const SUGGEST_ONLY_PERMISSION_POLICY: JoyAgentPermissionPolicy = Object.f
   version: JOY_AGENT_POLICY_VERSION,
   executionMode: 'suggest-only',
   allowedClasses: Object.freeze(['local-read'] as const),
-  approvalRequiredClasses: Object.freeze(['upload', 'network', 'generation', 'edit'] as const),
+  approvalRequiredClasses: Object.freeze([
+    'local-generation',
+    'upload',
+    'network',
+    'generation',
+    'edit',
+  ] as const),
   privacyMode: 'ask-before-remote',
 });
 
 export const DEFAULT_PREVIEW_PERMISSION_POLICY: JoyAgentPermissionPolicy = Object.freeze({
   version: JOY_AGENT_POLICY_VERSION,
   executionMode: 'preview-and-approve',
-  allowedClasses: Object.freeze(['local-read', 'upload', 'network', 'generation', 'edit'] as const),
-  approvalRequiredClasses: Object.freeze(['upload', 'network', 'generation', 'edit'] as const),
+  allowedClasses: Object.freeze([
+    'local-read',
+    'local-generation',
+    'upload',
+    'network',
+    'generation',
+    'edit',
+  ] as const),
+  approvalRequiredClasses: Object.freeze([
+    'local-generation',
+    'upload',
+    'network',
+    'generation',
+    'edit',
+  ] as const),
   privacyMode: 'ask-before-remote',
 });
 
@@ -781,7 +837,7 @@ export function evaluateJoyAgentPermission(
         reason: 'suggest-only-blocks-edit',
       });
     }
-    if (permissionClass === 'generation') {
+    if (permissionClass === 'generation' || permissionClass === 'local-generation') {
       return Object.freeze({
         permissionClass,
         executionMode: policy.executionMode,
@@ -848,9 +904,12 @@ export function assertJoyAgentPermission(
   return result;
 }
 
-/** Classifies canonical tool/operation names into the 5-class permission model. */
+/** Classifies canonical tool/operation names into the 6-class permission model. */
 export function classifyPermissionClassByName(toolId: string): JoyAgentPermissionClass | undefined {
   if (toolId.startsWith('read_')) return 'local-read';
+  if (toolId.startsWith('local_visual_') || toolId.startsWith('local_generate_')) {
+    return 'local-generation';
+  }
   if (toolId === 'stock_search' || toolId === 'stock_import' || toolId.startsWith('network_')) {
     return 'network';
   }

@@ -121,7 +121,7 @@ export interface LiveEditorStagedProposal {
 }
 
 export interface LiveEditorChargeableSubmitRequest {
-  readonly providerId: 'runway' | 'kling';
+  readonly providerId: 'wangp' | 'runway' | 'kling';
   readonly projectId: string;
   readonly durableJobId: string;
   readonly approvedRootId?: string | undefined;
@@ -131,9 +131,18 @@ export interface LiveEditorChargeableSubmitRequest {
   readonly mediaKind: 'image' | 'video';
   readonly prompt: string;
   readonly opaqueInputAssetRefs?: readonly string[] | undefined;
+  readonly startAssetId?: string | undefined;
+  readonly referenceAssetIds?: readonly string[] | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
   readonly quantity?: number | undefined;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly awaitCompletion?: boolean | undefined;
   readonly quote?: GenerationCreditQuote | undefined;
   readonly approvalDigest?: string | undefined;
 }
@@ -177,6 +186,10 @@ export interface LiveEditorRpcAdapter {
   }>;
   submitApprovedPersonalGeneration?(
     request: LiveEditorChargeableSubmitRequest,
+    signal: AbortSignal,
+  ): Promise<Record<string, unknown>>;
+  getPersonalGenerationStatus?(
+    args: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
 }
@@ -599,15 +612,23 @@ const LIVE_MCP_TOOLS = Object.freeze([
   {
     name: 'joy_personal_generation_quote',
     description:
-      'Request a PA-Q credit quote for Runway or Kling media generation before asking user approval.',
+      'Request a preflight quote for local WanGP (0 credits) or a PA-Q credit quote for Runway or Kling media generation before asking user approval.',
     inputSchema: {
       type: 'object',
       properties: {
-        providerId: { type: 'string', enum: ['runway', 'kling'] },
+        providerId: { type: 'string', enum: ['wangp', 'runway', 'kling'] },
         projectId: { type: 'string' },
         modelId: { type: 'string' },
+        templateId: { type: 'string' },
         mediaKind: { type: 'string', enum: ['image', 'video'] },
         prompt: { type: 'string' },
+        negativePrompt: { type: 'string' },
+        startAssetId: { type: 'string' },
+        referenceAssetIds: { type: 'array', items: { type: 'string' } },
+        seed: { type: 'integer' },
+        steps: { type: 'integer', minimum: 1 },
+        resolution: { type: 'string' },
+        fps: { type: 'number' },
         durationSeconds: { type: 'number' },
         aspectRatio: { type: 'string' },
       },
@@ -618,24 +639,54 @@ const LIVE_MCP_TOOLS = Object.freeze([
   {
     name: 'joy_personal_generation_submit',
     description:
-      'Submit a previously quoted and operator-approved Runway or Kling media generation job (enforces PA-Q spend gate).',
+      'Submit a media generation job. Local 0-credit WanGP jobs follow normal JoyCode write-approval policy (never blocked on paid-credit spend approval). Chargeable Runway/Kling jobs strictly enforce the PA-Q spend gate.',
     inputSchema: {
       type: 'object',
       properties: {
-        providerId: { type: 'string', enum: ['runway', 'kling'] },
+        providerId: { type: 'string', enum: ['wangp', 'runway', 'kling'] },
         projectId: { type: 'string' },
         durableJobId: { type: 'string' },
         accountRefId: { type: 'string' },
         connectionGeneration: { type: 'integer' },
         modelId: { type: 'string' },
+        templateId: { type: 'string' },
         mediaKind: { type: 'string', enum: ['image', 'video'] },
         prompt: { type: 'string' },
+        negativePrompt: { type: 'string' },
+        startAssetId: { type: 'string' },
+        referenceAssetIds: { type: 'array', items: { type: 'string' } },
+        seed: { type: 'integer' },
+        steps: { type: 'integer', minimum: 1 },
+        resolution: { type: 'string' },
+        fps: { type: 'number' },
+        durationSeconds: { type: 'number' },
+        aspectRatio: { type: 'string' },
+        awaitCompletion: {
+          type: 'boolean',
+          description: 'When true, waits for completion up to the host bounded timeout.',
+        },
         quote: { type: 'object' },
         approvalDigest: { type: 'string' },
+        approvedProposalId: { type: 'string' },
       },
       required: ['providerId', 'modelId', 'mediaKind', 'prompt'],
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  },
+  {
+    name: 'joy_personal_generation_status',
+    description:
+      'Poll a personal or local generation job by jobId, list active and recent jobs, or cancel by jobId when requested. Returns progress/phase and imported libraryAssetId once complete so clips can be placed on V1/V2 via joy_edit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        jobId: { type: 'string' },
+        action: { type: 'string', enum: ['get', 'list', 'cancel'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   },
 ]);
 
@@ -773,13 +824,18 @@ export async function startJoyLiveMcpBridge(
         : requestedProjectId;
     const requestId = `live-mcp-${randomUUID()}`;
 
-    // PA-Q Spend Gate for Runway / Kling chargeable generation submissions
+    // Generation submission: 0-credit local WanGP uses normal write-approval policy;
+    // chargeable Runway / Kling strictly enforce the fail-closed PA-Q spend gate.
     if (name === 'joy_personal_generation_submit') {
+      const providerId = rawArgs['providerId'];
+      const isLocalWanGp = providerId === 'wangp';
       const submitReq: Partial<LiveEditorChargeableSubmitRequest> = {
-        providerId: rawArgs['providerId'] as 'runway' | 'kling',
+        providerId: providerId as 'wangp' | 'runway' | 'kling',
         projectId,
         durableJobId:
-          typeof rawArgs['durableJobId'] === 'string' ? rawArgs['durableJobId'] : randomUUID(),
+          typeof rawArgs['durableJobId'] === 'string' && rawArgs['durableJobId'].trim().length > 0
+            ? rawArgs['durableJobId'].trim()
+            : randomUUID(),
         ...(typeof rawArgs['approvedRootId'] === 'string'
           ? { approvedRootId: rawArgs['approvedRootId'] }
           : {}),
@@ -790,13 +846,50 @@ export async function startJoyLiveMcpBridge(
               ),
             }
           : {}),
+        ...(typeof rawArgs['startAssetId'] === 'string' && rawArgs['startAssetId'].trim().length > 0
+          ? { startAssetId: rawArgs['startAssetId'].trim() }
+          : {}),
+        ...(Array.isArray(rawArgs['referenceAssetIds'])
+          ? {
+              referenceAssetIds: rawArgs['referenceAssetIds'].filter(
+                (x): x is string => typeof x === 'string' && x.trim().length > 0,
+              ),
+            }
+          : {}),
+        ...(typeof rawArgs['seed'] === 'number' && Number.isInteger(rawArgs['seed'])
+          ? { seed: rawArgs['seed'] }
+          : {}),
+        ...(typeof rawArgs['templateId'] === 'string' && rawArgs['templateId'].trim().length > 0
+          ? { templateId: rawArgs['templateId'].trim() }
+          : {}),
+        ...(typeof rawArgs['steps'] === 'number' &&
+        Number.isInteger(rawArgs['steps']) &&
+        rawArgs['steps'] > 0
+          ? { steps: rawArgs['steps'] }
+          : {}),
+        ...(typeof rawArgs['negativePrompt'] === 'string'
+          ? { negativePrompt: rawArgs['negativePrompt'] }
+          : {}),
+        ...(typeof rawArgs['resolution'] === 'string' && rawArgs['resolution'].trim().length > 0
+          ? { resolution: rawArgs['resolution'].trim() }
+          : {}),
+        ...(typeof rawArgs['fps'] === 'number' && Number.isFinite(rawArgs['fps'])
+          ? { fps: rawArgs['fps'] }
+          : {}),
+        ...(typeof rawArgs['awaitCompletion'] === 'boolean'
+          ? { awaitCompletion: rawArgs['awaitCompletion'] }
+          : {}),
         ...(typeof rawArgs['quantity'] === 'number' ? { quantity: rawArgs['quantity'] } : {}),
         ...(typeof rawArgs['accountRefId'] === 'string'
           ? { accountRefId: rawArgs['accountRefId'] }
-          : {}),
+          : isLocalWanGp
+            ? { accountRefId: 'local-wangp' }
+            : {}),
         ...(typeof rawArgs['connectionGeneration'] === 'number'
           ? { connectionGeneration: rawArgs['connectionGeneration'] }
-          : {}),
+          : isLocalWanGp
+            ? { connectionGeneration: 0 }
+            : {}),
         ...(typeof rawArgs['modelId'] === 'string' ? { modelId: rawArgs['modelId'] } : {}),
         ...(rawArgs['mediaKind'] === 'image' || rawArgs['mediaKind'] === 'video'
           ? { mediaKind: rawArgs['mediaKind'] }
@@ -816,27 +909,102 @@ export async function startJoyLiveMcpBridge(
           : {}),
       };
 
-      const verdict = evaluatePaQSpendGate(submitReq, {
-        isSpendDigestApproved: options.isSpendDigestApproved,
-        nowMs: nowMs(),
-      });
-      if (!verdict.allowed) {
-        const code = verdict.code ?? 'PA_Q_SPEND_APPROVAL_REQUIRED';
-        const reason = verdict.reason ?? 'PA-Q spend approval required.';
-        options.onSpendBlocked?.({
-          providerId: String(rawArgs['providerId'] ?? 'unknown'),
-          code,
-          reason,
+      if (isLocalWanGp) {
+        const approvedProposalId =
+          typeof rawArgs['approvedProposalId'] === 'string'
+            ? rawArgs['approvedProposalId']
+            : undefined;
+        const isPreApproved =
+          approvedProposalId !== undefined && approvedProposalIds.has(approvedProposalId);
+        if (!isPreApproved && policy === 'staged-proposal') {
+          const proposalId = `prop-${randomUUID().slice(0, 12)}`;
+          const proposal: LiveEditorStagedProposal = {
+            proposalId,
+            toolName: name,
+            projectId,
+            destructive: false,
+            summary: `Staged local WanGP ${submitReq.mediaKind ?? 'media'} generation (${submitReq.modelId ?? 'default'}) under staged-proposal policy (0 credits)`,
+            arguments: { ...rawArgs, projectId },
+            createdAt: new Date(nowMs()).toISOString(),
+          };
+          stagedProposals.set(proposalId, proposal);
+          options.onStageProposal?.(proposal);
+          if (proposalApprovalHandler !== undefined) {
+            const approvalController = new AbortController();
+            let verdict: LiveProposalApprovalVerdict = 'deferred';
+            try {
+              verdict = await proposalApprovalHandler(proposal, approvalController.signal);
+            } catch {
+              verdict = 'deferred';
+            }
+            if (verdict === 'allow-session') {
+              policy = 'auto-apply-reversible';
+            }
+            if (verdict === 'approved' || verdict === 'allow-session') {
+              stagedProposals.delete(proposalId);
+              approvedProposalIds.add(proposalId);
+            } else if (verdict === 'rejected') {
+              stagedProposals.delete(proposalId);
+              return toolResultPayload(
+                {
+                  staged: false,
+                  rejected: true,
+                  proposalId,
+                  code: 'PROPOSAL_REJECTED',
+                  message: 'Operator rejected the local WanGP generation proposal.',
+                },
+                true,
+              );
+            } else {
+              return toolResultPayload(
+                {
+                  staged: true,
+                  proposalId,
+                  destructive: false,
+                  summary: proposal.summary,
+                  message:
+                    'Local WanGP generation staged awaiting operator approval in JOY Media Desktop.',
+                },
+                false,
+              );
+            }
+          } else {
+            return toolResultPayload(
+              {
+                staged: true,
+                proposalId,
+                destructive: false,
+                summary: proposal.summary,
+                message:
+                  'Local WanGP generation staged awaiting operator approval in JOY Media Desktop.',
+              },
+              false,
+            );
+          }
+        }
+      } else {
+        const verdict = evaluatePaQSpendGate(submitReq, {
+          isSpendDigestApproved: options.isSpendDigestApproved,
+          nowMs: nowMs(),
         });
-        return toolResultPayload(
-          {
+        if (!verdict.allowed) {
+          const code = verdict.code ?? 'PA_Q_SPEND_APPROVAL_REQUIRED';
+          const reason = verdict.reason ?? 'PA-Q spend approval required.';
+          options.onSpendBlocked?.({
+            providerId: String(rawArgs['providerId'] ?? 'unknown'),
             code,
-            blocked: true,
-            providerId: rawArgs['providerId'] ?? null,
-            message: reason,
-          },
-          true,
-        );
+            reason,
+          });
+          return toolResultPayload(
+            {
+              code,
+              blocked: true,
+              providerId: rawArgs['providerId'] ?? null,
+              message: reason,
+            },
+            true,
+          );
+        }
       }
 
       if (!options.rpc.submitApprovedPersonalGeneration) {
@@ -862,6 +1030,76 @@ export async function startJoyLiveMcpBridge(
             ),
         });
         return toolResultPayload(submitted, false);
+      } catch (error) {
+        return formatBridgeError(error);
+      }
+    }
+
+    if (name === 'joy_personal_generation_status') {
+      if (!options.rpc.getPersonalGenerationStatus) {
+        return toolResultPayload(
+          {
+            code: 'MCP_TOOL_ERROR',
+            message: 'Personal/local generation status is unavailable in this Desktop session.',
+          },
+          true,
+        );
+      }
+      const jobId =
+        typeof rawArgs['jobId'] === 'string' && rawArgs['jobId'].trim().length > 0
+          ? rawArgs['jobId'].trim()
+          : undefined;
+      const rawAction = rawArgs['action'];
+      if (
+        rawAction !== undefined &&
+        rawAction !== 'get' &&
+        rawAction !== 'list' &&
+        rawAction !== 'cancel'
+      ) {
+        return toolResultPayload(
+          {
+            code: 'MCP_INVALID_ARGUMENTS',
+            message: 'action must be one of "get", "list", or "cancel".',
+          },
+          true,
+        );
+      }
+      const action: 'get' | 'list' | 'cancel' = rawAction ?? (jobId ? 'get' : 'list');
+      if ((action === 'get' || action === 'cancel') && !jobId) {
+        return toolResultPayload(
+          {
+            code: 'MCP_INVALID_ARGUMENTS',
+            message: `jobId is required when action is "${action}".`,
+          },
+          true,
+        );
+      }
+      const limit =
+        typeof rawArgs['limit'] === 'number' &&
+        Number.isInteger(rawArgs['limit']) &&
+        rawArgs['limit'] >= 1 &&
+        rawArgs['limit'] <= 100
+          ? rawArgs['limit']
+          : undefined;
+      try {
+        const status = await options.coordinator.runWindowBoundOperation({
+          windowId: active.windowId,
+          projectId,
+          requestId,
+          requireWritable: action === 'cancel',
+          run: (signal) =>
+            options.rpc.getPersonalGenerationStatus!(
+              {
+                ...rawArgs,
+                projectId,
+                action,
+                ...(jobId === undefined ? {} : { jobId }),
+                ...(limit === undefined ? {} : { limit }),
+              },
+              signal,
+            ),
+        });
+        return toolResultPayload(status, false);
       } catch (error) {
         return formatBridgeError(error);
       }

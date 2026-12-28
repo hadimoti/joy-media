@@ -42,8 +42,10 @@ export type ProviderLogoKind =
   | 'qoder'
   | 'qwen'
   | 'roo'
+  | 'strata'
   | 'trae'
   | 'vtcode'
+  | 'wangp'
   | 'zcode'
   | 'joy-custom';
 
@@ -84,8 +86,10 @@ const PROVIDER_LOGO_ASSETS: Partial<Record<ProviderLogoKind, string>> = {
   qoder: '/assets/ai-icons/qoder.svg',
   qwen: '/assets/ai-icons/qwen.svg',
   roo: '/assets/ai-icons/roo.svg',
+  strata: '/assets/ai-icons/strata.svg',
   trae: '/assets/ai-icons/trae.svg',
   vtcode: '/assets/ai-icons/vtcode.svg',
+  wangp: '/assets/ai-icons/wangp.svg',
   zcode: '/assets/ai-icons/zcode.svg',
 };
 
@@ -127,8 +131,10 @@ function resolveDirectKind(raw: string): ProviderLogoKind | undefined {
   if (id === 'qoder') return 'qoder';
   if (id === 'qwen' || id === 'qwen-code' || id === 'dashscope') return 'qwen';
   if (id === 'roo' || id === 'roocode') return 'roo';
+  if (id === 'strata' || id === 'strata-local') return 'strata';
   if (id === 'trae') return 'trae';
   if (id === 'vtcode') return 'vtcode';
+  if (id === 'wangp') return 'wangp';
   if (id === 'zcode' || id === 'zai' || id === 'zhipu' || id === 'glm') return 'zcode';
   return undefined;
 }

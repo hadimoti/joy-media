@@ -1,0 +1,251 @@
+/* Local Open-Weight Model Bridges (Strata LLM + WanGP Visuals, v1.2.3).
+ * Strictly honors the 3-gray studio palette:
+ *   panel:   #262626 (--joy-bg-panel)
+ *   card:    #191919 (--joy-bg-inset / --joy-bg-surface)
+ *   control: #323232 (--joy-bg-control / --joy-border)
+ *   inputs/badges: #000000
+ */
+
+.local-bridges-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--joy-border, #323232);
+}
+
+.local-bridges-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-bridges-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--joy-text, #f5f5f5);
+}
+
+.local-bridges-subtitle {
+  font-size: 12px;
+  color: var(--joy-text-secondary, #a3a3a3);
+}
+
+.local-bridge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--joy-bg-inset, #191919);
+  border: 1px solid var(--joy-border, #323232);
+  color: var(--joy-text, #f5f5f5);
+  font-size: 12px;
+}
+
+.local-bridge-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.local-bridge-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.local-bridge-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--joy-text, #f5f5f5);
+}
+
+.local-bridge-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #000000;
+  border: 1px solid var(--joy-border, #323232);
+  color: var(--joy-text-secondary, #d4d4d4);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.local-bridge-badge.is-loaded {
+  color: var(--joy-accent, #facc15);
+  border-color: color-mix(in srgb, var(--joy-accent, #facc15) 45%, #323232);
+}
+
+.local-bridge-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--joy-text-secondary, #d4d4d4);
+  user-select: none;
+}
+
+.local-bridge-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.local-bridge-grid--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.local-bridge-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.local-bridge-field label {
+  font-size: 12px;
+  color: var(--joy-text-secondary, #a3a3a3);
+}
+
+.local-bridge-field input[type='text'],
+.local-bridge-field input[type='url'],
+.local-bridge-field input[type='password'],
+.local-bridge-field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--joy-border, #323232);
+  background: #000000;
+  color: var(--joy-text, #f5f5f5);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.local-bridge-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.local-bridge-inline-row > input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.local-bridge-preset-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.local-bridge-pill {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--joy-border, #323232);
+  background: var(--joy-bg-control, #323232);
+  color: var(--joy-text-secondary, #d4d4d4);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.local-bridge-pill:hover {
+  color: var(--joy-text, #f5f5f5);
+  background: var(--joy-bg-hover, #3d3d3d);
+}
+
+.local-bridge-pill.is-active {
+  background: #000000;
+  border-color: var(--joy-accent, #facc15);
+  color: var(--joy-accent, #facc15);
+}
+
+.local-bridge-btn {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--joy-border, #323232);
+  background: var(--joy-bg-control, #323232);
+  color: var(--joy-text, #f5f5f5);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.local-bridge-btn:hover:not(:disabled) {
+  background: var(--joy-bg-hover, #3f3f3f);
+}
+
+.local-bridge-btn.is-primary {
+  border-color: color-mix(in srgb, var(--joy-accent, #facc15) 50%, #323232);
+  color: var(--joy-accent, #facc15);
+  background: #000000;
+}
+
+.local-bridge-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.local-bridge-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.local-bridge-notice {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #000000;
+  border: 1px solid var(--joy-border, #323232);
+  color: var(--joy-text-secondary, #d4d4d4);
+  font-size: 12px;
+}
+
+.local-bridge-notice.is-error {
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.local-bridge-disclosure {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--joy-bg-panel, #262626);
+  border: 1px solid var(--joy-border, #323232);
+  color: var(--joy-text-secondary, #a3a3a3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.local-bridge-btn:focus-visible:not([data-joy-pointer-focus]),
+.local-bridge-pill:focus-visible:not([data-joy-pointer-focus]),
+.local-bridge-field input:focus-visible:not([data-joy-pointer-focus]),
+.local-bridge-field select:focus-visible:not([data-joy-pointer-focus]),
+.local-bridge-toggle input:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent, #facc15);
+  outline-offset: 1px;
+}
+
+@media (max-width: 720px) {
+  .local-bridge-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

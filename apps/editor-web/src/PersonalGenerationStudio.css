@@ -1,5 +1,5 @@
-/* Personal AI Generation Studio (PA-U-02 / PA-U-03 / PA-V-03).
- * Neutral graphite card chrome (#191919/#262626/#323232), pure black strictly on form inputs/selects/textarea,
+/* Personal & Local AI Generation Studio (Runway, Kling & WanGP, v1.2.3).
+ * Neutral 3-gray studio surfaces (#191919/#262626/#323232), #000000 form inputs/badges,
  * subtle warm yellow (--joy-accent) accents, >= 12px type floor, guarded focus-visible rings. */
 
 .pa-gen-studio {
@@ -8,9 +8,9 @@
   gap: 10px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: var(--joy-bg-elevated);
-  border: 1px solid var(--joy-border);
-  color: var(--joy-text);
+  background: var(--joy-bg-inset, #191919);
+  border: 1px solid var(--joy-border, #323232);
+  color: var(--joy-text, #f5f5f5);
   font-size: 12px;
 }
 
@@ -26,6 +26,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 .pa-gen-provider-pill {
@@ -34,23 +35,35 @@
   gap: 6px;
   padding: 5px 10px;
   border-radius: 7px;
-  border: 1px solid var(--joy-border-strong);
-  background: var(--joy-bg-control);
-  color: var(--joy-text-secondary);
+  border: 1px solid var(--joy-border-strong, #323232);
+  background: var(--joy-bg-control, #323232);
+  color: var(--joy-text-secondary, #d4d4d4);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .pa-gen-provider-pill:hover {
-  background: var(--joy-bg-hover);
-  color: var(--joy-text);
+  background: var(--joy-bg-hover, #3d3d3d);
+  color: var(--joy-text, #f5f5f5);
 }
 
 .pa-gen-provider-pill.is-active {
-  border-color: color-mix(in srgb, var(--joy-accent) 45%, var(--joy-border));
-  background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg-active));
-  color: var(--joy-accent);
+  border-color: color-mix(in srgb, var(--joy-accent, #facc15) 45%, #323232);
+  background: #000000;
+  color: var(--joy-accent, #facc15);
+}
+
+.pa-gen-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--joy-border, #323232);
+  background: #000000;
+  color: var(--joy-accent, #facc15);
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .pa-gen-row {
@@ -64,7 +77,7 @@
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: var(--joy-text-secondary);
+  color: var(--joy-text-secondary, #a3a3a3);
 }
 
 .pa-gen-field select,
@@ -74,23 +87,35 @@
   width: 100%;
   padding: 6px 8px;
   border-radius: 6px;
-  border: 1px solid var(--joy-border-input);
+  border: 1px solid var(--joy-border-input, #323232);
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text);
+  color: var(--joy-text, #f5f5f5);
   font-family: inherit;
   font-size: 12px;
+}
+
+.pa-gen-frame-picker {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pa-gen-frame-picker > .pa-gen-field {
+  flex: 1 1 180px;
 }
 
 .pa-gen-prompt-row {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .pa-gen-prompt-row textarea {
-  flex: 1 1 auto;
+  flex: 1 1 220px;
   resize: vertical;
-  min-height: 44px;
+  min-height: 48px;
 }
 
 .pa-gen-secondary-btn,
@@ -104,23 +129,23 @@
 }
 
 .pa-gen-secondary-btn {
-  border: 1px solid var(--joy-border-strong);
-  background: var(--joy-bg-control);
-  color: var(--joy-text);
+  border: 1px solid var(--joy-border-strong, #323232);
+  background: var(--joy-bg-control, #323232);
+  color: var(--joy-text, #f5f5f5);
 }
 
 .pa-gen-secondary-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover);
+  background: var(--joy-bg-hover, #3d3d3d);
 }
 
 .pa-gen-primary-btn {
-  border: 1px solid color-mix(in srgb, var(--joy-accent) 45%, var(--joy-border));
-  background: color-mix(in srgb, var(--joy-accent) 14%, var(--joy-bg-control));
-  color: var(--joy-accent);
+  border: 1px solid color-mix(in srgb, var(--joy-accent, #facc15) 45%, #323232);
+  background: #000000;
+  color: var(--joy-accent, #facc15);
 }
 
 .pa-gen-primary-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--joy-accent) 22%, var(--joy-bg-hover));
+  background: color-mix(in srgb, var(--joy-accent, #facc15) 14%, #000000);
 }
 
 .pa-gen-primary-btn:disabled,
@@ -138,10 +163,66 @@
   font-size: 12px;
 }
 
+.pa-gen-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 8px;
+  background: var(--joy-bg-panel, #262626);
+  border: 1px solid var(--joy-border, #323232);
+  color: var(--joy-text-secondary, #a3a3a3);
+  font-size: 12px;
+}
+
 .pa-gen-jobs-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.pa-gen-local-job {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--joy-bg-panel, #262626);
+  border: 1px solid var(--joy-border, #323232);
+}
+
+.pa-gen-local-job-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pa-gen-local-job-title {
+  font-weight: 600;
+  color: var(--joy-text, #f5f5f5);
+}
+
+.pa-gen-local-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #000000;
+  overflow: hidden;
+}
+
+.pa-gen-local-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--joy-accent, #facc15);
+  transition: width 160ms linear;
+}
+
+.pa-gen-local-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .pa-gen-provider-pill:focus-visible:not([data-joy-pointer-focus]),
@@ -150,6 +231,6 @@
 .pa-gen-field select:focus-visible:not([data-joy-pointer-focus]),
 .pa-gen-field input:focus-visible:not([data-joy-pointer-focus]),
 .pa-gen-prompt-row textarea:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-accent);
+  outline: 1.5px solid var(--joy-accent, #facc15);
   outline-offset: 1px;
 }

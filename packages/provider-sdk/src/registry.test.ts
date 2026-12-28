@@ -2,8 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   CUSTOM_PROVIDER_AUTH,
   CUSTOM_PROVIDER_ID,
+  LOCAL_BRIDGE_PROVIDER_IDS,
   PROVIDER_REGISTRY,
   REGISTRY_PROVIDER_IDS,
+  STRATA_DEFAULT_BASE_URL,
+  STRATA_PROVIDER_ID,
+  WANGP_DEFAULT_MCP_URL,
+  WANGP_PROVIDER_ID,
+  WANGP_STANDALONE_MCP_URL,
   XAI_OAUTH_INFERENCE_BASE_URL,
   defaultBaseUrl,
   endpointUrl,
@@ -13,7 +19,11 @@ import {
   getProviderThinkingMode,
   isAuthGated,
   isAuthMethodPermitted,
+  isLocalBridgeProviderId,
+  isRfc1918Ipv4,
   isSignInProvider,
+  normalizeStrataBaseUrl,
+  normalizeWanGpMcpUrl,
   offeredAuthMethods,
   permittedAuthMethods,
   signInProviders,
@@ -285,5 +295,108 @@ describe('evaluateEndpoint', () => {
       code: 'BASE_URL_REFUSED',
     });
     expect(evaluateEndpoint(CUSTOM_PROVIDER_ID, 'http://a:b@127.0.0.1/v1').allowed).toBe(false);
+  });
+
+  it('supports Strata and WanGP local bridges on loopback and opt-in RFC1918 LAN IPv4 only', () => {
+    expect(LOCAL_BRIDGE_PROVIDER_IDS).toEqual(['strata', 'wangp']);
+    expect(isLocalBridgeProviderId(STRATA_PROVIDER_ID)).toBe(true);
+    expect(isLocalBridgeProviderId(WANGP_PROVIDER_ID)).toBe(true);
+    expect(isLocalBridgeProviderId('openai')).toBe(false);
+    expect(STRATA_DEFAULT_BASE_URL).toBe('http://127.0.0.1:8080/v1');
+    expect(WANGP_DEFAULT_MCP_URL).toBe('http://127.0.0.1:8000/mcp');
+    expect(WANGP_STANDALONE_MCP_URL).toBe('http://127.0.0.1:7866/mcp');
+    expect(normalizeStrataBaseUrl('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080/v1');
+    expect(normalizeWanGpMcpUrl('http://127.0.0.1:8000')).toBe('http://127.0.0.1:8000/mcp');
+    expect(permittedAuthMethods(STRATA_PROVIDER_ID)).toEqual(['api-key', 'none']);
+    expect(permittedAuthMethods(WANGP_PROVIDER_ID)).toEqual(['api-key', 'none']);
+    expect(isAuthGated(STRATA_PROVIDER_ID)).toBe(false);
+    expect(isSignInProvider(STRATA_PROVIDER_ID)).toBe(false);
+    expect(isSignInProvider(WANGP_PROVIDER_ID)).toBe(false);
+
+    // Loopback allowed keyless
+    expect(evaluateEndpoint(STRATA_PROVIDER_ID, 'http://127.0.0.1:8080/v1')).toEqual({
+      allowed: true,
+      kind: 'loopback',
+      origin: 'http://127.0.0.1:8080',
+      basePath: '/v1',
+    });
+    expect(evaluateEndpoint(WANGP_PROVIDER_ID, 'http://localhost:8000/mcp')).toEqual({
+      allowed: true,
+      kind: 'loopback',
+      origin: 'http://localhost:8000',
+      basePath: '/mcp',
+    });
+
+    // RFC1918 refused without opt-in, allowed with allowExplicitLanBridge === true
+    expect(evaluateEndpoint(STRATA_PROVIDER_ID, 'http://10.99.99.2:8080/v1').allowed).toBe(false);
+    expect(
+      evaluateEndpoint(STRATA_PROVIDER_ID, 'http://10.99.99.2:8080/v1', {
+        allowExplicitLanBridge: true,
+      }),
+    ).toEqual({
+      allowed: true,
+      kind: 'lan-bridge',
+      origin: 'http://10.99.99.2:8080',
+      basePath: '/v1',
+      localOnly: false,
+      dataLeavesDevice: true,
+    });
+    expect(
+      evaluateEndpoint(WANGP_PROVIDER_ID, 'http://172.16.5.10:7866/mcp', {
+        allowExplicitLanBridge: true,
+      }),
+    ).toMatchObject({
+      allowed: true,
+      kind: 'lan-bridge',
+      localOnly: false,
+      dataLeavesDevice: true,
+    });
+    expect(
+      evaluateEndpoint(WANGP_PROVIDER_ID, 'http://192.168.1.42:8000/mcp', {
+        allowExplicitLanBridge: true,
+      }),
+    ).toMatchObject({
+      allowed: true,
+      kind: 'lan-bridge',
+      localOnly: false,
+      dataLeavesDevice: true,
+    });
+
+    // Non-bridge providers never gain LAN access even with allowExplicitLanBridge
+    expect(
+      evaluateEndpoint(CUSTOM_PROVIDER_ID, 'http://192.168.1.42:8080/v1', {
+        allowExplicitLanBridge: true,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      evaluateEndpoint('openai', 'https://192.168.1.42:8080/v1', {
+        allowExplicitLanBridge: true,
+      }).allowed,
+    ).toBe(false);
+
+    // Link-local, unspecified, multicast, userinfo, query/fragment, and DNS names stay refused
+    expect(isRfc1918Ipv4('169.254.169.254')).toBe(false);
+    expect(isRfc1918Ipv4('0.0.0.0')).toBe(false);
+    expect(isRfc1918Ipv4('224.0.0.1')).toBe(false);
+    expect(isRfc1918Ipv4('172.32.0.1')).toBe(false);
+    expect(isRfc1918Ipv4('012.0.0.1')).toBe(false);
+    expect(isRfc1918Ipv4('lan-host.local')).toBe(false);
+    for (const url of [
+      'http://169.254.169.254:8080/v1',
+      'http://0.0.0.0:8080/v1',
+      'http://224.0.0.1:8080/v1',
+      'http://100.64.0.1:8080/v1',
+      'http://172.32.0.1:8080/v1',
+      'http://u:p@10.99.99.2:8080/v1',
+      'http://10.99.99.2:8080/v1?x=1',
+      'http://10.99.99.2:8080/v1#top',
+      'http://rebind.example.com:8080/v1',
+      'https://rebind.example.com/v1',
+    ]) {
+      expect(
+        evaluateEndpoint(STRATA_PROVIDER_ID, url, { allowExplicitLanBridge: true }).allowed,
+        url,
+      ).toBe(false);
+    }
   });
 });

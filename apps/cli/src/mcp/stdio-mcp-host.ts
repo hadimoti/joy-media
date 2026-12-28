@@ -109,6 +109,16 @@ import {
   isSqliteBusyError,
   runWithSqliteBusyRetrySync,
 } from '../utils/sqlite-busy-retry.js';
+import {
+  createCliWanGpMcpClient,
+  extractWanGpFinalMediaIds,
+  extractWanGpJobProgress,
+  probeStrataServer,
+  probeWanGpServer,
+  readCliLocalBridgesConfig,
+  type BridgeFetch,
+} from '../commands/bridges-cmd.js';
+import { runGenerateWorkflow } from '../commands/generate-cmd.js';
 import { HeadlessRenderError, renderSavedProjectArtifact } from './headless-project-render.js';
 
 export interface JoyStdioMcpHostOptions {
@@ -116,6 +126,8 @@ export interface JoyStdioMcpHostOptions {
   readonly allowedProjectRoots?: readonly string[] | undefined;
   readonly allowedOutputRoots?: readonly string[] | undefined;
   readonly hostVersion?: string | undefined;
+  readonly bridgeConfigPath?: string | undefined;
+  readonly bridgeFetch?: BridgeFetch | undefined;
 }
 
 interface ActiveRenderJob {
@@ -3747,6 +3759,223 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         translateHostError(error);
       }
     },
+
+    async bridgesStatus(input): Promise<Record<string, unknown>> {
+      const loaded = readCliLocalBridgesConfig(options.bridgeConfigPath);
+      const probes =
+        input.probe === true
+          ? {
+              strata: await probeStrataServer(loaded.config.strata, {
+                fetchFn: options.bridgeFetch,
+              }),
+              wangp: await probeWanGpServer(loaded.config.wangp, {
+                fetchFn: options.bridgeFetch,
+              }),
+            }
+          : undefined;
+      return {
+        ok: true,
+        configPath: loaded.path,
+        configExists: loaded.exists,
+        degraded: loaded.degraded,
+        ...(loaded.issues.length > 0 ? { issues: loaded.issues } : {}),
+        strata: loaded.config.strata,
+        wangp: loaded.config.wangp,
+        ...(probes ? { probes } : {}),
+      };
+    },
+
+    async generationModels(input): Promise<Record<string, unknown>> {
+      const loaded = readCliLocalBridgesConfig(options.bridgeConfigPath);
+      const probed = await probeWanGpServer(loaded.config.wangp, {
+        limit: input.limit ?? 100,
+        fetchFn: options.bridgeFetch,
+      });
+      if (!probed.ok) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+          probed.message ?? `WanGP bridge unavailable (${probed.code ?? 'PROBE_FAILED'}).`,
+          'tool',
+          -32002,
+        );
+      }
+      const kind = input.kind ?? 'all';
+      const search = input.search?.trim().toLowerCase();
+      const filterItems = (
+        items: readonly {
+          readonly id: string;
+          readonly displayName: string;
+          readonly mediaKind: 'video' | 'image';
+          readonly isTemplate: boolean;
+          readonly supportsImageConditioning: boolean;
+          readonly pricingSource: 'free-local';
+        }[],
+      ) =>
+        items.filter((item) => {
+          if (kind !== 'all' && item.mediaKind !== kind) return false;
+          if (
+            search &&
+            !item.id.toLowerCase().includes(search) &&
+            !item.displayName.toLowerCase().includes(search)
+          ) {
+            return false;
+          }
+          return true;
+        });
+      const models = filterItems(probed.models ?? []);
+      const templates = filterItems(probed.templates ?? []);
+      return {
+        ok: true,
+        providerId: 'wangp',
+        mcpUrl: probed.mcpUrl,
+        endpointKind: probed.endpointKind,
+        localOnly: probed.localOnly,
+        pricingSource: 'free-local',
+        models,
+        templates,
+        modelCount: models.length,
+        templateCount: templates.length,
+      };
+    },
+
+    async generationSubmit(input): Promise<Record<string, unknown>> {
+      const result = await runGenerateWorkflow({
+        providerId: input.providerId ?? 'wangp',
+        kind: input.kind,
+        prompt: input.prompt,
+        modelId: input.modelId,
+        templateId: input.templateId,
+        projectDir: input.projectPath,
+        aspectRatio: input.aspectRatio,
+        resolution: input.resolution,
+        durationSeconds: input.durationSeconds,
+        fps: input.fps,
+        seed: input.seed,
+        steps: input.steps,
+        negativePrompt: input.negativePrompt,
+        startImagePath: input.startImagePath,
+        outputPath: input.outputPath,
+        idempotencyKey: input.idempotencyKey,
+        awaitCompletion: input.awaitCompletion ?? false,
+        configPath: options.bridgeConfigPath,
+        fetchFn: options.bridgeFetch,
+      });
+      if (!result.ok) {
+        throw new JoyMcpError(
+          result.code === 'ENDPOINT_REFUSED'
+            ? JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS
+            : JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+          result.message,
+          'tool',
+          -32002,
+          result.details ? { code: result.code, details: result.details } : { code: result.code },
+        );
+      }
+      return { ...result };
+    },
+
+    async generationStatus(input): Promise<Record<string, unknown>> {
+      const loaded = readCliLocalBridgesConfig(options.bridgeConfigPath);
+      const created = createCliWanGpMcpClient(loaded.config.wangp, {
+        fetchFn: options.bridgeFetch,
+      });
+      if (!created.ok) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          created.message,
+          'tool',
+          -32002,
+          { code: created.code },
+        );
+      }
+      const { client } = created;
+      try {
+        await client.initialize();
+        const action = input.action ?? (input.jobId ? 'get' : 'list');
+        if (action === 'cancel') {
+          const res = await client.callTool('wangp_session', {
+            action: 'cancel_job',
+            arguments: { job_id: input.jobId },
+          });
+          if (res.isError) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.JOB_NOT_CANCELLABLE,
+              res.text || `Failed to cancel WanGP job "${input.jobId}".`,
+              'tool',
+              -32002,
+            );
+          }
+          return {
+            ok: true,
+            providerId: 'wangp',
+            action: 'cancel',
+            jobId: input.jobId,
+            status: 'cancelled',
+            result: res.parsed ?? res.text,
+          };
+        }
+        if (action === 'list') {
+          const res = await client.callTool('wangp_session', {
+            action: 'list_jobs',
+            arguments: { limit: input.limit ?? 20 },
+          });
+          if (res.isError) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+              res.text || 'Failed to list WanGP jobs.',
+              'tool',
+              -32002,
+            );
+          }
+          const parsedObj =
+            res.parsed && typeof res.parsed === 'object' && !Array.isArray(res.parsed)
+              ? (res.parsed as Record<string, unknown>)
+              : undefined;
+          const jobs = Array.isArray(res.parsed)
+            ? res.parsed
+            : Array.isArray(parsedObj?.jobs)
+              ? parsedObj.jobs
+              : [];
+          return {
+            ok: true,
+            providerId: 'wangp',
+            action: 'list',
+            jobs,
+          };
+        }
+        const res = await client.callTool('wangp_session', {
+          action: 'get_job',
+          arguments: { job_id: input.jobId, event_limit: 0 },
+        });
+        if (res.isError) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOB_NOT_FOUND,
+            res.text || `WanGP job "${input.jobId}" was not found.`,
+            'tool',
+            -32002,
+          );
+        }
+        const info = extractWanGpJobProgress(res.parsed);
+        const finals = extractWanGpFinalMediaIds(res.parsed);
+        return {
+          ok: true,
+          providerId: 'wangp',
+          action: 'get',
+          jobId: input.jobId,
+          ...info,
+          finals,
+          raw: res.parsed ?? res.text,
+        };
+      } catch (error) {
+        if (error instanceof JoyMcpError) throw error;
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+          error instanceof Error ? error.message : String(error),
+          'tool',
+          -32002,
+        );
+      }
+    },
   };
 }
 
@@ -3767,7 +3996,10 @@ export async function serveStdioMcp(
   options: JoyStdioMcpHostOptions = {},
 ): Promise<void> {
   const adapter = createNodeJoyMcpAdapter(options);
-  const server = createJoyMcpServer(adapter, { advertiseUnavailableSceneTools: true });
+  const server = createJoyMcpServer(adapter, {
+    advertiseUnavailableSceneTools: true,
+    advertiseUnavailableBridgeTools: true,
+  });
 
   let buffer: Buffer = Buffer.alloc(0);
   let writeChain = Promise.resolve();

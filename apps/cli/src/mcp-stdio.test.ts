@@ -121,6 +121,10 @@ describe('local MCP stdio handshake', () => {
       'joy_list_operations',
       'joy_scene_write_html',
       'joy_scene_inspect_frame',
+      'joy_bridges_status',
+      'joy_generation_models',
+      'joy_generation_submit',
+      'joy_generation_status',
     ]);
     expect(responses[3]).toEqual({
       jsonrpc: '2.0',
@@ -830,5 +834,152 @@ describe('MCP stock discovery and placement', () => {
     expect(openCustom.projectId).toBe(projectId);
     expect(inspectCustom.projectId).toBe(projectId);
     expect(rogueReply?.error?.data?.code).toBe('MCP_PATH_CONFINEMENT_VIOLATION');
+  });
+});
+
+describe('stdio MCP local bridges & WanGP generation parity (v1.2.3)', () => {
+  it('serves joy_bridges_status, joy_generation_models, joy_generation_submit, and joy_generation_status', async () => {
+    const root = makeTempDir();
+    const bridgeConfigPath = join(root, 'local-bridges.json');
+    const mockFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url === 'http://127.0.0.1:8080/health') {
+        return new Response(JSON.stringify({ status: 'ok', loaded: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'http://127.0.0.1:8080/v1/models') {
+        return new Response(JSON.stringify({ data: [{ id: 'muse-1.5', context_length: 32768 }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'http://127.0.0.1:8080/props') {
+        return new Response(JSON.stringify({ chat_template_caps: { supports_tools: true } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'http://127.0.0.1:8000/mcp') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (body.method === 'initialize') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { protocolVersion: '2025-03-26' },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+        const name = body.params?.name;
+        const args = body.params?.arguments ?? {};
+        const wrap = (payload: unknown) =>
+          new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        if (name === 'wangp_models') {
+          return wrap({ models: [{ id: 'wan2.2-t2v', display_name: 'Wan 2.2', kind: 'video' }] });
+        }
+        if (name === 'wangp_templates') return wrap({ gen_image: [] });
+        if (name === 'wangp_validate') return wrap({ valid: true });
+        if (name === 'wangp_generate') return wrap({ job_id: 'stdio-job-7' });
+        if (name === 'wangp_session' && args.action === 'get_job') {
+          return wrap({
+            status: 'running',
+            progress: { current_step: 3, total_steps: 10, phase: 'sampling' },
+          });
+        }
+        if (name === 'wangp_session' && args.action === 'cancel_job') {
+          return wrap({ cancelled: true });
+        }
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let text = '';
+    output.on('data', (chunk: Buffer) => {
+      text += chunk.toString('utf8');
+    });
+    const done = serveMcp(input, output, {
+      sqlitePath: join(root, 'profile.sqlite'),
+      allowedProjectRoots: [join(root, 'projects')],
+      allowedOutputRoots: [join(root, 'outputs')],
+      bridgeConfigPath,
+      bridgeFetch: mockFetch,
+    });
+
+    input.end(
+      frame(initialize) +
+        frame(initialized) +
+        frame({
+          jsonrpc: '2.0',
+          id: 20,
+          method: 'tools/call',
+          params: { name: 'joy_bridges_status', arguments: { probe: true } },
+        }) +
+        frame({
+          jsonrpc: '2.0',
+          id: 21,
+          method: 'tools/call',
+          params: { name: 'joy_generation_models', arguments: { kind: 'video' } },
+        }) +
+        frame({
+          jsonrpc: '2.0',
+          id: 22,
+          method: 'tools/call',
+          params: {
+            name: 'joy_generation_submit',
+            arguments: { kind: 'video', prompt: 'Ocean cliff at dusk', modelId: 'wan2.2-t2v' },
+          },
+        }) +
+        frame({
+          jsonrpc: '2.0',
+          id: 23,
+          method: 'tools/call',
+          params: {
+            name: 'joy_generation_status',
+            arguments: { jobId: 'stdio-job-7', action: 'get' },
+          },
+        }) +
+        frame({
+          jsonrpc: '2.0',
+          id: 24,
+          method: 'tools/call',
+          params: {
+            name: 'joy_generation_status',
+            arguments: { jobId: 'stdio-job-7', action: 'cancel' },
+          },
+        }),
+    );
+    await done;
+    const replies = text
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const parsePayload = (id: number) =>
+      JSON.parse(replies.find((r) => r.id === id)?.result?.content?.[0]?.text ?? '{}');
+
+    expect(parsePayload(20).probes.strata.loaded).toBe(true);
+    expect(parsePayload(20).probes.wangp.modelCount).toBe(1);
+    expect(parsePayload(21).models).toHaveLength(1);
+    expect(parsePayload(21).pricingSource).toBe('free-local');
+    expect(parsePayload(22).jobId).toBe('stdio-job-7');
+    expect(parsePayload(22).status).toBe('running');
+    expect(parsePayload(23).progressPercent).toBe(30);
+    expect(parsePayload(24).status).toBe('cancelled');
   });
 });
