@@ -17,10 +17,10 @@
   gap: 6px;
   max-width: 220px;
   padding: 3px 6px 3px 3px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
 }
 
 .joy-attachment-chip-thumb {
@@ -30,8 +30,8 @@
   width: 32px;
   height: 32px;
   border-radius: 4px;
-  background: var(--joy-bg-surface, #141416);
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  background: var(--joy-bg-elevated);
+  color: var(--joy-text-secondary);
   overflow: hidden;
 }
 
@@ -52,7 +52,7 @@
 .joy-attachment-chip-name {
   font-size: var(--joy-type-xs, 11px);
   font-weight: 500;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -60,7 +60,7 @@
 
 .joy-attachment-chip-sub {
   font-size: 12px;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.68));
+  color: var(--joy-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -76,16 +76,17 @@
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.72));
+  color: var(--joy-text-secondary);
   cursor: pointer;
 }
 
 .joy-attachment-chip-remove:hover:not(:disabled) {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
-  color: var(--joy-text, #f4f4f5);
+  border-color: var(--joy-border-strong);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .joy-attachment-chip-remove:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e7be5d);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }

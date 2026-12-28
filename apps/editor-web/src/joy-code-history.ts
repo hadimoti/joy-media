@@ -23,6 +23,17 @@ export const JOY_CODE_JOB_STATES: readonly JoyCodeJobState[] = [
   'timed-out',
 ];
 
+export interface JoyCodeExportReceipt {
+  readonly exportId: string;
+  readonly fileName: string;
+  readonly bytes: number;
+  readonly durationSec: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly createdAtMs?: number;
+}
+
 /**
  * One piece of a message. Media is named by job id only: the bytes are read
  * from the main process when shown, never by file path, and nothing here
@@ -50,6 +61,18 @@ export type JoyCodeMessagePart =
       readonly endedAt?: string;
       /** One short plain sentence for a failed job. */
       readonly reason?: string;
+    }
+  | {
+      readonly kind: 'acp-activity';
+      readonly version: 1;
+      readonly outcome?: 'completed' | 'failed' | 'cancelled';
+      readonly toolCount: number;
+      readonly tools: readonly {
+        readonly label: string;
+        readonly status: 'completed' | 'failed';
+      }[];
+      readonly reasoning?: string;
+      readonly exports?: readonly JoyCodeExportReceipt[];
     };
 
 export interface JoyCodeMessage {
@@ -88,7 +111,7 @@ const MAX_MESSAGES_PER_THREAD = 120;
 const MAX_THREAD_ID_CHARS = 128;
 const MAX_THREAD_TITLE_CHARS = 160;
 const MAX_MESSAGE_ID_CHARS = 128;
-const MAX_MESSAGE_BODY_CHARS = 8_000;
+const MAX_MESSAGE_BODY_CHARS = 64_000;
 const MAX_TIMESTAMP_CHARS = 64;
 const MAX_FAILURE_KEY_CHARS = 64;
 const MAX_PARTS_PER_MESSAGE = 16;
@@ -272,9 +295,94 @@ function isJoyCodeMessagePart(value: unknown): value is JoyCodeMessagePart {
         (part.endedAt === undefined || isShortString(part.endedAt, MAX_TIMESTAMP_CHARS)) &&
         (part.reason === undefined || isShortString(part.reason, MAX_PART_LABEL_CHARS))
       );
+    case 'acp-activity':
+      return (
+        Object.keys(part).every((key) =>
+          ['kind', 'version', 'outcome', 'toolCount', 'tools', 'reasoning', 'exports'].includes(
+            key,
+          ),
+        ) &&
+        part.version === 1 &&
+        (part.outcome === undefined ||
+          part.outcome === 'completed' ||
+          part.outcome === 'failed' ||
+          part.outcome === 'cancelled') &&
+        typeof part.toolCount === 'number' &&
+        Number.isSafeInteger(part.toolCount) &&
+        part.toolCount >= 0 &&
+        part.toolCount <= 2000 &&
+        Array.isArray(part.tools) &&
+        part.tools.length <= 32 &&
+        part.tools.every(
+          (item) =>
+            typeof item === 'object' &&
+            item !== null &&
+            typeof (item as Record<string, unknown>).label === 'string' &&
+            ((item as Record<string, unknown>).label as string).length > 0 &&
+            ((item as Record<string, unknown>).label as string).length <= 160 &&
+            ((item as Record<string, unknown>).status === 'completed' ||
+              (item as Record<string, unknown>).status === 'failed'),
+        ) &&
+        (part.reasoning === undefined || isShortString(part.reasoning, 2_000)) &&
+        (part.exports === undefined ||
+          (Array.isArray(part.exports) &&
+            part.exports.length <= 8 &&
+            part.exports.every(isJoyCodeExportReceipt)))
+      );
     default:
       return false;
   }
+}
+
+function isJoyCodeExportReceipt(value: unknown): value is JoyCodeExportReceipt {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    Object.keys(r).every((k) =>
+      [
+        'exportId',
+        'fileName',
+        'bytes',
+        'durationSec',
+        'width',
+        'height',
+        'fps',
+        'createdAtMs',
+      ].includes(k),
+    ) &&
+    typeof r.exportId === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(r.exportId) &&
+    typeof r.fileName === 'string' &&
+    r.fileName.length > 0 &&
+    r.fileName.length <= 200 &&
+    !r.fileName.includes('/') &&
+    !r.fileName.includes('\\') &&
+    [...r.fileName].every((ch) => ch.charCodeAt(0) >= 32) &&
+    typeof r.bytes === 'number' &&
+    Number.isSafeInteger(r.bytes) &&
+    r.bytes >= 0 &&
+    r.bytes <= 100 * 1024 * 1024 * 1024 &&
+    typeof r.durationSec === 'number' &&
+    Number.isFinite(r.durationSec) &&
+    r.durationSec >= 0 &&
+    r.durationSec <= 86_400 &&
+    typeof r.width === 'number' &&
+    Number.isSafeInteger(r.width) &&
+    r.width >= 0 &&
+    r.width <= 16_384 &&
+    typeof r.height === 'number' &&
+    Number.isSafeInteger(r.height) &&
+    r.height >= 0 &&
+    r.height <= 16_384 &&
+    typeof r.fps === 'number' &&
+    Number.isFinite(r.fps) &&
+    r.fps >= 0 &&
+    r.fps <= 240 &&
+    (r.createdAtMs === undefined ||
+      (typeof r.createdAtMs === 'number' &&
+        Number.isSafeInteger(r.createdAtMs) &&
+        r.createdAtMs >= 0))
+  );
 }
 
 /** True when `parts` is absent (an older message) or a short list of valid parts. */

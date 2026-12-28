@@ -30,12 +30,210 @@ export interface JoyModelQuickPickerProps {
   readonly activeProfileId?: string | null | undefined;
   readonly activeModelId?: string | null | undefined;
   readonly activeEffort?: AgentReasoningEffort | undefined;
+  readonly activeHarnessLabel?: string | null | undefined;
   readonly activeRunInFlight?: boolean | undefined;
   readonly refreshingModels?: boolean | undefined;
   readonly onRefreshModels?: (() => void) | undefined;
   readonly onSelectForNextRun: (selection: QuickPickerSelectionCommit) => void;
   readonly onManageProviders: () => void;
   readonly onClose?: (() => void) | undefined;
+}
+
+export interface SplitEmbeddedEffortResult {
+  readonly baseLabel: string;
+  readonly embeddedEffortLabel?: string | undefined;
+}
+
+const EMBEDDED_EFFORT_SUFFIX_RE = /\s*\((Off|Low|Medium|High|XHigh|Max)\)\s*$/iu;
+
+const NORMALIZED_EMBEDDED_EFFORT: Readonly<Record<string, string>> = {
+  off: 'Off',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+};
+
+/**
+ * Splits a trailing effort tier embedded inside a model label (for example
+ * `"Gemini Helium (High)"` -> `{ baseLabel: "Gemini Helium", embeddedEffortLabel: "High" }`)
+ * so UI surfaces never render duplicate effort suffixes like `"Gemini Helium (High) High"`.
+ */
+export function splitEmbeddedEffortLabel(raw: string): SplitEmbeddedEffortResult {
+  const trimmed = raw.trim();
+  const match = EMBEDDED_EFFORT_SUFFIX_RE.exec(trimmed);
+  if (match === null || match[1] === undefined) {
+    return { baseLabel: trimmed };
+  }
+  const baseLabel = trimmed.slice(0, match.index).trim();
+  const normalized = NORMALIZED_EMBEDDED_EFFORT[match[1].toLowerCase()] ?? match[1];
+  return {
+    baseLabel: baseLabel.length > 0 ? baseLabel : trimmed,
+    embeddedEffortLabel: normalized,
+  };
+}
+
+const EFFORT_SORT_ORDER: Readonly<Record<string, number>> = {
+  off: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+  max: 5,
+};
+
+function embeddedEffortToReasoningEffort(label: string): AgentReasoningEffort | undefined {
+  switch (label.toLowerCase()) {
+    case 'off':
+      return 'off';
+    case 'low':
+      return 'low';
+    case 'medium':
+      return 'medium';
+    case 'high':
+      return 'high';
+    case 'xhigh':
+    case 'max':
+      return 'high';
+    default:
+      return undefined;
+  }
+}
+
+interface GroupedEffortChoice {
+  readonly key: string;
+  readonly label: string;
+  readonly option: QuickPickerModelOption;
+  readonly reasoningEffort?: AgentReasoningEffort | undefined;
+}
+
+interface GroupedQuickPickerRow {
+  readonly rowKey: string;
+  readonly baseLabel: string;
+  readonly representative: QuickPickerModelOption;
+  readonly isActive: boolean;
+  readonly activeChoiceKey?: string | undefined;
+  readonly displayedEffort?: string | undefined;
+  readonly effortChoices: readonly GroupedEffortChoice[];
+}
+
+function buildGroupedRows(
+  items: readonly QuickPickerModelOption[],
+  activeProfileId: string | null | undefined,
+  activeModelId: string | null | undefined,
+  activeEffort: AgentReasoningEffort | undefined,
+): readonly GroupedQuickPickerRow[] {
+  const buckets = new Map<
+    string,
+    {
+      readonly rowKey: string;
+      readonly baseLabel: string;
+      readonly variants: Array<{
+        readonly option: QuickPickerModelOption;
+        readonly embeddedEffortLabel?: string | undefined;
+      }>;
+    }
+  >();
+
+  for (const item of items) {
+    const parsed = splitEmbeddedEffortLabel(item.displayLabel ?? item.modelId);
+    const groupKey =
+      parsed.embeddedEffortLabel !== undefined
+        ? `${item.profileId}::base::${parsed.baseLabel.toLowerCase()}`
+        : `single::${optionKey(item)}`;
+    const existing = buckets.get(groupKey);
+    if (existing !== undefined) {
+      existing.variants.push({ option: item, embeddedEffortLabel: parsed.embeddedEffortLabel });
+    } else {
+      buckets.set(groupKey, {
+        rowKey: groupKey,
+        baseLabel: parsed.baseLabel,
+        variants: [{ option: item, embeddedEffortLabel: parsed.embeddedEffortLabel }],
+      });
+    }
+  }
+
+  const rows: GroupedQuickPickerRow[] = [];
+  for (const bucket of buckets.values()) {
+    const activeVariant = bucket.variants.find((v) =>
+      matchesActiveOption(v.option, activeProfileId, activeModelId),
+    );
+    const isActive = activeVariant !== undefined;
+
+    if (bucket.variants.length > 1) {
+      const sortedVariants = [...bucket.variants].sort((a, b) => {
+        const rankA = EFFORT_SORT_ORDER[(a.embeddedEffortLabel ?? '').toLowerCase()] ?? 99;
+        const rankB = EFFORT_SORT_ORDER[(b.embeddedEffortLabel ?? '').toLowerCase()] ?? 99;
+        return rankA - rankB;
+      });
+      const defaultVariant =
+        activeVariant ??
+        sortedVariants.find((v) => (v.embeddedEffortLabel ?? '').toLowerCase() === 'high') ??
+        sortedVariants[0]!;
+      const effortChoices: GroupedEffortChoice[] = sortedVariants.map((variant) => {
+        const label = variant.embeddedEffortLabel ?? 'Default';
+        const mappedEffort = embeddedEffortToReasoningEffort(label);
+        return {
+          key: optionKey(variant.option),
+          label,
+          option: variant.option,
+          ...(mappedEffort === undefined ? {} : { reasoningEffort: mappedEffort }),
+        };
+      });
+      rows.push({
+        rowKey: bucket.rowKey,
+        baseLabel: bucket.baseLabel,
+        representative: defaultVariant.option,
+        isActive,
+        activeChoiceKey: optionKey(defaultVariant.option),
+        displayedEffort: defaultVariant.embeddedEffortLabel,
+        effortChoices,
+      });
+      continue;
+    }
+
+    const single = bucket.variants[0]!;
+    const item = single.option;
+    const rowEffort = resolveOptionEffort(item, isActive, activeEffort);
+    const displayedEffort =
+      single.embeddedEffortLabel ??
+      (rowEffort !== undefined ? humanEffortLabel(rowEffort) : undefined);
+    const effortChoices: GroupedEffortChoice[] =
+      single.embeddedEffortLabel !== undefined
+        ? [
+            {
+              key: optionKey(item),
+              label: single.embeddedEffortLabel,
+              option: item,
+              ...(embeddedEffortToReasoningEffort(single.embeddedEffortLabel) === undefined
+                ? {}
+                : { reasoningEffort: embeddedEffortToReasoningEffort(single.embeddedEffortLabel) }),
+            },
+          ]
+        : item.supportedEfforts.map((effort) => ({
+            key: `${optionKey(item)}::${effort}`,
+            label: humanEffortLabel(effort),
+            option: item,
+            reasoningEffort: effort,
+          }));
+    const activeChoiceKey =
+      single.embeddedEffortLabel !== undefined
+        ? optionKey(item)
+        : rowEffort !== undefined
+          ? `${optionKey(item)}::${rowEffort}`
+          : undefined;
+    rows.push({
+      rowKey: bucket.rowKey,
+      baseLabel: bucket.baseLabel,
+      representative: item,
+      isActive,
+      activeChoiceKey,
+      displayedEffort,
+      effortChoices,
+    });
+  }
+  return rows;
 }
 
 function optionKey(item: QuickPickerModelOption): string {
@@ -79,6 +277,7 @@ export function JoyModelQuickPicker({
   activeProfileId,
   activeModelId,
   activeEffort,
+  activeHarnessLabel,
   activeRunInFlight = false,
   refreshingModels = false,
   onRefreshModels,
@@ -87,25 +286,21 @@ export function JoyModelQuickPicker({
   onClose,
 }: JoyModelQuickPickerProps) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const activeOption =
     options.find((opt) => matchesActiveOption(opt, activeProfileId, activeModelId)) ?? options[0];
 
-  const [flyoutTargetKey, setFlyoutTargetKey] = useState<string | undefined>(() =>
-    activeOption !== undefined ? optionKey(activeOption) : undefined,
-  );
+  const [flyoutTargetKey, setFlyoutTargetKey] = useState<string | undefined>(undefined);
   const [flyoutTopPx, setFlyoutTopPx] = useState<number>(34);
   const [flyoutSide, setFlyoutSide] = useState<'right' | 'inward'>('right');
 
   useEffect(() => {
-    if (!open) return;
-    const nextActive =
-      options.find((opt) => matchesActiveOption(opt, activeProfileId, activeModelId)) ?? options[0];
-    if (nextActive !== undefined) {
-      setFlyoutTargetKey(optionKey(nextActive));
-    }
-  }, [open, activeProfileId, activeModelId, options]);
+    // BUG-P13-JC-21: Keep the 2nd Thinking effort drawer closed on initial open;
+    // reveal it only when the user explicitly hovers or keyboard-focuses a model row.
+    setFlyoutTargetKey(undefined);
+  }, [open]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -115,11 +310,14 @@ export function JoyModelQuickPicker({
     if (targetBtn) {
       const popRect = popEl.getBoundingClientRect();
       const btnRect = targetBtn.getBoundingClientRect();
-      if (popRect.height > 0 && btnRect.height > 0) {
-        setFlyoutTopPx(Math.max(0, Math.round(btnRect.top - popRect.top - 6)));
-      } else {
-        setFlyoutTopPx(Math.max(0, targetBtn.offsetTop - 6));
-      }
+      const rawTop =
+        popRect.height > 0 && btnRect.height > 0
+          ? Math.round(btnRect.top - popRect.top - 6)
+          : targetBtn.offsetTop - 6;
+      const flyoutHeight = flyoutRef.current?.getBoundingClientRect().height ?? 168;
+      const maxTop =
+        popRect.height > 0 ? Math.max(0, Math.round(popRect.height - flyoutHeight - 6)) : rawTop;
+      setFlyoutTopPx(Math.max(0, Math.min(maxTop, rawTop)));
     }
     const hostPanel = popEl.closest('.joy-code-composer') ?? popEl.parentElement;
     const popRect = popEl.getBoundingClientRect();
@@ -160,37 +358,50 @@ export function JoyModelQuickPicker({
 
   if (!open) return null;
 
-  const grouped = new Map<string, QuickPickerModelOption[]>();
+  const grouped = new Map<string, readonly GroupedQuickPickerRow[]>();
+  const rawGrouped = new Map<string, QuickPickerModelOption[]>();
   for (const option of options) {
     const label = option.providerLabel ?? humanProviderDisplayLabel(option.providerId);
-    const list = grouped.get(label) ?? [];
+    const list = rawGrouped.get(label) ?? [];
     list.push(option);
-    grouped.set(label, list);
+    rawGrouped.set(label, list);
+  }
+  const allRows: GroupedQuickPickerRow[] = [];
+  for (const [label, list] of rawGrouped.entries()) {
+    const rows = buildGroupedRows(list, activeProfileId, activeModelId, activeEffort);
+    grouped.set(label, rows);
+    allRows.push(...rows);
   }
   const showGroupHeadings = grouped.size > 1;
 
-  const flyoutOption =
-    (flyoutTargetKey !== undefined
-      ? options.find((opt) => optionKey(opt) === flyoutTargetKey)
-      : undefined) ?? activeOption;
-  const flyoutIsActive =
-    flyoutOption !== undefined && matchesActiveOption(flyoutOption, activeProfileId, activeModelId);
-  const flyoutSelectedEffort =
-    flyoutOption !== undefined
-      ? resolveOptionEffort(flyoutOption, flyoutIsActive, activeEffort)
+  const flyoutRow =
+    flyoutTargetKey !== undefined
+      ? allRows.find((row) => row.rowKey === flyoutTargetKey)
       : undefined;
-  const supportedEfforts = flyoutOption?.supportedEfforts ?? [];
+  const flyoutChoices = flyoutRow?.effortChoices ?? [];
+
+  const resolvedHeaderHarness =
+    activeHarnessLabel?.trim() ||
+    activeOption?.providerLabel?.trim() ||
+    (grouped.size === 1 ? [...grouped.keys()][0] : undefined);
 
   return (
     <div
       ref={popoverRef}
+      id="joy-model-quick-picker"
       className="joy-model-picker-popover"
       role="menu"
       aria-label="Model and effort picker"
       data-testid="joy-model-quick-picker"
+      onMouseLeave={() => setFlyoutTargetKey(undefined)}
     >
-      <div className="joy-model-picker-header">
-        <span className="joy-model-picker-header-title">Model</span>
+      <div className="joy-model-picker-header" onMouseEnter={() => setFlyoutTargetKey(undefined)}>
+        <span className="joy-model-picker-header-title">
+          Model
+          {resolvedHeaderHarness !== undefined && resolvedHeaderHarness.length > 0 && (
+            <span className="joy-model-picker-header-harness"> · {resolvedHeaderHarness}</span>
+          )}
+        </span>
         <button
           type="button"
           className={`joy-model-picker-refresh-btn${refreshingModels ? ' is-spinning' : ''}`}
@@ -228,46 +439,67 @@ export function JoyModelQuickPicker({
             local coding agent.
           </p>
         )}
-        {[...grouped.entries()].map(([providerGroupLabel, items]) => (
+        {[...grouped.entries()].map(([providerGroupLabel, rows]) => (
           <div key={providerGroupLabel} className="joy-model-picker-group">
-            {showGroupHeadings ? (
+            {showGroupHeadings || rows[0]?.representative.profileName ? (
               <div className="joy-model-picker-group-label">
-                <span>{providerGroupLabel}</span>
+                <span>
+                  {rows[0]?.representative.profileName && !showGroupHeadings
+                    ? rows[0].representative.profileName
+                    : providerGroupLabel}
+                </span>
               </div>
             ) : (
               <span className="sr-only">
                 {providerGroupLabel}
-                {items[0]?.profileName ? ` ${items[0].profileName}` : ''}
+                {rows[0]?.representative.profileName
+                  ? ` ${rows[0].representative.profileName}`
+                  : ''}
               </span>
             )}
-            {items.map((item) => {
-              const key = optionKey(item);
-              const isActive = matchesActiveOption(item, activeProfileId, activeModelId);
-              const isFlyoutTarget = flyoutOption !== undefined && optionKey(flyoutOption) === key;
-              const rowEffort = resolveOptionEffort(item, isActive, activeEffort);
+            {rows.map((row) => {
+              const item = row.representative;
+              const hasEffortFlyout =
+                row.effortChoices.length > 1 ||
+                (row.effortChoices.length === 1 && item.supportedEfforts.length > 0);
+              const isFlyoutTarget = flyoutRow !== undefined && flyoutRow.rowKey === row.rowKey;
+              const activeChoice = row.effortChoices.find((c) => c.key === row.activeChoiceKey);
+              const commitEffort = activeChoice?.reasoningEffort;
               return (
                 <button
-                  key={key}
+                  key={row.rowKey}
                   ref={(el) => {
-                    if (el) rowRefs.current.set(key, el);
-                    else rowRefs.current.delete(key);
+                    if (el) rowRefs.current.set(row.rowKey, el);
+                    else rowRefs.current.delete(row.rowKey);
                   }}
                   type="button"
                   role="menuitemradio"
-                  aria-checked={isActive}
-                  data-active={isActive ? 'true' : 'false'}
+                  aria-checked={row.isActive}
+                  data-active={row.isActive ? 'true' : 'false'}
                   data-flyout-open={isFlyoutTarget ? 'true' : 'false'}
                   data-picker-provider-id={item.providerId}
                   className="joy-model-picker-item"
-                  onMouseEnter={() => setFlyoutTargetKey(key)}
-                  onFocus={() => setFlyoutTargetKey(key)}
+                  onMouseEnter={() => setFlyoutTargetKey(hasEffortFlyout ? row.rowKey : undefined)}
+                  onFocus={() => setFlyoutTargetKey(hasEffortFlyout ? row.rowKey : undefined)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowRight' && hasEffortFlyout) {
+                      event.preventDefault();
+                      setFlyoutTargetKey(row.rowKey);
+                      requestAnimationFrame(() => {
+                        const firstBtn = flyoutRef.current?.querySelector<HTMLButtonElement>(
+                          '.joy-model-picker-effort-btn',
+                        );
+                        firstBtn?.focus();
+                      });
+                    }
+                  }}
                   onClick={() =>
                     onSelectForNextRun(
                       Object.freeze({
                         profileId: item.profileId,
                         providerId: item.providerId,
                         modelId: item.modelId,
-                        ...(rowEffort === undefined ? {} : { reasoningEffort: rowEffort }),
+                        ...(commitEffort === undefined ? {} : { reasoningEffort: commitEffort }),
                         appliesTo: 'next-run' as const,
                       }),
                     )
@@ -275,16 +507,12 @@ export function JoyModelQuickPicker({
                 >
                   <span className="joy-model-picker-item-main">
                     <ProviderLogo providerId={item.providerId} modelId={item.modelId} size={15} />
-                    <span className="joy-model-picker-item-title">
-                      {item.displayLabel ?? item.modelId}
-                    </span>
-                    {rowEffort !== undefined && (
-                      <span className="joy-model-picker-item-effort">
-                        {humanEffortLabel(rowEffort)}
-                      </span>
+                    <span className="joy-model-picker-item-title">{row.baseLabel}</span>
+                    {row.displayedEffort !== undefined && (
+                      <span className="joy-model-picker-item-effort">{row.displayedEffort}</span>
                     )}
                   </span>
-                  {item.supportedEfforts.length > 0 && (
+                  {hasEffortFlyout && (
                     <svg
                       className="joy-model-picker-item-chevron"
                       viewBox="0 0 12 12"
@@ -307,78 +535,89 @@ export function JoyModelQuickPicker({
         ))}
       </div>
 
-      {flyoutOption !== undefined && supportedEfforts.length > 0 && (
-        <div
-          className="joy-model-picker-effort-flyout"
-          role="group"
-          aria-label="Thinking effort"
-          data-testid="joy-model-picker-efforts"
-          data-flyout-side={flyoutSide}
-          style={{ top: `${flyoutTopPx}px` }}
-        >
-          <div className="joy-model-picker-flyout-header">
-            <span>Thinking effort</span>
-            <span
-              className="joy-model-picker-flyout-info"
-              title="Controls how deeply the model reasons before responding"
-              aria-hidden="true"
-            >
-              <svg viewBox="0 0 14 14" fill="none">
-                <circle cx="7" cy="7" r="5.25" stroke="currentColor" strokeWidth="1.2" />
-                <path
-                  d="M7 6.3V9.6M7 4.45V4.55"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </span>
-          </div>
-          {supportedEfforts.map((effort) => {
-            const selected = flyoutSelectedEffort === effort;
-            return (
-              <button
-                key={effort}
-                type="button"
-                aria-pressed={selected}
-                data-effort-selected={selected ? 'true' : 'false'}
-                className="joy-model-picker-effort-btn"
-                onClick={() =>
-                  onSelectForNextRun(
-                    Object.freeze({
-                      profileId: flyoutOption.profileId,
-                      providerId: flyoutOption.providerId,
-                      modelId: flyoutOption.modelId,
-                      reasoningEffort: effort,
-                      appliesTo: 'next-run' as const,
-                    }),
-                  )
-                }
+      {flyoutRow !== undefined &&
+        (flyoutChoices.length > 1 ||
+          (flyoutChoices.length === 1 && flyoutRow.representative.supportedEfforts.length > 0)) && (
+          <div
+            ref={flyoutRef}
+            className="joy-model-picker-effort-flyout"
+            role="group"
+            aria-label="Thinking effort"
+            data-testid="joy-model-picker-efforts"
+            data-flyout-side={flyoutSide}
+            style={{ top: `${flyoutTopPx}px` }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                rowRefs.current.get(flyoutRow.rowKey)?.focus();
+              }
+            }}
+          >
+            <div className="joy-model-picker-flyout-header">
+              <span>Thinking effort</span>
+              <span
+                className="joy-model-picker-flyout-info"
+                title="Controls how deeply the model reasons before responding"
+                aria-hidden="true"
               >
-                <span>{humanEffortLabel(effort)}</span>
-                {selected && (
-                  <svg
-                    className="joy-model-picker-effort-check"
-                    viewBox="0 0 14 14"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M3 7.35L5.65 10L11 4.25"
-                      stroke="currentColor"
-                      strokeWidth="1.45"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+                <svg viewBox="0 0 14 14" fill="none">
+                  <circle cx="7" cy="7" r="5.25" stroke="currentColor" strokeWidth="1.2" />
+                  <path
+                    d="M7 6.3V9.6M7 4.45V4.55"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </span>
+            </div>
+            {flyoutChoices.map((choice) => {
+              const selected = flyoutRow.activeChoiceKey === choice.key;
+              return (
+                <button
+                  key={choice.key}
+                  type="button"
+                  aria-pressed={selected}
+                  data-effort-selected={selected ? 'true' : 'false'}
+                  className="joy-model-picker-effort-btn"
+                  onClick={() =>
+                    onSelectForNextRun(
+                      Object.freeze({
+                        profileId: choice.option.profileId,
+                        providerId: choice.option.providerId,
+                        modelId: choice.option.modelId,
+                        ...(choice.reasoningEffort === undefined
+                          ? {}
+                          : { reasoningEffort: choice.reasoningEffort }),
+                        appliesTo: 'next-run' as const,
+                      }),
+                    )
+                  }
+                >
+                  <span>{choice.label}</span>
+                  {selected && (
+                    <svg
+                      className="joy-model-picker-effort-check"
+                      viewBox="0 0 14 14"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M3 7.35L5.65 10L11 4.25"
+                        stroke="currentColor"
+                        strokeWidth="1.45"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-      <div className="joy-model-picker-footer">
+      <div className="joy-model-picker-footer" onMouseEnter={() => setFlyoutTargetKey(undefined)}>
         <button
           type="button"
           className="joy-model-picker-manage-btn"

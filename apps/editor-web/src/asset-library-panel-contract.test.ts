@@ -48,7 +48,9 @@ describe('AssetLibraryPanel successful import contract', () => {
     );
     expect(successPath).toContain('const reveal = importedAssetRevealState(imported);');
     expect(successPath).not.toContain('setAssetSource');
-    expect(successPath).toContain('setCategory(reveal.category);');
+    expect(successPath).toContain(
+      "setCategory(reveal.category === 'all' ? 'image' : reveal.category);",
+    );
     expect(successPath).toContain('setQuery(reveal.query);');
     expect(successPath).toContain('setSort(reveal.sort);');
     expect(successPath).toContain('setImportRevealVersion((version) => version + 1);');
@@ -143,8 +145,17 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(bulkDelete).toContain(': summary.status,');
   });
 
-  it('reports a real All count alongside media-specific category counts', () => {
-    expect(panelSource).toMatch(/entry\.id === 'all'\s*\?\s*sourceItems\.length/);
+  it('reports concrete media category counts without an All tab', () => {
+    const categoriesSlice = panelSource.slice(
+      panelSource.indexOf('const categories:'),
+      panelSource.indexOf('type Library3dModelItem'),
+    );
+    expect(categoriesSlice).not.toContain("'all'");
+    expect(categoriesSlice).not.toContain("label: 'All'");
+    expect(panelSource).toContain('formatCompactTabCount(count)');
+    expect(panelSource).toMatch(
+      /'3d':\s*models3dLoadedRef\.current\s*\?\s*models3d\.length\s*:\s*models3dTotal/,
+    );
   });
 
   it('associates a cross-project catalog asset before adding it to the timeline', () => {
@@ -168,27 +179,30 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(panelSource).toContain('timelineAddRef.current.delete(addTrackingKey);');
   });
 
-  it('defines all five media categories with icons and wires tab selection', () => {
-    expect(panelSource).toContain("{ id: 'all', label: 'All' }");
-    expect(panelSource).toContain("{ id: 'image', label: 'Images' }");
-    expect(panelSource).toContain("{ id: 'video', label: 'Video' }");
-    expect(panelSource).toContain("{ id: 'audio', label: 'Audio' }");
-    expect(panelSource).toContain("{ id: '3d', label: '3D' }");
-    expect(iconSource).toContain('all: BrowseIcon');
+  it('defines the four concrete media categories with icons and wires tab selection', () => {
+    const categoriesSlice = panelSource.slice(
+      panelSource.indexOf('const categories:'),
+      panelSource.indexOf('type Library3dModelItem'),
+    );
+    expect(categoriesSlice).not.toContain("'all'");
+    expect(categoriesSlice).toContain("{ id: 'image', label: 'Images' }");
+    expect(categoriesSlice).toContain("{ id: 'video', label: 'Video' }");
+    expect(categoriesSlice).toContain("{ id: 'audio', label: 'Audio' }");
+    expect(categoriesSlice).toContain("{ id: '3d', label: '3D' }");
     expect(iconSource).toContain('image: ImageIcon');
     expect(iconSource).toContain('video: FilmIcon');
     expect(iconSource).toContain('audio: SpeakerOnIcon');
     expect(iconSource).toContain("'3d': CubeIcon");
     expect(panelSource).toContain('label: entry.label');
     expect(panelSource).toContain('count,');
+    expect(panelSource).toContain('countLabel: formatCompactTabCount(count),');
     expect(panelSource).toContain('icon: ASSET_CATEGORY_ICONS[entry.id]');
     expect(panelSource).toContain('ariaLabel:');
     expect(panelSource).toContain('tooltip:');
-    expect(panelSource).toMatch(/entry\.id === 'all'\s*\?\s*sourceItems\.length/);
-    expect(panelSource).toMatch(/entry\.id === '3d'\s*\?\s*models3d\.length/);
-    expect(panelSource).toContain(
-      'sourceItems.filter(({ asset }) => asset.kind === entry.id).length',
+    expect(panelSource).toMatch(
+      /'3d':\s*models3dLoadedRef\.current\s*\?\s*models3d\.length\s*:\s*models3dTotal/,
     );
+    expect(panelSource).toContain('counts[asset.kind] += 1;');
     expect(panelSource).toContain('activeTab={category}');
     expect(panelSource).toContain('setCategory(nextCategory)');
   });

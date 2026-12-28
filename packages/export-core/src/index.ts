@@ -40,12 +40,15 @@ function finalEncodeArgs(
   videoBitrate?: number,
   videoCodec: DeliveryVideoCodec = 'h264',
   h264Encoder: H264EncoderBackend = 'software',
+  crf?: number,
 ): string[] {
   const bitrateIsValid =
     typeof videoBitrate === 'number' &&
     Number.isSafeInteger(videoBitrate) &&
     videoBitrate > 0 &&
     videoBitrate <= 300_000_000;
+  const crfIsValid = typeof crf === 'number' && Number.isFinite(crf) && crf >= 0 && crf <= 51;
+  const resolvedCrf = crfIsValid ? Math.round(crf) : undefined;
   if (videoCodec === 'h264' && h264Encoder === 'nvenc')
     return [
       '-c:v',
@@ -54,7 +57,9 @@ function finalEncodeArgs(
       'p6',
       '-rc',
       'vbr',
-      ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-b:v', '0', '-cq', '16']),
+      ...(bitrateIsValid
+        ? ['-b:v', String(videoBitrate)]
+        : ['-b:v', '0', '-cq', String(resolvedCrf ?? 16)]),
       '-pix_fmt',
       'yuv420p',
       '-c:a',
@@ -68,7 +73,9 @@ function finalEncodeArgs(
       'h264_qsv',
       '-preset',
       'medium',
-      ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-global_quality', '18']),
+      ...(bitrateIsValid
+        ? ['-b:v', String(videoBitrate)]
+        : ['-global_quality', String(resolvedCrf ?? 18)]),
       '-pix_fmt',
       'yuv420p',
       '-c:a',
@@ -84,7 +91,9 @@ function finalEncodeArgs(
       'quality',
       '-rc',
       'qvbr',
-      ...(bitrateIsValid ? ['-b:v', String(videoBitrate)] : ['-qvbr_quality_level', '18']),
+      ...(bitrateIsValid
+        ? ['-b:v', String(videoBitrate)]
+        : ['-qvbr_quality_level', String(resolvedCrf ?? 18)]),
       '-pix_fmt',
       'yuv420p',
       '-c:a',
@@ -111,7 +120,10 @@ function finalEncodeArgs(
       : [
           ...(videoCodec === 'vp9' ? ['-b:v', '0'] : []),
           '-crf',
-          String(videoCodec === 'vp9' ? VP9_CONSTANT_QUALITY_CRF : EXPORT_FINAL_ENCODE.crf),
+          String(
+            resolvedCrf ??
+              (videoCodec === 'vp9' ? VP9_CONSTANT_QUALITY_CRF : EXPORT_FINAL_ENCODE.crf),
+          ),
         ]),
     ...(videoCodec === 'vp9'
       ? ['-deadline', 'good', '-cpu-used', '2']
@@ -137,6 +149,7 @@ export function browserRemuxArgs(
   videoCodec: DeliveryVideoCodec = 'h264',
   h264Encoder: H264EncoderBackend = 'software',
   frameRateRational?: { readonly num: number; readonly den: number },
+  crf?: number,
 ): readonly string[] {
   const rate =
     frameRateRational === undefined ? undefined : exportFrameRate(frameRateRational, frameRate);
@@ -178,7 +191,7 @@ export function browserRemuxArgs(
     ...(frameCount === undefined && audioNormalization === 'ebu-r128'
       ? ['-af', loudnessFilter]
       : []),
-    ...finalEncodeArgs(videoBitrate, videoCodec, h264Encoder),
+    ...finalEncodeArgs(videoBitrate, videoCodec, h264Encoder, crf),
     '-threads:v',
     '4',
     ...(hasBt709LimitedRange
@@ -735,6 +748,7 @@ export async function remuxBrowserMp4Async(
     readonly ffmpegPath?: string;
     readonly ffmpegArgsPrefix?: readonly string[];
     readonly videoBitrate?: number;
+    readonly crf?: number;
     readonly audioNormalization?: 'ebu-r128';
     readonly audioSampleRate?: number;
     readonly videoCodec?: DeliveryVideoCodec;
@@ -824,6 +838,7 @@ export async function remuxBrowserMp4Async(
         options.videoCodec,
         encoder,
         options.frameRateRational,
+        options.crf,
       );
       const child = spawn(
         options.ffmpegPath ?? 'ffmpeg',

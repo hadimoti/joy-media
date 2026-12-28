@@ -187,7 +187,10 @@ export function SpatialCanvasEditor({
     >
       <header
         className="spatial-canvas-toolbar"
-        style={{ backgroundColor: '#232324', borderBottom: `1px solid ${JOY_COLORS.border}` }}
+        style={{
+          backgroundColor: JOY_COLORS.bgPanel,
+          borderBottom: `1px solid ${JOY_COLORS.border}`,
+        }}
       >
         <div role="tablist" aria-label="Canvas boards" className="spatial-canvas-board-tabs">
           {document?.boards.map((board) => {
@@ -199,7 +202,7 @@ export function SpatialCanvasEditor({
                 role="tab"
                 aria-selected={active}
                 style={{
-                  backgroundColor: active ? '#232324' : JOY_COLORS.bgControl,
+                  backgroundColor: active ? '#191919' : JOY_COLORS.bgControl,
                   color: active ? JOY_COLORS.accent : JOY_COLORS.text,
                 }}
                 onClick={() => {
@@ -245,7 +248,7 @@ export function SpatialCanvasEditor({
           <div
             className="spatial-canvas-viewport"
             aria-label="Canvas viewport controls"
-            style={{ backgroundColor: '#232324' }}
+            style={{ backgroundColor: JOY_COLORS.bgPanel }}
           >
             <span>
               Viewport: pan({activeBoard.viewport.panX}, {activeBoard.viewport.panY}) · zoom{' '}
@@ -320,7 +323,7 @@ export function SpatialCanvasEditor({
                   data-node-kind={node.kind}
                   data-stale={nodeStale?.stale ? 'true' : 'false'}
                   style={{
-                    backgroundColor: '#232324',
+                    backgroundColor: JOY_COLORS.bgPanel,
                     borderColor: isSelected ? JOY_COLORS.accent : JOY_COLORS.border,
                   }}
                 >

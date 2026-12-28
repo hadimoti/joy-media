@@ -141,6 +141,39 @@ export interface JoyAgentToolBridge {
     input: { readonly stockId: string },
     signal?: AbortSignal,
   ) => Promise<unknown>;
+  readonly listLocalVisualModels?: (
+    input: {
+      readonly kind?: 'all' | 'image' | 'video' | undefined;
+      readonly query?: string | undefined;
+    },
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+  readonly generateLocalVisual?: (
+    input: {
+      readonly mediaKind: 'image' | 'video';
+      readonly prompt: string;
+      readonly modelId?: string | undefined;
+      readonly templateId?: string | undefined;
+      readonly aspectRatio?: string | undefined;
+      readonly resolution?: string | undefined;
+      readonly durationSeconds?: number | undefined;
+      readonly fps?: number | undefined;
+      readonly seed?: number | undefined;
+      readonly negativePrompt?: string | undefined;
+      readonly steps?: number | undefined;
+      readonly startAssetId?: string | undefined;
+      readonly endAssetId?: string | undefined;
+      readonly referenceAssetIds?: readonly string[] | undefined;
+    },
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
+  readonly getLocalVisualStatus?: (
+    input: {
+      readonly jobId?: string | undefined;
+      readonly action?: 'status' | 'list' | 'cancel' | undefined;
+    },
+    signal?: AbortSignal,
+  ) => Promise<unknown>;
 }
 
 export interface JoyAgentToolMetadata {
@@ -274,6 +307,30 @@ export const JOY_AGENT_TOOL_METADATA: Readonly<Record<string, JoyAgentToolMetada
       surface: 'asset-library',
       parallel: false,
     },
+    local_visual_models: {
+      access: 'read',
+      permissionClass: 'local-generation',
+      capability: 'assets.read',
+      activityCode: 'read.local-visual-models',
+      surface: 'asset-library',
+      parallel: true,
+    },
+    local_visual_generate: {
+      access: 'preview',
+      permissionClass: 'local-generation',
+      capability: 'assets.import',
+      activityCode: 'generate.local-visual',
+      surface: 'asset-library',
+      parallel: false,
+    },
+    local_visual_status: {
+      access: 'read',
+      permissionClass: 'local-generation',
+      capability: 'assets.read',
+      activityCode: 'read.local-visual-status',
+      surface: 'asset-library',
+      parallel: true,
+    },
   });
 
 export type JoyAgentToolName = keyof typeof JOY_AGENT_TOOL_METADATA;
@@ -364,6 +421,11 @@ function boundedResult(
   return { value, bytes };
 }
 
+export interface JoyAgentLocalVisualTargetMetadata {
+  readonly isLanBridge?: boolean | undefined;
+  readonly dataLeavesDevice?: boolean | undefined;
+}
+
 export interface CreateJoyAgentToolsOptions {
   readonly guard?: JoyAgentRunBudgetGuard;
   readonly ledger?: JoyAgentBudgetLedger;
@@ -372,6 +434,13 @@ export interface CreateJoyAgentToolsOptions {
     readonly toolId: JoyAgentToolName;
     readonly permissionClass: JoyAgentPermissionClass;
   }) => boolean;
+  /** Optional local visual bridge egress metadata forwarded to `local-generation` permission checks. */
+  readonly localVisualTarget?: JoyAgentLocalVisualTargetMetadata;
+  /** Optional per-tool target resolver for `local-generation` permission checks. */
+  readonly resolvePermissionTarget?: (info: {
+    readonly toolId: JoyAgentToolName;
+    readonly permissionClass: JoyAgentPermissionClass;
+  }) => JoyAgentLocalVisualTargetMetadata | undefined;
   readonly abortSignal?: AbortSignal;
   readonly stageLimitMs?: number;
   readonly isFenced?: () => boolean;
@@ -578,8 +647,17 @@ export function createJoyAgentTools(
         JOY_AGENT_TOOL_METADATA[toolId]?.permissionClass ??
         classifyPermissionClassByName(toolId) ??
         'edit';
+      const target =
+        permissionClass === 'local-generation'
+          ? (execution.resolvePermissionTarget?.({ toolId, permissionClass }) ??
+            execution.localVisualTarget)
+          : undefined;
       assertJoyAgentPermission(execution.permissionPolicy, permissionClass, {
         approved: execution.isApproved?.({ toolId, permissionClass }) === true,
+        ...(target?.isLanBridge === undefined ? {} : { isLanBridge: target.isLanBridge }),
+        ...(target?.dataLeavesDevice === undefined
+          ? {}
+          : { dataLeavesDevice: target.dataLeavesDevice }),
       });
     }
     const reserved = guard.reserveToolSlot(execution.stageLimitMs);
@@ -742,6 +820,75 @@ export function createJoyAgentTools(
               .strict(),
             execute: async (input) =>
               runTool('stock_import', (signal) => bridge.importStock!(input, signal)),
+          }),
+        }),
+    ...(bridge.listLocalVisualModels === undefined
+      ? {}
+      : {
+          local_visual_models: tool({
+            description:
+              'Discover installed local visual generation models and templates from the local WanGP bridge (0 credits, works in local-only privacy mode).',
+            inputSchema: z
+              .object({
+                kind: z.enum(['all', 'image', 'video']).optional(),
+                query: z.string().trim().max(200).optional(),
+              })
+              .strict(),
+            execute: async (input) =>
+              runRead('local_visual_models', (signal) =>
+                bridge.listLocalVisualModels!(input, signal),
+              ),
+          }),
+        }),
+    ...(bridge.generateLocalVisual === undefined
+      ? {}
+      : {
+          local_visual_generate: tool({
+            description:
+              'Generate a local video clip or image (T2V, I2V, or T2I) using the local WanGP bridge (0 credits, imports into Asset Library; propose timeline placement separately).',
+            inputSchema: z
+              .object({
+                mediaKind: z.enum(['image', 'video']),
+                prompt: z.string().trim().min(1).max(4096),
+                modelId: z.string().trim().min(1).max(160).optional(),
+                templateId: z.string().trim().min(1).max(160).optional(),
+                aspectRatio: z.string().trim().min(1).max(32).optional(),
+                resolution: z
+                  .string()
+                  .regex(/^\d{2,5}x\d{2,5}$/)
+                  .optional(),
+                durationSeconds: z.number().finite().positive().max(120).optional(),
+                fps: z.number().int().min(1).max(120).optional(),
+                seed: z.number().int().nonnegative().max(4_294_967_295).optional(),
+                negativePrompt: z.string().max(2048).optional(),
+                steps: z.number().int().min(1).max(200).optional(),
+                startAssetId: id.optional(),
+                endAssetId: id.optional(),
+                referenceAssetIds: z.array(id).max(8).optional(),
+              })
+              .strict(),
+            execute: async (input) =>
+              runTool('local_visual_generate', (signal) =>
+                bridge.generateLocalVisual!(input, signal),
+              ),
+          }),
+        }),
+    ...(bridge.getLocalVisualStatus === undefined
+      ? {}
+      : {
+          local_visual_status: tool({
+            description:
+              'Check status, list, or cancel local WanGP visual generation jobs (0 credits, works in local-only privacy mode).',
+            inputSchema: z
+              .object({
+                jobId: id.optional(),
+                action: z.enum(['status', 'list', 'cancel']).optional(),
+              })
+              .strict(),
+            execute: async (input) =>
+              runRead('local_visual_status', (signal) =>
+                bridge.getLocalVisualStatus!(input, signal),
+              ),
           }),
         }),
     submit_plan: tool({

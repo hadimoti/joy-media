@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { triggerBrowserDownload } from '@joy-media/renderer-pixi/browser-export';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
@@ -37,6 +37,11 @@ import {
   createProjectPackageFromBundle,
   type CreateProjectPackageOptions,
 } from './project-package.js';
+import type {
+  InPlaceHeadSyncRegistration,
+  LiveHeadRefreshOutcome,
+  LiveHeadRefreshRequest,
+} from './joy-agent/live-head-refresh.js';
 import {
   CheckIcon,
   DownloadIcon,
@@ -68,6 +73,10 @@ type OpenState =
         revision: string,
         isProjectionCurrent: () => boolean,
       ) => Promise<boolean>;
+      readonly refreshHeadInPlace: (
+        request?: LiveHeadRefreshRequest,
+      ) => Promise<LiveHeadRefreshOutcome>;
+      readonly registerInPlaceHeadSync: (sync: InPlaceHeadSyncRegistration | undefined) => void;
       readonly notice?: string;
       readonly recoveryHint?: string;
       readonly draft?: AdoptedNativeDraftSession;
@@ -98,6 +107,10 @@ export interface DesktopProjectSaveStatus {
     revision: string,
     isProjectionCurrent: () => boolean,
   ) => Promise<boolean>;
+  readonly refreshHeadInPlace?: (
+    request?: LiveHeadRefreshRequest,
+  ) => Promise<LiveHeadRefreshOutcome>;
+  readonly registerInPlaceHeadSync?: (sync: InPlaceHeadSyncRegistration | undefined) => void;
   readonly notice?: string;
   readonly recoveryHint?: string;
   readonly reopen: () => void;
@@ -244,6 +257,8 @@ export function DesktopProjectOpenGate({
   const [notice, setNotice] = useState<string>();
   const [titleStatus, setTitleStatus] = useState<PairedTitleStatus>();
   const titleBridge = getPairedTitleBridge();
+  const preventReopenRef = useRef(preventReopen);
+  preventReopenRef.current = preventReopen;
 
   const fontRevision =
     state.kind === 'native' && state.projectId === entry.id && state.notice === undefined
@@ -533,6 +548,30 @@ export function DesktopProjectOpenGate({
             });
             return activeSave;
           };
+          let inPlaceHeadSync: InPlaceHeadSyncRegistration | undefined;
+          const isBlockedByLocalWork = (canCommit?: () => boolean): boolean => {
+            let blockedDraft = false;
+            try {
+              blockedDraft = preventReopenRef.current?.() === true;
+            } catch {
+              blockedDraft = true;
+            }
+            return (
+              blockedDraft ||
+              queued ||
+              pairedProjection?.session.canRedo === true ||
+              (canCommit !== undefined && !canCommit())
+            );
+          };
+          const rebindPairedMount = (nextRevision: string): void => {
+            const bridge = getPairedTitleBridge();
+            if (bridge === undefined) return;
+            const nextMountId = crypto.randomUUID();
+            const prevMountId = mountId;
+            mountId = nextMountId;
+            registration = registerPreparedPlanMount(bridge, entry.id, nextMountId, nextRevision);
+            void revokePreparedPlanImport(bridge, entry.id, prevMountId).catch(() => undefined);
+          };
           stopWatching = watchProjectRevision(
             async () => {
               if (!isWriterCurrent() || saving || reconciling || approvedWrite || stopped)
@@ -543,7 +582,39 @@ export function DesktopProjectOpenGate({
                 finishRevisionCheck = resolve;
               });
               try {
-                const changed = await nativeLifecycle.hasExternalRevision(isWriterCurrent);
+                let changed = await nativeLifecycle.hasExternalRevision(isWriterCurrent);
+                if (changed && inPlaceHeadSync !== undefined) {
+                  const sync = inPlaceHeadSync;
+                  if (!isBlockedByLocalWork(sync.canCommit)) {
+                    const clean = await nativeLifecycle.matchesConfirmedDraft(
+                      savedRevision,
+                      sync.readCurrentBundle,
+                      isWriterCurrent,
+                    );
+                    if (isWriterCurrent() && clean && !isBlockedByLocalWork(sync.canCommit)) {
+                      const refreshed = await nativeLifecycle.refreshLatestHead(
+                        isWriterCurrent,
+                        () =>
+                          !stopped && !revisionCheckFailed && !isBlockedByLocalWork(sync.canCommit),
+                      );
+                      if (
+                        isWriterCurrent() &&
+                        refreshed.kind === 'updated' &&
+                        !isBlockedByLocalWork(sync.canCommit)
+                      ) {
+                        setConfirmedRevision(refreshed.revision);
+                        rebindPairedMount(refreshed.revision);
+                        sync.applyInPlace({
+                          revision: refreshed.revision,
+                          bundle: refreshed.bundle,
+                        });
+                        changed = false;
+                      } else if (isWriterCurrent() && refreshed.kind === 'unchanged') {
+                        changed = false;
+                      }
+                    }
+                  }
+                }
                 if (changed) stopped = true;
                 if (revisionCheckFailed && isWriterCurrent()) {
                   setState((current) => {
@@ -997,6 +1068,56 @@ export function DesktopProjectOpenGate({
               );
               return false;
             },
+            registerInPlaceHeadSync: (sync) => {
+              inPlaceHeadSync = sync;
+            },
+            refreshHeadInPlace: async (request) => {
+              if (saving || reconciling || approvedWrite) return { kind: 'busy' };
+              if (isBlockedByLocalWork(request?.canCommit)) return { kind: 'blocked-local-work' };
+              if (!isWriterCurrent() || stopped || revisionCheckFailed) return { kind: 'failed' };
+              reconciling = true;
+              try {
+                if (request?.readCurrentBundle !== undefined) {
+                  const clean = await nativeLifecycle.matchesConfirmedDraft(
+                    savedRevision,
+                    request.readCurrentBundle,
+                    isWriterCurrent,
+                  );
+                  if (!isWriterCurrent()) return { kind: 'failed' };
+                  if (!clean || isBlockedByLocalWork(request.canCommit)) {
+                    return { kind: 'blocked-local-work' };
+                  }
+                }
+                const refreshed = await nativeLifecycle.refreshLatestHead(
+                  isWriterCurrent,
+                  () =>
+                    !stopped && !revisionCheckFailed && !isBlockedByLocalWork(request?.canCommit),
+                );
+                if (!isWriterCurrent() || refreshed.kind === 'unavailable') {
+                  return { kind: 'failed' };
+                }
+                if (refreshed.kind === 'blocked-local-work') {
+                  return { kind: 'blocked-local-work' };
+                }
+                if (refreshed.kind === 'unchanged') {
+                  return { kind: 'unchanged' };
+                }
+                if (stopped || revisionCheckFailed || isBlockedByLocalWork(request?.canCommit)) {
+                  return { kind: 'blocked-local-work' };
+                }
+                setConfirmedRevision(refreshed.revision);
+                rebindPairedMount(refreshed.revision);
+                return {
+                  kind: 'updated',
+                  head: { revision: refreshed.revision, bundle: refreshed.bundle },
+                };
+              } catch {
+                return { kind: 'failed' };
+              } finally {
+                reconciling = false;
+                if (queued && !stopped && !revisionCheckFailed) void startSave();
+              }
+            },
           });
         }
       } catch {
@@ -1048,6 +1169,8 @@ export function DesktopProjectOpenGate({
         matchesSavedDraft: state.matchesSavedDraft,
         beginApprovedWrite: state.beginApprovedWrite,
         acceptProjectedHead: state.acceptProjectedHead,
+        refreshHeadInPlace: state.refreshHeadInPlace,
+        registerInPlaceHeadSync: state.registerInPlaceHeadSync,
         ...(titleBridge === undefined
           ? {}
           : {

@@ -90,40 +90,74 @@ fs.appendFileSync(
   'utf8',
 );
 
-function loadState() {
-  if (!fs.existsSync(statePath)) return { counter: 0, sessions: {} };
-  return JSON.parse(fs.readFileSync(statePath, 'utf8'));
-}
-function saveState(state) {
-  fs.writeFileSync(statePath, JSON.stringify(state, null, 2), 'utf8');
-}
-
-const state = loadState();
-let sessionId;
-let facts = [];
-
-if (resumeId) {
-  if (!state.sessions[resumeId]) {
-    process.stderr.write('Error resuming session: Invalid session identifier "' + resumeId + '".\\n');
-    process.exit(42);
+function withStateLock(fn) {
+  const lockDir = statePath + '.lock';
+  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 5000;
+  let locked = false;
+  while (!locked) {
+    try {
+      fs.mkdirSync(lockDir);
+      locked = true;
+    } catch (err) {
+      if (err && err.code === 'EEXIST' && Date.now() < deadline) {
+        Atomics.wait(waitBuf, 0, 0, 5);
+        continue;
+      }
+      throw err;
+    }
   }
-  sessionId = resumeId;
-  facts = [...state.sessions[resumeId].facts];
-} else {
-  state.counter += 1;
-  sessionId = stdinText.includes('[SYNTHETIC_ONLY]')
-    ? 'qwen-placeholder-' + state.counter
-    : '550e8400-e29b-41d4-a716-44665544000' + state.counter;
-  state.sessions[sessionId] = { facts: [] };
+  try {
+    const state = fs.existsSync(statePath)
+      ? JSON.parse(fs.readFileSync(statePath, 'utf8'))
+      : { counter: 0, sessions: {} };
+    const result = fn(state);
+    if (result.dirty) {
+      const tmpPath = statePath + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+      fs.renameSync(tmpPath, statePath);
+    }
+    return result.value;
+  } finally {
+    try {
+      fs.rmdirSync(lockDir);
+    } catch {}
+  }
 }
 
-for (const match of stdinText.matchAll(/REMEMBER:([A-Za-z0-9_-]+)/g)) {
-  if (match[1] && !facts.includes(match[1])) facts.push(match[1]);
+const outcome = withStateLock((state) => {
+  let resolvedId;
+  let resolvedFacts = [];
+  if (resumeId) {
+    if (!state.sessions[resumeId]) {
+      return { dirty: false, value: { missingResume: true } };
+    }
+    resolvedId = resumeId;
+    resolvedFacts = [...state.sessions[resumeId].facts];
+  } else {
+    state.counter += 1;
+    const suffix = String(state.counter).padStart(12, '0');
+    resolvedId = stdinText.includes('[SYNTHETIC_ONLY]')
+      ? 'qwen-placeholder-' + state.counter
+      : '550e8400-e29b-41d4-a716-' + (state.counter < 10 ? '44665544000' + state.counter : suffix);
+    state.sessions[resolvedId] = { facts: [] };
+  }
+  for (const match of stdinText.matchAll(/REMEMBER:([A-Za-z0-9_-]+)/g)) {
+    if (match[1] && !resolvedFacts.includes(match[1])) resolvedFacts.push(match[1]);
+  }
+  const dirty = !stdinText.includes('[SYNTHETIC_ONLY]');
+  if (dirty) {
+    state.sessions[resolvedId] = { facts: resolvedFacts };
+  }
+  return { dirty, value: { missingResume: false, sessionId: resolvedId, facts: resolvedFacts } };
+});
+if (outcome.missingResume) {
+  process.stderr.write(
+    'Error resuming session: Invalid session identifier "' + resumeId + '".\\n',
+  );
+  process.exit(42);
 }
-if (!stdinText.includes('[SYNTHETIC_ONLY]')) {
-  state.sessions[sessionId] = { facts };
-  saveState(state);
-}
+const { sessionId, facts } = outcome;
 
 const write = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 

@@ -15,6 +15,16 @@ describe('canonical content fonts', () => {
       'Noto Sans Arabic',
       'Noto Naskh Arabic',
       'Inter Variable',
+      'Cormorant Garamond Variable',
+      'Playfair Display Variable',
+      'Instrument Serif',
+      'Fraunces Variable',
+      'Source Serif 4 Variable',
+      'Space Grotesk Variable',
+      'Syne Variable',
+      'Plus Jakarta Sans Variable',
+      'Montserrat Variable',
+      'JetBrains Mono Variable',
       'system-ui',
     ]);
     expect(

@@ -12,9 +12,9 @@
 }
 
 .joy-code-3d-sidebar .section-accordion {
-  border: 1px solid var(--joy-border-subtle);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 6px);
-  background: color-mix(in srgb, var(--joy-bg-inset) 48%, transparent);
+  background: var(--joy-bg-panel);
   padding: 0;
   margin: 0;
   width: 100%;
@@ -29,7 +29,7 @@
     > .section-accordion-heading > .section-accordion-trigger[aria-expanded='true']
   ) {
   border-color: color-mix(in srgb, var(--joy-accent) 34%, var(--joy-border-strong));
-  background: color-mix(in srgb, var(--joy-bg-inset) 72%, transparent);
+  background: var(--joy-bg-panel);
 }
 
 .joy-code-3d-sidebar .section-accordion-trigger {
@@ -91,7 +91,7 @@
   min-height: 28px;
   padding: 0 8px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-sm, 6px);
   font-size: var(--joy-type-xs, 12px);
@@ -215,7 +215,7 @@
 .joy-code-3d-slider-readout {
   font-size: var(--joy-type-xs, 12px);
   font-variant-numeric: tabular-nums;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }
 
 .joy-code-3d-full-btn {

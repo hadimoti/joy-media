@@ -86,6 +86,28 @@ describe('editor UI preferences', () => {
     expect(DEFAULT_EDITOR_UI_PREFERENCES.monitorPreview).toEqual({ quality: 'auto' });
     expect(loadEditorUiPreferences(store).monitorPreview).toEqual({ quality: 'auto' });
   });
+
+  it('persists monitorPreview.showAgentStage and rejects non-boolean values', () => {
+    const store = storage();
+    expect(loadEditorUiPreferences(store).monitorPreview?.showAgentStage).toBeUndefined();
+
+    saveEditorUiPreferences(store, {
+      ...DEFAULT_EDITOR_UI_PREFERENCES,
+      monitorPreview: { quality: 'auto', showAgentStage: false },
+    });
+    expect(loadEditorUiPreferences(store).monitorPreview?.showAgentStage).toBe(false);
+
+    updateEditorUiPreferences(store, (current) => ({ ...current, timelineSnapping: false }));
+    expect(loadEditorUiPreferences(store).monitorPreview?.showAgentStage).toBe(false);
+
+    const invalidStore = storage({
+      [EDITOR_UI_PREFERENCES_KEY]: JSON.stringify({
+        ...DEFAULT_EDITOR_UI_PREFERENCES,
+        monitorPreview: { quality: 'auto', showAgentStage: 'yes' },
+      }),
+    });
+    expect(loadEditorUiPreferences(invalidStore)).toEqual(DEFAULT_EDITOR_UI_PREFERENCES);
+  });
 });
 
 describe('the default view mode is preview-first (T-D12)', () => {

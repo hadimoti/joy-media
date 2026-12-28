@@ -20,12 +20,16 @@ export function prepareChatCompletion(input: {
   /** Distinguishes capability probes (probe-only thinking suppression) from real agent turns (6A-04). */
   readonly purpose?: 'turn' | 'probe';
   /** Selects the per-adapter output token ceiling (6B.1-03 C01). */
-  readonly adapter?: 'chat-completions' | 'local-loopback';
+  readonly adapter?: 'chat-completions' | 'local-loopback' | 'strata-local';
+  /** Optional model-advertised max output token cap (expands `strata-local` up to 32,768). */
+  readonly maxOutputTokenCeiling?: number;
+  /** Optional Strata per-effort reasoning budget tokens (`reasoning_budget_tokens`). */
+  readonly reasoningBudgetTokens?: number;
   /** The name the completion limit is sent under. Only OpenAI's newer models differ. */
   readonly tokenLimitKey?: 'max_tokens' | 'max_completion_tokens';
   /** The provider state a tool call carries back unchanged, by the call and its message index (see ContinuationState). */
   readonly extraContentFor?: (call: Record<string, unknown>, messageIndex: number) => unknown;
-  /** Private reasoning_content preserved across tool-call turns (e.g. DeepSeek thinking mode, 6A-04). */
+  /** Private reasoning_content preserved across tool-call turns (DeepSeek and Strata, 6A-04 / v1.2.3). */
   readonly reasoningContentFor?: (
     call: Record<string, unknown>,
     messageIndex: number,
@@ -35,22 +39,30 @@ export function prepareChatCompletion(input: {
     max_tokens: maxTokens,
     messages,
     reasoning_effort: reasoningEffort,
+    reasoning_budget_tokens: bodyReasoningBudgetTokens,
     ...rest
   } = input.body;
   const limitKey = input.tokenLimitKey ?? 'max_tokens';
-  const clampedMaxTokens = clampOutputTokensForAdapter(
+  const purpose = input.purpose ?? 'turn';
+  const rawClampedMaxTokens = clampOutputTokensForAdapter(
     maxTokens,
     input.adapter ?? 'chat-completions',
+    input.maxOutputTokenCeiling,
   );
+  const clampedMaxTokens =
+    input.provider === 'strata' && purpose === 'probe'
+      ? Math.min(rawClampedMaxTokens, 16)
+      : rawClampedMaxTokens;
   const carry = input.extraContentFor;
   const carryReasoning = input.reasoningContentFor;
-  const purpose = input.purpose ?? 'turn';
   const thinkingMode = getProviderThinkingMode(input.provider, purpose);
+  const effectiveBudget = input.reasoningBudgetTokens ?? bodyReasoningBudgetTokens;
   const reasoningWireFields = chatCompletionsReasoningFields(
     input.provider,
     purpose,
     thinkingMode,
     reasoningEffort,
+    effectiveBudget,
   );
   const payload = {
     ...rest,
@@ -82,7 +94,22 @@ function chatCompletionsReasoningFields(
   purpose: 'turn' | 'probe',
   thinkingMode: 'disabled' | undefined,
   reasoningEffort: CompletionBody['reasoning_effort'],
+  reasoningBudgetTokens?: number,
 ): Record<string, unknown> {
+  if (provider === 'strata') {
+    if (purpose === 'probe' || reasoningEffort === 'off') {
+      return { reasoning_effort: 'none' };
+    }
+    if (reasoningEffort === 'low' || reasoningEffort === 'medium' || reasoningEffort === 'high') {
+      return {
+        reasoning_effort: reasoningEffort,
+        ...(reasoningBudgetTokens === undefined
+          ? {}
+          : { reasoning_budget_tokens: reasoningBudgetTokens }),
+      };
+    }
+    return {};
+  }
   if (purpose === 'probe') {
     return thinkingMode === 'disabled' ? { thinking: { type: 'disabled' } } : {};
   }
@@ -97,7 +124,7 @@ function chatCompletionsReasoningFields(
   return thinkingMode === 'disabled' ? { thinking: { type: 'disabled' } } : {};
 }
 
-/** Adds the provider state kept for each tool call (and DeepSeek reasoning_content) of an assistant message. */
+/** Adds the provider state kept for each tool call (and DeepSeek/Strata reasoning_content) of an assistant message. */
 function withContinuationFields(
   message: Record<string, unknown>,
   extraContentFor: ((call: Record<string, unknown>) => unknown) | undefined,

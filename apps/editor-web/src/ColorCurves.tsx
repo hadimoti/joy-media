@@ -42,7 +42,7 @@ const LINE_TOLERANCE_PX = 10;
 const GRID_STEPS = [0.25, 0.5, 0.75];
 
 const CHANNEL_STROKE: Readonly<Record<ColorCurveChannel, string>> = {
-  rgb: '#e6e7ea',
+  rgb: '#e6e6e6',
   red: '#e66b70',
   green: '#65c988',
   blue: '#6e9fe8',

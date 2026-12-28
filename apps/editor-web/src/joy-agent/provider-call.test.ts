@@ -6,6 +6,7 @@ describe('sessionProviderFor', () => {
     expect(sessionProviderFor('openrouter')).toBe('openrouter');
     expect(sessionProviderFor('openai-compatible')).toBe('openai-compatible');
     expect(sessionProviderFor('custom')).toBe('openai-compatible');
+    expect(sessionProviderFor('strata')).toBe('openai-compatible');
     // A registry provider runs on the chat session; the broker decides the endpoint.
     expect(sessionProviderFor('claude')).toBe('openai-compatible');
     expect(sessionProviderFor('kimi')).toBe('openai-compatible');

@@ -8,6 +8,8 @@ Complete reference for external coding agents connecting to JOY Media's local st
 joy-media mcp [--projects-root <dir>] [--output-root <dir>] [--sqlite-path <file>]
 ```
 
+- **Windows space-safe spawning:** When installed under a path with spaces (e.g. `C:\Users\...\JOY Media\bin\`), prefer invoking `bin\joy-cli-node.exe "<install>\resources\app\cli\joy-media-bundle.mjs" ...` with `shell: false`, or `powershell.exe -NoProfile -File "<install>\bin\joy-media.ps1" ...`, or `cmd.exe /d /s /c ""...\bin\joy-media.cmd" ..."` with `windowsVerbatimArguments: true` (naive `cmd.exe /c` strips outer quotes when both launcher path and arguments contain spaces).
+
 - **CLI flags & env fallbacks:**
   - `--projects-root <dir>` (env `JOY_MCP_PROJECTS_ROOT`): comma/semicolon-separated confined root directories for `.joyproj` folder access. Defaults to the directory containing `--sqlite-path`.
   - `--output-root <dir>` (env `JOY_MCP_OUTPUT_ROOT`): comma/semicolon-separated confined root directories for `joy_render` outputs. Defaults to `<dirname(sqlitePath)>/mcp-outputs`.
@@ -34,7 +36,7 @@ Read-only capability discovery.
 Read-only project head lookup (uses `?immutable=1` read-only SQLite for `.joyproj` folders).
 
 - **Arguments:** `{ projectId?: string, projectPath?: string }` (`oneOf` `projectId` or `projectPath`; `projectPath` must stay inside `allowedProjectRoots` with zero symlinks/junctions or `..` segments).
-- **Returns:** `{ ok: true, projectId, title, revision, sourceKind, summary: { width, height, fps, durationUs, tracksCount, clipsCount, captionsCount, scenesCount, assetsCount, visualObjectsCount } }`
+- **Returns:** `{ ok: true, projectId, title, revision, sourceKind, summary: { width, height, fps, durationUs, tracksCount, visualTracksCount, audioTracksCount, clipsCount, captionsCount, scenesCount, assetsCount, visualObjectsCount } }` (`tracksCount === tracks.length`, covering both visual and audio tracks).
 
 ### 3. `joy_project_inspect`
 
@@ -73,11 +75,37 @@ CAS-guarded, idempotent single-operation edit.
   ```
 - **Notes:** Optional `id` and `dependsOn: []` (must be empty for single-op MCP calls) are defaulted if omitted.
 - **Returns:** `{ ok: true, projectId, previousRevision, revision, receiptId, operationKind, assetId?, clipId?, trackId?, sourceSha256?, attributionTracked?, attribution?, replayed }`
-- **Supported `operation.kind` values (20 verified kinds):**
+- **Supported `operation.kind` values (21 verified kinds):**
   - Timeline: `timeline.trimClip` (`compositionId, trackId, clipId, newStartUs, newEndUs`), `timeline.splitClip` (`compositionId, trackId, clipId, atUs`), `timeline.moveClip` (`compositionId, sourceTrackId, targetTrackId, clipId, newStartUs`), `timeline.removeClip` (`compositionId, trackId, clipId`), `timeline.insertExistingAsset` (`compositionId, targetTrackId, assetId, startUs, durationUs`)
   - Stock media (fused download, `.joyproj` stage, and placement): `stock.importAndPlace` (`stockId, trackId?, startUs?, durationUs?`) — returns `assetId`, `clipId`, `trackId`, `sourceSha256`, `attributionTracked?`, and `attribution` (`{ provider, author, authorUrl?, sourceUrl? }`)
-  - Text: `text.insertTemplate` (`templateId, content, startUs, durationUs, placementPreset`), `text.setContent` (`objectId, content`), `text.setTemplate` (`objectId, templateId`)
+  - Text:
+    - `text.insertTemplate` (`templateId, content, startUs, durationUs, placementPreset: "center" | "top" | "upper" | "bottom" | "lower-third"`, plus optional `fontFamily, fontWeight (100..900), fontSizePx (8..512), color (#RGB|#RRGGBB), maxWidthPx (16..8192), shadow | textShadow ({ color, offsetX, offsetY, blurPx, opacity }), accentWord, accentColor, highlightSpans: [{ word, color } | { start, end, color }]`)
+    - `text.setContent` (`objectId, content`)
+    - `text.setTemplate` (`objectId, templateId`)
+    - `text.setStyle` (`objectId`, plus any of `fontFamily, fontWeight, fontSizePx, color, maxWidthPx, shadow | textShadow, accentWord, accentColor, highlightSpans`)
   - Motion: `motion.setKeyframe` (`binding, key`), `motion.removeKeyframe` (`binding, timeUs`)
+    - Exact canonical `motion.setKeyframe` payload:
+      ```json
+      {
+        "kind": "motion.setKeyframe",
+        "binding": {
+          "ownerKind": "visual-object",
+          "ownerId": "<object-id>",
+          "propertyId": "opacity",
+          "timeDomain": "composition"
+        },
+        "key": {
+          "kind": "scalar",
+          "timeUs": 0,
+          "value": 0,
+          "interpolation": "linear"
+        }
+      }
+      ```
+      - `binding.propertyId`: `"opacity"`, `"x"`, `"y"`, `"scaleX"`, `"scaleY"`, or `"rotationDeg"`. (Unambiguous shorthand `{ objectId, property }` is also normalized to `{ ownerKind: "visual-object", ownerId, propertyId, timeDomain: "composition" }`.)
+      - `binding.ownerRef`: optional alternative to `ownerId` (`{ kind: "visual-object", ref: "<ref>" }`).
+      - `key.kind`: `"scalar" | "angle" | "hue"`; `key.interpolation`: `"hold" | "linear" | "eased" | "bezier"` (optional `bezier: { x1, y1, x2, y2 }`).
+    - Exact canonical `motion.removeKeyframe` payload: `{ kind: "motion.removeKeyframe", binding: { ownerKind, ownerId, propertyId, timeDomain }, timeUs }`.
   - Captions: `caption.setSegmentText` (`captionClipId, segmentId, text`), `caption.setSegmentTiming` (`captionClipId, segmentId, startUs, endUs`), `caption.setTemplate` (`captionClipId, templateId`), `caption.setBurnIn` (`enabled`)
   - Transitions: `transition.addAtJunction` (`outgoingClipId, incomingClipId, transitionId, durationUs`), `transition.remove` (`transitionId`)
   - 3D Scene placement (fused single-revision): `scene.importAndPlace` (`targetTrack, glbPath|scultaSource, startUs, durationUs, camera?, lighting?, take?`), `scene.placeScene` (`sceneId, targetTrack, startUs, durationUs`), `scene.placePreset` (`presetId, targetTrack, startUs, durationUs, camera?, lighting?`)
@@ -105,7 +133,7 @@ CAS-guarded, path-confined offline render.
     "async": false
   }
   ```
-- **Allowed `preset` / `format`:** `png`, `rgba`, `mp4`, `prores`, `headless-png`, `headless-mp4`, `workprint` (synchronous zero-poll QC bundle with `quality`: `"standard"` | `"960x540"`, `rate`, `proofFrameIndex`, `strictRange`), and `master` (async submit; call `joy_render` with `{ projectId, deliver: true, jobId, maxWaitMs? }` once to collect the decoded delivery receipt).
+- **Allowed `preset` / `format`:** `png`, `rgba`, `mp4`, `prores`, `headless-png`, `headless-mp4`, `workprint` (synchronous zero-poll QC bundle with `quality`: `"standard"` | `"960x540"`, `rate`, `proofFrameIndex`, `strictRange`), and `master` (async submit; call `joy_render` with `{ projectId, deliver: true, jobId, maxWaitMs? }` once to collect the decoded delivery receipt — `expectedRevision`, `idempotencyKey`, and `outputPath` are optional when `deliver: true` and `jobId` are supplied, while remaining required when submitting a new render job).
 - **Confinement:** `outputPath` must reside inside `allowedOutputRoots`, never contain symlinks/junctions or `..`, and never target inside a `.joyproj` folder.
 - **Returns:** `{ ok: true, jobId, status: "running" | "completed", projectId, revision, preset, format, outputPath, bytes?, sha256?, workprintPath?, contactSheetPath?, seamFrames?, textCrops?, proofFrame?, audioPeakDb?, excerptOnly?, replayed }`
 

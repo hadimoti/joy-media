@@ -189,10 +189,17 @@ test('an upgraded install can reselect its previous library and restore its cata
   await expect
     .poll(() => page.evaluate(() => window.__JOY_ASSET_UPGRADE_FIXTURE__?.catalogReads))
     .toContain('fixture-assets/previous-library');
-  const cards = page.locator('.asset-card[data-asset-id]');
-  await expect(cards).toHaveCount(2);
-  await expect(cards.locator('.asset-card-name')).toHaveText(['ambience.wav', 'cover.png']);
-  const media = cards.filter({ hasText: 'cover.png' }).locator('.asset-card-media');
+  const categoryTabs = page.getByRole('tablist', { name: 'Assets sections' });
+  await categoryTabs.getByRole('tab', { name: /^Audio/ }).click();
+  const audioCards = page.locator('.asset-card[data-asset-id]');
+  await expect(audioCards).toHaveCount(1);
+  await expect(audioCards.locator('.asset-card-name')).toHaveText(['ambience.wav']);
+
+  await categoryTabs.getByRole('tab', { name: /^Images/ }).click();
+  const imageCards = page.locator('.asset-card[data-asset-id]');
+  await expect(imageCards).toHaveCount(1);
+  await expect(imageCards.locator('.asset-card-name')).toHaveText(['cover.png']);
+  const media = imageCards.filter({ hasText: 'cover.png' }).locator('.asset-card-media');
   await media.scrollIntoViewIfNeeded();
   await expect(media).toHaveAttribute('data-source', 'opfs');
   await expect

@@ -4,6 +4,7 @@ import {
   existsSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   writeFileSync,
@@ -11,14 +12,17 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import {
   ScenePlacementError,
   type ScenePlacementCameraSpec,
   type ScenePlacementLightingSpec,
 } from '@joy-media/commands';
 import {
+  PREPARED_EDIT_POLICY,
   readSavedProjectHead,
   SqliteProjectHeadStore,
+  StaleProjectHeadError,
   withProjectFolderOperation,
 } from '@joy-media/project-persistence/desktop';
 import {
@@ -30,12 +34,15 @@ import {
   parseGlbBinary,
   resolveSceneResources,
   SCENE_TEXTURE_SLOTS,
+  validateAgentHtmlScenes,
   validateSceneDocumentV1,
+  type AgentHtmlSceneRecordV1,
   type JoyProjectV1,
   type JsonValue,
   type SceneDocumentV1,
   type SceneInvalidResourceRef,
   type SceneResourceResolutionReport,
+  type VisualObjectV1,
 } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { MAX_SCULTA_SOURCE_BYTES } from '../scene-sidecar/local-runner.js';
@@ -49,6 +56,7 @@ import {
   usageFailure,
 } from '../utils/project-loader.js';
 import {
+  ensureSceneReceiptTables,
   executeScenePlacementWithIntakeStore,
   precheckScenePlacementReplayOrRevision,
   readConfinedTextFile,
@@ -57,6 +65,7 @@ import {
   SceneRevisionConflictFailure,
   type ScenePlacementOperationSpec,
 } from './scene-intake-store.js';
+import { resolveSkillsSourceDir } from './skills-cmd.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
@@ -1028,12 +1037,1022 @@ async function runScenePlacementCli(
   }
 }
 
+const MAX_HTML_SCENE_FILES = 64;
+const MAX_HTML_SCENE_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_HTML_SCENE_TOTAL_BYTES = 8 * 1024 * 1024;
+const JOY_MCP_MAX_UNDO_DEPTH = 32;
+const URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]{1,}:/u;
+
+type ValidateSceneTargetResult = {
+  readonly exitCode: 0 | 1 | 2;
+  readonly payload: Record<string, unknown>;
+};
+
+type ValidateSceneTargetFn = (targetPath: string) => ValidateSceneTargetResult;
+
+async function loadValidateSceneTarget(): Promise<ValidateSceneTargetFn> {
+  const skillsSourceDir = resolveSkillsSourceDir();
+  const validatorPath = path.join(
+    skillsSourceDir,
+    'joy-media-desktop',
+    'scripts',
+    'validate-scene.mjs',
+  );
+  if (!existsSync(validatorPath)) {
+    throw new CommandFailure(
+      'SCENE_VALIDATOR_NOT_FOUND',
+      `Shipped scene validator script not found at "${validatorPath}".`,
+      1,
+    );
+  }
+  const validatorUrl = pathToFileURL(validatorPath).href;
+  const mod = (await import(validatorUrl)) as { validateSceneTarget?: ValidateSceneTargetFn };
+  if (typeof mod.validateSceneTarget !== 'function') {
+    throw new CommandFailure(
+      'SCENE_VALIDATOR_INVALID',
+      'Shipped validate-scene.mjs does not export validateSceneTarget.',
+      1,
+    );
+  }
+  return mod.validateSceneTarget;
+}
+
+function stableJsonForDigest(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableJsonForDigest(item)).join(',')}]`;
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec)
+    .filter((k) => rec[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonForDigest(rec[k])}`).join(',')}}`;
+}
+
+function isInsideCanonicalRoot(candidatePath: string, canonicalRoot: string): boolean {
+  const normRoot = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+  const normCand = process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath;
+  if (normCand === normRoot) return true;
+  const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+  return normCand.startsWith(prefix);
+}
+
+function assertLexicallySafeHtmlSourcePath(rawPath: string): void {
+  if (rawPath.trim().length === 0 || rawPath.length > 4096) {
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'Scene source path must be a non-empty path <= 4096 characters.',
+      2,
+    );
+  }
+  if (rawPath.includes('\0') || /[\r\n]/u.test(rawPath)) {
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'Scene source path contains forbidden control characters.',
+      2,
+    );
+  }
+  if (
+    rawPath.startsWith('\\\\') ||
+    rawPath.startsWith('//') ||
+    /^\\\\[?.][\\/]/u.test(rawPath) ||
+    /^\/\/[?.]\//u.test(rawPath)
+  ) {
+    throw new CommandFailure('SCENE_PATH_UNSAFE', 'UNC and device paths are not permitted.', 2);
+  }
+  if (/^[A-Za-z]:(?![\\/])/u.test(rawPath)) {
+    throw new CommandFailure('SCENE_PATH_UNSAFE', 'Drive-relative paths are not permitted.', 2);
+  }
+  if (URI_SCHEME_RE.test(rawPath) && !/^[A-Za-z]:[\\/]/u.test(rawPath)) {
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'Remote URLs and URI schemes are not permitted for scene write-html.',
+      2,
+    );
+  }
+  if (rawPath.split(/[\\/]+/u).some((segment) => segment === '..')) {
+    throw new CommandFailure(
+      'SCENE_PATH_UNSAFE',
+      'Path traversal ("..") is not permitted in scene source paths.',
+      2,
+    );
+  }
+}
+
+function assertNoSymlinksAlongPathStrict(resolvedTarget: string): string {
+  const root = path.parse(resolvedTarget).root;
+  const rel = path.relative(root, resolvedTarget);
+  const parts = rel.split(/[\\/]+/u).filter(Boolean);
+  let cursor = root;
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    let st;
+    try {
+      st = lstatSync(cursor);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      throw new CommandFailure(
+        code === 'ENOENT' ? 'INPUT_UNREADABLE' : 'SCENE_PATH_UNSAFE',
+        `Scene source path could not be accessed (${code ?? 'IO'}).`,
+        2,
+      );
+    }
+    if (st.isSymbolicLink()) {
+      throw new CommandFailure(
+        'SCENE_PATH_UNSAFE',
+        `Symlinks and junctions are not permitted along scene source path "${cursor}".`,
+        2,
+      );
+    }
+  }
+  return realpathSync.native(resolvedTarget);
+}
+
+interface LoadedHtmlSceneSource {
+  readonly entryPath: string;
+  readonly inlineFiles: Readonly<Record<string, string>>;
+  readonly metadata: {
+    readonly id?: string | undefined;
+    readonly title?: string | undefined;
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly fps?: number | undefined;
+    readonly durationUs?: number | undefined;
+    readonly transparentBackground?: boolean | undefined;
+  };
+}
+
+function loadConfinedHtmlSceneSource(
+  rawSourcePath: string,
+  allowedRoot?: string,
+): { readonly canonicalPath: string; readonly loaded: LoadedHtmlSceneSource } {
+  assertLexicallySafeHtmlSourcePath(rawSourcePath);
+  const resolvedSource = path.resolve(rawSourcePath);
+  const canonicalPath = assertNoSymlinksAlongPathStrict(resolvedSource);
+
+  if (allowedRoot !== undefined) {
+    const canonicalRoot = realpathSync.native(path.resolve(allowedRoot));
+    if (!isInsideCanonicalRoot(canonicalPath, canonicalRoot)) {
+      throw new CommandFailure(
+        'SCENE_PATH_CONFINEMENT_VIOLATION',
+        'Scene source path escapes allowed --projects-root confinement.',
+        2,
+      );
+    }
+  }
+
+  const st = lstatSync(canonicalPath);
+  if (st.isFile()) {
+    if (st.size > MAX_HTML_SCENE_FILE_BYTES) {
+      throw new CommandFailure(
+        'SCENE_HTML_INVALID',
+        `Scene entry HTML exceeds maximum size (${MAX_HTML_SCENE_FILE_BYTES} bytes).`,
+        2,
+      );
+    }
+    const html = readFileSync(canonicalPath, 'utf8');
+    return {
+      canonicalPath,
+      loaded: {
+        entryPath: 'index.html',
+        inlineFiles: { 'index.html': html },
+        metadata: {},
+      },
+    };
+  }
+
+  if (!st.isDirectory()) {
+    throw new CommandFailure(
+      'INPUT_UNREADABLE',
+      'Scene source must be a regular HTML file or scene directory.',
+      2,
+    );
+  }
+
+  let entryPath = 'index.html';
+  let metadata: LoadedHtmlSceneSource['metadata'] = {};
+  const manifestPath = path.join(canonicalPath, 'scene.json');
+  if (existsSync(manifestPath)) {
+    const manifestStat = lstatSync(manifestPath);
+    if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+      throw new CommandFailure(
+        'SCENE_PATH_UNSAFE',
+        'scene.json must be a regular non-symlink file.',
+        2,
+      );
+    }
+    if (manifestStat.size > MAX_HTML_SCENE_FILE_BYTES) {
+      throw new CommandFailure('SCENE_HTML_INVALID', 'scene.json exceeds maximum file size.', 2);
+    }
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    const rawEntry =
+      typeof parsed.entryPath === 'string'
+        ? parsed.entryPath
+        : typeof parsed.entry === 'string'
+          ? parsed.entry
+          : undefined;
+    if (rawEntry !== undefined && rawEntry.trim().length > 0) {
+      entryPath = rawEntry.replace(/^\.\//u, '');
+    }
+    const viewport = record(parsed.viewport);
+    metadata = {
+      ...(typeof parsed.id === 'string' ? { id: parsed.id } : {}),
+      ...(typeof parsed.title === 'string' ? { title: parsed.title } : {}),
+      ...(typeof parsed.width === 'number'
+        ? { width: parsed.width }
+        : typeof viewport?.width === 'number'
+          ? { width: viewport.width }
+          : {}),
+      ...(typeof parsed.height === 'number'
+        ? { height: parsed.height }
+        : typeof viewport?.height === 'number'
+          ? { height: viewport.height }
+          : {}),
+      ...(typeof parsed.fps === 'number' ? { fps: parsed.fps } : {}),
+      ...(typeof parsed.durationUs === 'number' ? { durationUs: parsed.durationUs } : {}),
+      ...(typeof parsed.transparentBackground === 'boolean'
+        ? { transparentBackground: parsed.transparentBackground }
+        : typeof parsed.transparent === 'boolean'
+          ? { transparentBackground: parsed.transparent }
+          : {}),
+    };
+  }
+
+  const inlineFiles: Record<string, string> = {};
+  let totalBytes = 0;
+  let fileCount = 0;
+
+  const walkDir = (dirPath: string, relPrefix: string): void => {
+    const entries = readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    for (const entry of entries) {
+      const fullPath = path.join(dirPath, entry.name);
+      const entryStat = lstatSync(fullPath);
+      if (entryStat.isSymbolicLink()) {
+        throw new CommandFailure(
+          'SCENE_PATH_UNSAFE',
+          `Symlink or junction refused inside scene directory: "${entry.name}".`,
+          2,
+        );
+      }
+      const realFull = realpathSync.native(fullPath);
+      if (!isInsideCanonicalRoot(realFull, canonicalPath)) {
+        throw new CommandFailure(
+          'SCENE_PATH_CONFINEMENT_VIOLATION',
+          `Scene sidecar "${entry.name}" resolves outside scene root.`,
+          2,
+        );
+      }
+      const relPosix = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
+      if (entryStat.isDirectory()) {
+        walkDir(fullPath, relPosix);
+        continue;
+      }
+      if (!entryStat.isFile()) {
+        throw new CommandFailure(
+          'SCENE_PATH_UNSAFE',
+          `Unsupported non-regular entry "${relPosix}" in scene directory.`,
+          2,
+        );
+      }
+      if (relPosix === 'scene.json') continue;
+      fileCount += 1;
+      if (fileCount > MAX_HTML_SCENE_FILES) {
+        throw new CommandFailure(
+          'SCENE_HTML_INVALID',
+          `Scene directory exceeds maximum of ${MAX_HTML_SCENE_FILES} inline files.`,
+          2,
+        );
+      }
+      if (entryStat.size > MAX_HTML_SCENE_FILE_BYTES) {
+        throw new CommandFailure(
+          'SCENE_HTML_INVALID',
+          `Scene file "${relPosix}" exceeds maximum size (${MAX_HTML_SCENE_FILE_BYTES} bytes).`,
+          2,
+        );
+      }
+      const text = readFileSync(fullPath, 'utf8');
+      const byteLen = Buffer.byteLength(text, 'utf8');
+      totalBytes += byteLen;
+      if (totalBytes > MAX_HTML_SCENE_TOTAL_BYTES) {
+        throw new CommandFailure(
+          'SCENE_HTML_INVALID',
+          `Total HTML scene sidecar size exceeds maximum (${MAX_HTML_SCENE_TOTAL_BYTES} bytes).`,
+          2,
+        );
+      }
+      inlineFiles[relPosix] = text;
+    }
+  };
+
+  walkDir(canonicalPath, '');
+  const entryContent = inlineFiles[entryPath];
+  if (entryContent === undefined || entryContent.trim().length === 0) {
+    throw new CommandFailure(
+      'SCENE_HTML_INVALID',
+      `Entry HTML "${entryPath}" was not found or is empty in scene directory.`,
+      2,
+    );
+  }
+
+  return {
+    canonicalPath,
+    loaded: {
+      entryPath,
+      inlineFiles,
+      metadata,
+    },
+  };
+}
+
+interface HtmlSceneWriteReceipt {
+  readonly schemaVersion: 1;
+  readonly kind: 'scene-write-html';
+  readonly operationKind: 'scene.writeHtml';
+  readonly projectId: string;
+  readonly previousRevision: string;
+  readonly revision: string;
+  readonly receiptId: string;
+  readonly sceneId: string;
+  readonly title: string;
+  readonly entryPath: string;
+  readonly fileCount: number;
+  readonly contentRevision: number;
+  readonly placed: boolean;
+  readonly trackId?: string;
+  readonly clipId?: string;
+  readonly objectId?: string;
+  readonly startUs?: number;
+  readonly durationUs: number;
+  readonly replayed: boolean;
+}
+
+function executeHtmlSceneWriteWithStore(input: {
+  readonly projectId: string;
+  readonly store: SqliteProjectHeadStore;
+  readonly headDb: DatabaseSync;
+  readonly idempotencyKey: string;
+  readonly expectedRevision: string;
+  readonly loaded: LoadedHtmlSceneSource;
+  readonly sceneId?: string;
+  readonly title?: string;
+  readonly track?: string;
+  readonly startUs: number;
+  readonly durationUsOverride?: number;
+  readonly widthOverride?: number;
+  readonly heightOverride?: number;
+  readonly fpsOverride?: number;
+  readonly placeOnTimeline: boolean;
+}): HtmlSceneWriteReceipt {
+  ensureSceneReceiptTables(input.headDb);
+  const toolName = 'cli_scene_write-html';
+
+  const idPrefix =
+    input.idempotencyKey.replace(/[^A-Za-z0-9_-]/gu, '').slice(-8) ||
+    createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 8);
+  const resolvedSceneId = input.sceneId ?? input.loaded.metadata.id ?? `scene-${idPrefix}`;
+  if (!SCENE_ID.test(resolvedSceneId)) {
+    throw usageFailure(
+      'Use a valid --scene-id containing 1–128 letters, digits, dots, underscores or hyphens.',
+    );
+  }
+  const resolvedTitle = (input.title ?? input.loaded.metadata.title ?? resolvedSceneId).trim();
+  if (resolvedTitle.length === 0 || resolvedTitle.length > 200) {
+    throw usageFailure('--name must be 1–200 characters.');
+  }
+
+  const inlineFilesDigest = createHash('sha256')
+    .update(stableJsonForDigest(input.loaded.inlineFiles), 'utf8')
+    .digest('hex');
+
+  const requestDigest = createHash('sha256')
+    .update(
+      stableJsonForDigest({
+        expectedRevision: input.expectedRevision,
+        sceneId: resolvedSceneId,
+        title: resolvedTitle,
+        entryPath: input.loaded.entryPath,
+        inlineFilesDigest,
+        track: input.track,
+        startUs: input.startUs,
+        durationUsOverride: input.durationUsOverride,
+        widthOverride: input.widthOverride,
+        heightOverride: input.heightOverride,
+        fpsOverride: input.fpsOverride,
+        placeOnTimeline: input.placeOnTimeline,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+
+  const existingRow = input.headDb
+    .prepare(
+      `SELECT request_digest, receipt_json FROM mcp_operation_receipts
+       WHERE project_id = ? AND tool_name = ? AND idempotency_key = ?`,
+    )
+    .get(input.projectId, toolName, input.idempotencyKey) as
+    { readonly request_digest: string; readonly receipt_json: string } | undefined;
+
+  if (existingRow !== undefined) {
+    if (existingRow.request_digest !== requestDigest) {
+      throw new SceneIdempotencyConflictFailure(
+        `idempotencyKey "${input.idempotencyKey}" was already used with different scene write-html arguments.`,
+      );
+    }
+    const prior = JSON.parse(existingRow.receipt_json) as HtmlSceneWriteReceipt;
+    return { ...prior, replayed: true };
+  }
+
+  const head = input.store.readHead(input.projectId);
+  if (head === undefined) {
+    throw new CommandFailure(
+      'PROJECT_HEAD_NOT_FOUND',
+      `Project "${input.projectId}" was not found.`,
+    );
+  }
+  if (head.revision !== input.expectedRevision) {
+    throw new SceneRevisionConflictFailure(
+      input.expectedRevision,
+      head.revision,
+      `Expected revision "${input.expectedRevision}", but current saved revision is "${head.revision}".`,
+    );
+  }
+
+  const baseBundleJson = JSON.stringify(head.bundle);
+  const nextBundle = structuredClone(head.bundle);
+  const visual = nextBundle.visual as unknown as Record<string, unknown>;
+  const timeline = nextBundle.timeline as unknown as Record<string, unknown>;
+  const rootCompId = nextBundle.visual.rootCompositionId;
+  const visComp = nextBundle.visual.compositions[rootCompId];
+
+  const existingAgentScenes = ((
+    nextBundle.visual as JoyProjectV1 & {
+      readonly agentHtmlScenes?: Record<string, AgentHtmlSceneRecordV1>;
+    }
+  ).agentHtmlScenes ?? {}) as Record<string, AgentHtmlSceneRecordV1>;
+  const priorScene = existingAgentScenes[resolvedSceneId];
+
+  const compFps =
+    visComp !== undefined && visComp.frameRate.den > 0
+      ? visComp.frameRate.num / visComp.frameRate.den
+      : 30;
+  const width =
+    input.widthOverride ??
+    input.loaded.metadata.width ??
+    priorScene?.width ??
+    visComp?.width ??
+    1920;
+  const height =
+    input.heightOverride ??
+    input.loaded.metadata.height ??
+    priorScene?.height ??
+    visComp?.height ??
+    1080;
+  const fps = input.fpsOverride ?? input.loaded.metadata.fps ?? priorScene?.fps ?? compFps;
+  const durationUs =
+    input.durationUsOverride ??
+    input.loaded.metadata.durationUs ??
+    priorScene?.durationUs ??
+    visComp?.durationUs ??
+    5_000_000;
+  const transparentBackground =
+    input.loaded.metadata.transparentBackground ?? priorScene?.transparentBackground ?? false;
+  const contentRevision =
+    priorScene !== undefined && Number.isSafeInteger(priorScene.contentRevision)
+      ? priorScene.contentRevision + 1
+      : 1;
+  const nowIso = new Date().toISOString();
+
+  const sceneRecord: AgentHtmlSceneRecordV1 = {
+    id: resolvedSceneId,
+    title: resolvedTitle,
+    runtime: 'openfilm-0.1',
+    entryPath: input.loaded.entryPath,
+    inlineFiles: { ...input.loaded.inlineFiles },
+    width,
+    height,
+    fps,
+    durationUs,
+    transparentBackground,
+    contentRevision,
+    updatedAtIso: nowIso,
+  };
+
+  const schemaDiagnostics = validateAgentHtmlScenes({ [resolvedSceneId]: sceneRecord });
+  if (schemaDiagnostics.length > 0) {
+    throw new CommandFailure(
+      'SCENE_HTML_INVALID',
+      schemaDiagnostics.map((d) => `${d.path}: ${d.message}`).join('; '),
+      2,
+    );
+  }
+
+  visual.agentHtmlScenes = {
+    ...existingAgentScenes,
+    [resolvedSceneId]: sceneRecord,
+  };
+
+  let placedTrackId: string | undefined;
+  let placedClipId: string | undefined;
+  let placedObjectId: string | undefined;
+
+  if (input.placeOnTimeline) {
+    const tlCompositions = (timeline.compositions ?? {}) as Record<string, Record<string, unknown>>;
+    const visCompositions = (visual.compositions ?? {}) as Record<string, Record<string, unknown>>;
+    const tlCompRec = tlCompositions[nextBundle.timeline.rootCompositionId];
+    const visCompRec = visCompositions[rootCompId];
+    const tlTracks = Array.isArray(tlCompRec?.tracks)
+      ? (tlCompRec.tracks as Array<Record<string, unknown>>)
+      : [];
+    const visTracks = Array.isArray(visCompRec?.tracks)
+      ? (visCompRec.tracks as Array<Record<string, unknown>>)
+      : [];
+    const isAudioTrack = (track: Record<string, unknown>) =>
+      track.family === 'audio' || track.kind === 'audio';
+
+    const requestedTrack =
+      input.track !== undefined && input.track.trim().length > 0 ? input.track.trim() : undefined;
+    let targetTlTrack: Record<string, unknown> | undefined;
+    if (requestedTrack === 'new-visual-track') {
+      targetTlTrack = undefined;
+    } else if (requestedTrack !== undefined) {
+      targetTlTrack = tlTracks.find((t) => t.id === requestedTrack);
+      if (targetTlTrack !== undefined && isAudioTrack(targetTlTrack)) {
+        throw new CommandFailure(
+          'SCENE_TRACK_INVALID',
+          `Target track "${requestedTrack}" is an audio track; HTML scenes require a visual track.`,
+          2,
+        );
+      }
+    } else {
+      targetTlTrack = tlTracks.find((t) => !isAudioTrack(t));
+    }
+
+    if (targetTlTrack === undefined) {
+      const visualCount = tlTracks.filter((t) => !isAudioTrack(t)).length;
+      const maxVisualOrder = tlTracks.reduce((max, t) => {
+        if (isAudioTrack(t)) return max;
+        const ord = typeof t.order === 'number' && Number.isSafeInteger(t.order) ? t.order : -1;
+        return Math.max(max, ord);
+      }, -1);
+      const createdTrackId =
+        requestedTrack !== undefined && requestedTrack !== 'new-visual-track'
+          ? requestedTrack
+          : `track-scene-${idPrefix}`;
+      const newTrack: Record<string, unknown> = {
+        id: createdTrackId,
+        kind: 'video',
+        family: 'visual',
+        name: `V${visualCount + 1}`,
+        order: maxVisualOrder + 1,
+        enabled: true,
+        locked: false,
+        clips: [],
+      };
+      tlTracks.push(newTrack);
+      if (tlCompRec !== undefined) tlCompRec.tracks = tlTracks;
+      if (visCompRec !== undefined) {
+        visTracks.push({ ...newTrack, clips: [] });
+        visCompRec.tracks = visTracks;
+      }
+      const deck = record(visual.timelineTrackDeck);
+      if (deck !== undefined && Array.isArray(deck.rows)) {
+        (deck.rows as Array<Record<string, unknown>>).push({
+          compositionId: rootCompId,
+          trackId: createdTrackId,
+          family: 'visual',
+          name: `V${visualCount + 1}`,
+          order: maxVisualOrder + 1,
+          enabled: true,
+          locked: false,
+        });
+      }
+      targetTlTrack = newTrack;
+    }
+
+    const targetTrackId = String(targetTlTrack.id);
+    const targetVisTrack = visTracks.find((t) => t.id === targetTrackId);
+    const clipId = `clip-scene-${idPrefix}`;
+    const objectId = `obj-scene-${idPrefix}`;
+    const assetId = `scene-asset-${resolvedSceneId.replace(/[^A-Za-z0-9._-]/gu, '-')}`;
+    const entryHtml = input.loaded.inlineFiles[input.loaded.entryPath] ?? '';
+
+    const assets = (visual.assets ?? {}) as Record<string, unknown>;
+    if (!Object.hasOwn(assets, assetId)) {
+      assets[assetId] = {
+        id: assetId,
+        kind: 'other',
+        displayName: resolvedTitle,
+        mimeType: 'text/html',
+        bytes: Buffer.byteLength(entryHtml, 'utf8'),
+        sha256: createHash('sha256').update(entryHtml, 'utf8').digest('hex'),
+      };
+      visual.assets = assets;
+    }
+
+    const visualObjects = (visual.visualObjects ?? {}) as Record<string, VisualObjectV1>;
+    visualObjects[objectId] = {
+      id: objectId,
+      kind: 'html-scene',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      agentSceneId: resolvedSceneId,
+    };
+    visual.visualObjects = visualObjects;
+
+    const tlClip = {
+      id: clipId,
+      kind: 'video',
+      assetId,
+      startUs: input.startUs,
+      durationUs,
+      sourceInUs: 0,
+    };
+    if (!Array.isArray(targetTlTrack.clips)) targetTlTrack.clips = [];
+    (targetTlTrack.clips as unknown[]).push(tlClip);
+    if (targetVisTrack !== undefined) {
+      if (!Array.isArray(targetVisTrack.clips)) targetVisTrack.clips = [];
+      (targetVisTrack.clips as unknown[]).push({ ...tlClip });
+    }
+
+    const pluginData = (visual.pluginData ?? {}) as Record<string, unknown>;
+    const clipObjects = (record(pluginData['joy.clipObjects']) ?? {}) as Record<string, unknown>;
+    clipObjects[clipId] = objectId;
+    pluginData['joy.clipObjects'] = clipObjects;
+
+    const elementKinds = (record(pluginData['joy.timelineElementKinds']) ?? {}) as Record<
+      string,
+      unknown
+    >;
+    elementKinds[clipId] = 'html-scene';
+    pluginData['joy.timelineElementKinds'] = elementKinds;
+    visual.pluginData = pluginData;
+
+    const universal = record(visual.universalTimeline);
+    if (universal !== undefined && Array.isArray(universal.items)) {
+      const items = universal.items as Array<Record<string, unknown>>;
+      items.push({
+        id: clipId,
+        compositionId: rootCompId,
+        trackId: targetTrackId,
+        elementKind: 'html-scene',
+        startUs: input.startUs,
+        durationUs,
+        source: { kind: 'object', id: objectId },
+        withinTrackOrder: items.filter((item) => item.trackId === targetTrackId).length,
+      });
+    }
+
+    const endUs = input.startUs + durationUs;
+    if (
+      tlCompRec !== undefined &&
+      (typeof tlCompRec.durationUs !== 'number' || tlCompRec.durationUs < endUs)
+    ) {
+      tlCompRec.durationUs = endUs;
+    }
+    if (
+      visCompRec !== undefined &&
+      (typeof visCompRec.durationUs !== 'number' || visCompRec.durationUs < endUs)
+    ) {
+      visCompRec.durationUs = endUs;
+    }
+
+    placedTrackId = targetTrackId;
+    placedClipId = clipId;
+    placedObjectId = objectId;
+  }
+
+  visual.updatedAt = nowIso;
+
+  let receiptOut: HtmlSceneWriteReceipt | undefined;
+  try {
+    const committed = input.store.commitWithUndo(
+      {
+        projectId: input.projectId,
+        requestKey: `${toolName}:${input.idempotencyKey}`,
+        expectedRevision: input.expectedRevision,
+        bundle: nextBundle,
+        policyDigest: PREPARED_EDIT_POLICY,
+        operationDigest: requestDigest,
+      },
+      undefined,
+      undefined,
+      (txDb) => {
+        const row = txDb
+          .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+          .get(input.projectId) as { readonly revision: string } | undefined;
+        const resultingRevision = row?.revision ?? '';
+        const receipt: HtmlSceneWriteReceipt = {
+          schemaVersion: 1,
+          kind: 'scene-write-html',
+          operationKind: 'scene.writeHtml',
+          projectId: input.projectId,
+          previousRevision: input.expectedRevision,
+          revision: resultingRevision,
+          receiptId: `rcpt-${resultingRevision}`,
+          sceneId: resolvedSceneId,
+          title: resolvedTitle,
+          entryPath: input.loaded.entryPath,
+          fileCount: Object.keys(input.loaded.inlineFiles).length,
+          contentRevision,
+          placed: input.placeOnTimeline,
+          ...(placedTrackId === undefined ? {} : { trackId: placedTrackId }),
+          ...(placedClipId === undefined ? {} : { clipId: placedClipId }),
+          ...(placedObjectId === undefined ? {} : { objectId: placedObjectId }),
+          ...(input.placeOnTimeline ? { startUs: input.startUs } : {}),
+          durationUs,
+          replayed: false,
+        };
+        receiptOut = receipt;
+        txDb
+          .prepare(
+            `INSERT INTO mcp_undo_stack
+             (project_id, applied_revision, base_revision, base_bundle_json, undone)
+             VALUES (?, ?, ?, ?, 0)`,
+          )
+          .run(input.projectId, resultingRevision, head.revision, baseBundleJson);
+        txDb
+          .prepare(
+            `DELETE FROM mcp_undo_stack
+             WHERE project_id = ? AND undone = 0 AND seq NOT IN (
+               SELECT seq FROM mcp_undo_stack
+               WHERE project_id = ? AND undone = 0
+               ORDER BY seq DESC
+               LIMIT ?
+             )`,
+          )
+          .run(input.projectId, input.projectId, JOY_MCP_MAX_UNDO_DEPTH);
+        txDb
+          .prepare(
+            `INSERT INTO mcp_operation_receipts
+             (project_id, tool_name, idempotency_key, request_digest, receipt_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            input.projectId,
+            toolName,
+            input.idempotencyKey,
+            requestDigest,
+            JSON.stringify(receipt),
+            Date.now(),
+          );
+      },
+    );
+
+    return (
+      receiptOut ?? {
+        schemaVersion: 1,
+        kind: 'scene-write-html',
+        operationKind: 'scene.writeHtml',
+        projectId: input.projectId,
+        previousRevision: committed.baseRevision ?? input.expectedRevision,
+        revision: committed.resultingRevision,
+        receiptId: `rcpt-${committed.resultingRevision}`,
+        sceneId: resolvedSceneId,
+        title: resolvedTitle,
+        entryPath: input.loaded.entryPath,
+        fileCount: Object.keys(input.loaded.inlineFiles).length,
+        contentRevision,
+        placed: input.placeOnTimeline,
+        ...(placedTrackId === undefined ? {} : { trackId: placedTrackId }),
+        ...(placedClipId === undefined ? {} : { clipId: placedClipId }),
+        ...(placedObjectId === undefined ? {} : { objectId: placedObjectId }),
+        ...(input.placeOnTimeline ? { startUs: input.startUs } : {}),
+        durationUs,
+        replayed: false,
+      }
+    );
+  } catch (error) {
+    if (error instanceof StaleProjectHeadError) {
+      const actualRevision = input.store.readHead(input.projectId)?.revision ?? null;
+      throw new SceneRevisionConflictFailure(
+        input.expectedRevision,
+        actualRevision,
+        `Concurrent edit conflict: expected "${input.expectedRevision}", actual is "${actualRevision}".`,
+      );
+    }
+    throw error;
+  }
+}
+
+async function runSceneValidateCli(targetArg: string, flags: CliFlags): Promise<number> {
+  const validateSceneTarget = await loadValidateSceneTarget();
+  const validation = validateSceneTarget(targetArg);
+  if (validation.exitCode === 0) {
+    if (flags.json) emitJson(validation.payload);
+    else {
+      console.log(
+        `Valid ${String(validation.payload.kind ?? 'openfilm-html')} scene (${targetArg})`,
+      );
+    }
+    return 0;
+  }
+  if (validation.exitCode === 1) {
+    const issues = Array.isArray(validation.payload.issues)
+      ? (validation.payload.issues as ReadonlyArray<{
+          readonly code?: string;
+          readonly message?: string;
+          readonly path?: string;
+        }>)
+      : [];
+    if (flags.json) {
+      if (flags.machine !== undefined) {
+        emitJson({
+          ...validation.payload,
+          type: 'error',
+          code: 'SCENE_VALIDATION_FAILED',
+          message:
+            issues
+              .slice(0, 3)
+              .map((issue) => `${issue.code ?? 'INVALID'}: ${issue.message ?? ''}`.trim())
+              .join('; ') || 'Scene validation failed.',
+        });
+      } else {
+        emitJson(validation.payload);
+      }
+    } else {
+      console.error(
+        `Invalid ${String(validation.payload.kind ?? 'openfilm-html')} scene (${issues.length} issue(s)):`,
+      );
+      for (const issue of issues) {
+        const suffix = issue.path ? ` (${issue.path})` : '';
+        console.error(`  - [${issue.code ?? 'INVALID'}] ${issue.message ?? ''}${suffix}`);
+      }
+    }
+    return 1;
+  }
+
+  if (flags.json) {
+    emitJson(validation.payload);
+  } else {
+    console.error(String(validation.payload.error ?? 'Unreadable scene input.'));
+  }
+  return 2;
+}
+
+async function runSceneWriteHtmlCli(
+  targetArg: string | undefined,
+  flags: CliFlags,
+): Promise<HtmlSceneWriteReceipt> {
+  const sourcePath = flags.source ?? targetArg;
+  if (flags.source !== undefined && targetArg !== undefined) {
+    throw usageFailure(
+      'Specify either --source <index.html|scene-dir> or a positional path, not both.',
+    );
+  }
+  if (sourcePath === undefined || sourcePath.trim().length === 0) {
+    throw usageFailure(
+      'Use scene write-html --project <id> --source <index.html|scene-dir> [--scene-id <id>] [--name <title>] [--track <trackId>] [--start-us <n>] [--duration-us <n>] [--no-place] --expected-revision <rev> --idempotency-key <key>.',
+    );
+  }
+  const projectId = flags.project;
+  if (projectId === undefined || !PROJECT_ID.test(projectId)) {
+    throw usageFailure('Specify a valid --project <catalog-id>.');
+  }
+  if (flags.expectedRevision === undefined || flags.expectedRevision.trim().length === 0) {
+    throw usageFailure('Specify --expected-revision <rev>.');
+  }
+  if (flags.idempotencyKey === undefined || flags.idempotencyKey.trim().length === 0) {
+    throw usageFailure('Specify --idempotency-key <key>.');
+  }
+  if (flags.sceneId !== undefined && !SCENE_ID.test(flags.sceneId)) {
+    throw usageFailure(
+      'Use a valid --scene-id containing 1–128 letters, digits, dots, underscores or hyphens.',
+    );
+  }
+
+  const startUs =
+    flags.startUs === undefined ? 0 : parseStrictIntegerFlag(flags.startUs, 'start-us', 0);
+  const durationUsOverride =
+    flags.durationUs === undefined
+      ? undefined
+      : parseStrictIntegerFlag(flags.durationUs, 'duration-us', 1);
+
+  const { canonicalPath, loaded } = loadConfinedHtmlSceneSource(sourcePath, flags.projectsRoot);
+  const validateSceneTarget = await loadValidateSceneTarget();
+  const validation = validateSceneTarget(canonicalPath);
+  if (validation.exitCode === 2) {
+    throw new CommandFailure(
+      'INPUT_UNREADABLE',
+      String(validation.payload.error ?? 'Scene source is unreadable.'),
+      2,
+    );
+  }
+  if (validation.exitCode === 1) {
+    const issues = Array.isArray(validation.payload.issues)
+      ? (validation.payload.issues as ReadonlyArray<{
+          readonly code?: string;
+          readonly message?: string;
+        }>)
+      : [];
+    const summary = issues
+      .slice(0, 5)
+      .map((issue) => `${issue.code ?? 'INVALID'}: ${issue.message ?? ''}`.trim())
+      .join('; ');
+    throw new CommandFailure(
+      'SCENE_VALIDATION_FAILED',
+      summary.length > 0
+        ? `HTML scene validation failed: ${summary}`
+        : 'HTML scene validation failed.',
+      1,
+    );
+  }
+
+  const dbPath = resolveSceneWriteDbPath(flags);
+  const writeInput = {
+    projectId,
+    idempotencyKey: flags.idempotencyKey,
+    expectedRevision: flags.expectedRevision,
+    loaded,
+    ...(flags.sceneId === undefined ? {} : { sceneId: flags.sceneId }),
+    ...(flags.name === undefined ? {} : { title: flags.name }),
+    ...(flags.track === undefined ? {} : { track: flags.track }),
+    startUs,
+    ...(durationUsOverride === undefined ? {} : { durationUsOverride }),
+    ...(flags.width === undefined ? {} : { widthOverride: flags.width }),
+    ...(flags.height === undefined ? {} : { heightOverride: flags.height }),
+    ...(flags.fps === undefined ? {} : { fpsOverride: flags.fps }),
+    placeOnTimeline: flags.noPlace !== true,
+  };
+
+  const folder = await openSelectedFolder(dbPath, projectId, flags.projectFolder, 'write');
+  if (folder !== undefined) {
+    try {
+      const result = await withProjectFolderOperation(folder, projectId, true, (folderDb) => {
+        const store = new SqliteProjectHeadStore({ database: folderDb });
+        return executeHtmlSceneWriteWithStore({
+          ...writeInput,
+          store,
+          headDb: folderDb,
+        });
+      });
+      if (!result.ok) {
+        throw new CommandFailure(
+          `PROJECT_FOLDER_${result.code.toUpperCase().replaceAll('-', '_')}`,
+          result.message,
+        );
+      }
+      return result.value;
+    } finally {
+      await folder.close();
+    }
+  }
+
+  if (!existsSync(dbPath)) {
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', `Database not found: ${dbPath}`);
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA journal_mode = WAL;');
+  try {
+    const store = new SqliteProjectHeadStore({ database: db });
+    return executeHtmlSceneWriteWithStore({
+      ...writeInput,
+      store,
+      headDb: db,
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function handleSceneCommand(
   args: readonly string[],
   flags: CliFlags,
 ): Promise<number> {
   try {
     const [action, targetArg, ...extra] = args;
+    if (action === 'validate') {
+      if (targetArg === undefined || extra.length > 0 || flags.apply) {
+        throw usageFailure('Use scene validate <file-or-dir-or-payload.json> [--json].');
+      }
+      return await runSceneValidateCli(targetArg, flags);
+    }
+    if (action === 'write-html') {
+      if (extra.length > 0 || flags.apply) {
+        throw usageFailure(
+          'Use scene write-html --project <id> --source <index.html|scene-dir> [--scene-id <id>] [--name <title>] [--track <trackId>] [--start-us <n>] [--duration-us <n>] [--no-place] --expected-revision <rev> --idempotency-key <key>.',
+        );
+      }
+      const receipt = await runSceneWriteHtmlCli(targetArg, flags);
+      if (flags.json) emitJson(receipt);
+      else if (receipt.placed && receipt.clipId !== undefined && receipt.trackId !== undefined) {
+        console.log(
+          `Wrote HTML scene ${receipt.sceneId} (rev ${receipt.contentRevision}) as ${receipt.clipId} on ${receipt.trackId} (project rev ${receipt.revision})`,
+        );
+      } else {
+        console.log(
+          `Registered HTML scene ${receipt.sceneId} (rev ${receipt.contentRevision}, ${receipt.fileCount} file(s), project rev ${receipt.revision})`,
+        );
+      }
+      return 0;
+    }
     if (action === 'generate-prop') {
       if (targetArg !== undefined || extra.length > 0 || flags.apply) {
         throw usageFailure(

@@ -273,3 +273,44 @@ if ($LASTEXITCODE -ne 0) { throw "assets list failed ($LASTEXITCODE)" }
 joy-media assets import $sfx.items[0].absolutePath --project $projectId --sqlite-path $db --json
 if ($LASTEXITCODE -ne 0) { throw "assets import failed ($LASTEXITCODE)" }
 ```
+
+---
+
+## Recipe 8 — v1.2.3 Speech Presets, `openfilm-0.1` HTML Scenes & Compact Grounding
+
+### Windows PowerShell (`$LASTEXITCODE`)
+
+```powershell
+# 1. Check offline speech engine readiness & installed MIT voice presets (no host paths leaked)
+$speechStatus = joy-media speech status --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "speech status failed ($LASTEXITCODE)" }
+$presets = joy-media speech presets --language fa-IR --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "speech presets failed ($LASTEXITCODE)" }
+
+# 2. Validate and stage an openfilm-0.1 HTML scene directory under CAS
+joy-media scene validate .\scenes\intro-card --json
+if ($LASTEXITCODE -ne 0) { throw "scene validate failed ($LASTEXITCODE)" }
+$written = joy-media scene write-html --project $projectId --source .\scenes\intro-card --scene-id intro-card --name "Intro Card" --track new-visual-track --start-us 0 --duration-us 3000000 --expected-revision $rev --idempotency-key "html-scene-1" --sqlite-path $db --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "scene write-html failed ($LASTEXITCODE)" }
+
+# 3. Emit bounded compact timeline grounding (<= 560 bytes for 4k tier, UTF-8/ZWNJ safe)
+joy-media project inspect $projectId --compact --budget 4k --sqlite-path $db --json
+if ($LASTEXITCODE -ne 0) { throw "project inspect --compact failed ($LASTEXITCODE)" }
+```
+
+### Linux / POSIX (`$?`)
+
+```sh
+joy-media speech status --json >/dev/null
+rc=$?; [ "$rc" -eq 0 ]
+joy-media speech presets --json >/dev/null
+rc=$?; [ "$rc" -eq 0 ]
+
+joy-media scene validate ./scenes/intro-card --json
+rc=$?; [ "$rc" -eq 0 ]
+joy-media scene write-html --project "$PROJECT_ID" --source ./scenes/intro-card --scene-id intro-card --name "Intro Card" --track new-visual-track --start-us 0 --duration-us 3000000 --expected-revision "$REV" --idempotency-key "html-scene-1" --sqlite-path "$DB" --json
+rc=$?; [ "$rc" -eq 0 ]
+
+joy-media project inspect "$PROJECT_ID" --compact --budget 4k --sqlite-path "$DB" --json
+rc=$?; [ "$rc" -eq 0 ]
+```

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createPersonalMcpService,
+  createStreamableHttpMcpClient,
+  createWanGpExtraHeaders,
   discoverMcpOAuthMetadata,
   PERSONAL_MCP_PROVIDERS,
   PERSONAL_PROVIDERS_SETTING_KEY,
@@ -249,5 +251,315 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
     expect(disconnected.status).toBe('disconnected');
     expect(revokedCalls).toBe(1);
     expect(secrets.size).toBe(0);
+  });
+
+  it('supports keyless loopback, bearer-token, X-WanGP headers, loopback HTTP OAuth discovery, and 401 DCR re-registration for WanGP', async () => {
+    // 1. Loopback HTTP OAuth discovery allowed ONLY when allowLoopbackHttp is true
+    const oauthFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url === 'http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp') {
+        return new Response(
+          JSON.stringify({
+            resource: 'http://127.0.0.1:8000/mcp',
+            authorization_servers: ['http://127.0.0.1:8000'],
+            scopes_supported: ['mcp'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'http://127.0.0.1:8000/.well-known/oauth-authorization-server') {
+        return new Response(
+          JSON.stringify({
+            issuer: 'http://127.0.0.1:8000',
+            authorization_endpoint: 'http://127.0.0.1:8000/authorize',
+            token_endpoint: 'http://127.0.0.1:8000/token',
+            registration_endpoint: 'http://127.0.0.1:8000/register',
+            code_challenge_methods_supported: ['S256'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    await expect(
+      discoverMcpOAuthMetadata(PERSONAL_MCP_PROVIDERS.wangp, oauthFetch as never),
+    ).rejects.toThrow(/non-HTTPS|Could not discover/i);
+
+    const localMeta = await discoverMcpOAuthMetadata(
+      PERSONAL_MCP_PROVIDERS.wangp,
+      oauthFetch as never,
+      { allowLoopbackHttp: true },
+    );
+    expect(localMeta.authorizationEndpoint).toBe('http://127.0.0.1:8000/authorize');
+
+    // Non-loopback HTTP MUST still be refused even when allowLoopbackHttp is true
+    const remoteHttpFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            issuer: 'http://10.99.99.2:8000',
+            authorization_endpoint: 'http://10.99.99.2:8000/authorize',
+            token_endpoint: 'http://10.99.99.2:8000/token',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    await expect(
+      discoverMcpOAuthMetadata(
+        {
+          ...PERSONAL_MCP_PROVIDERS.wangp,
+          mcpUrl: 'http://10.99.99.2:8000/mcp',
+          defaultIssuer: 'http://10.99.99.2:8000',
+        },
+        remoteHttpFetch as never,
+        { allowLoopbackHttp: true },
+      ),
+    ).rejects.toThrow(/non-HTTPS/i);
+
+    // 2. Keyless client omits Authorization header and sends X-WanGP-* headers + handles 401 retry
+    let authAttempts = 0;
+    const seenAuth: Array<string | undefined> = [];
+    const seenAgentIds: Array<string | undefined> = [];
+    const clientFetch = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seenAuth.push(headers.Authorization);
+      seenAgentIds.push(headers['X-WanGP-Agent-Id']);
+      const rpc = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method: string };
+      if (rpc.method === 'initialize') {
+        authAttempts += 1;
+        if (authAttempts === 1) return new Response('unauthorized', { status: 401 });
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2025-03-26' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('', { status: 202 });
+    });
+
+    let recovered = false;
+    const client = createStreamableHttpMcpClient({
+      mcpUrl: 'http://127.0.0.1:8000/mcp',
+      extraHeaders: createWanGpExtraHeaders('joy-uuid-1', 'proj-1'),
+      fetchFn: clientFetch as never,
+      onUnauthorized: async () => {
+        recovered = true;
+        return true;
+      },
+    });
+    await client.initialize();
+    expect(recovered).toBe(true);
+    expect(authAttempts).toBe(2);
+    expect(seenAuth[0]).toBeUndefined();
+    expect(seenAgentIds[0]).toBe('joy-uuid-1');
+
+    // 3. WanGP auto re-registers DCR client on 401 across server restarts
+    const { database, secretStore } = createMemoryDeps();
+    let dcrRegistrations = 0;
+    let currentAccess = 'wgp_tok_v1';
+    let mcpFailOnce = false;
+    const restartFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp') {
+        return new Response(
+          JSON.stringify({
+            resource: 'http://127.0.0.1:8000/mcp',
+            authorization_servers: ['http://127.0.0.1:8000'],
+            scopes_supported: ['mcp'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'http://127.0.0.1:8000/.well-known/oauth-authorization-server') {
+        return new Response(
+          JSON.stringify({
+            issuer: 'http://127.0.0.1:8000',
+            authorization_endpoint: 'http://127.0.0.1:8000/authorize',
+            token_endpoint: 'http://127.0.0.1:8000/token',
+            registration_endpoint: 'http://127.0.0.1:8000/register',
+            code_challenge_methods_supported: ['S256'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'http://127.0.0.1:8000/register') {
+        dcrRegistrations += 1;
+        return new Response(JSON.stringify({ client_id: `wgp_client_${dcrRegistrations}` }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === 'http://127.0.0.1:8000/token') {
+        const bodyStr = String(init?.body ?? '');
+        if (bodyStr.includes('refresh_token')) {
+          expect(bodyStr).toContain('client_id=wgp_client_2');
+          currentAccess = 'wgp_tok_v2';
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: currentAccess,
+            refresh_token: 'wgp_refresh_1',
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'http://127.0.0.1:8000/mcp') {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const rpc = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method: string };
+        if (mcpFailOnce && headers.Authorization === 'Bearer wgp_tok_v1') {
+          mcpFailOnce = false;
+          return new Response('stale client registration', { status: 401 });
+        }
+        if (rpc.method === 'initialize') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { protocolVersion: '2025-03-26' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (rpc.method === 'tools/list') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { tools: [{ name: 'wangp_models', description: 'List models' }] },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (rpc.method === 'tools/call') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpc.id,
+              result: { content: [{ type: 'text', text: '{"models":[]}' }] },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('', { status: 202 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const wgpService = createPersonalMcpService({
+      database,
+      secretStore,
+      isSecureStorageAvailable: () => true,
+      fetch: restartFetch as never,
+      openAuthorizationUrl: async (authorizationUrl) => {
+        const parsed = new URL(authorizationUrl);
+        const redirectUri = parsed.searchParams.get('redirect_uri')!;
+        const state = parsed.searchParams.get('state')!;
+        await fetch(`${redirectUri}?code=wgp_code_1&state=${encodeURIComponent(state)}`);
+      },
+    });
+    const wgpConn = await wgpService.connect('wangp');
+    expect(wgpConn.status).toBe('connected');
+    expect(dcrRegistrations).toBe(1);
+
+    mcpFailOnce = true;
+    const callRes = await wgpService.invokeMcpTool(
+      'wangp',
+      wgpConn.accounts[0]!.accountRefId,
+      wgpConn.accounts[0]!.connectionGeneration,
+      'wangp_models',
+      { action: 'search' },
+    );
+    expect(callRes.ok).toBe(true);
+    expect(dcrRegistrations).toBe(2);
+  });
+
+  it('uses getProviderMcpUrl for dynamic WanGP port, refreshes via getValidAccessToken, and recovers 401 via recoverUnauthorized', async () => {
+    const { database, secretStore } = createMemoryDeps();
+    const base = 'http://127.0.0.1:7866';
+    let clockMs = Date.parse('2026-12-28T00:00:00.000Z');
+    let dcrCalls = 0;
+    let refreshCalls = 0;
+
+    const dynamicFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url === `${base}/.well-known/oauth-protected-resource/mcp`) {
+        return new Response(
+          JSON.stringify({ resource: `${base}/mcp`, authorization_servers: [base] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === `${base}/.well-known/oauth-authorization-server`) {
+        return new Response(
+          JSON.stringify({
+            issuer: base,
+            authorization_endpoint: `${base}/authorize`,
+            token_endpoint: `${base}/token`,
+            registration_endpoint: `${base}/register`,
+            code_challenge_methods_supported: ['S256'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === `${base}/register`) {
+        dcrCalls += 1;
+        return new Response(JSON.stringify({ client_id: `dyn_wgp_${dcrCalls}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === `${base}/token`) {
+        refreshCalls += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: `tok_${refreshCalls}`,
+            refresh_token: `ref_${refreshCalls}`,
+            expires_in: 300,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === `${base}/mcp`) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { protocolVersion: '2025-03-26', capabilities: {}, tools: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const service = createPersonalMcpService({
+      database,
+      secretStore,
+      isSecureStorageAvailable: () => true,
+      getProviderMcpUrl: (id) => (id === 'wangp' ? `${base}/mcp` : undefined),
+      fetch: dynamicFetch as never,
+      now: () => clockMs,
+      openAuthorizationUrl: async (authorizationUrl) => {
+        const parsed = new URL(authorizationUrl);
+        expect(parsed.origin).toBe(base);
+        const redirectUri = parsed.searchParams.get('redirect_uri')!;
+        const state = parsed.searchParams.get('state')!;
+        await fetch(`${redirectUri}?code=code_7866&state=${encodeURIComponent(state)}`);
+      },
+    });
+
+    const connected = await service.connect('wangp');
+    expect(connected.status).toBe('connected');
+    expect(dcrCalls).toBe(1);
+    expect(await service.getValidAccessToken('wangp')).toBe('tok_1');
+
+    // Advance past near-expiry threshold -> automatic refresh
+    clockMs += 200_000;
+    expect(await service.getValidAccessToken('wangp')).toBe('tok_2');
+
+    // Simulate HTTP 401 -> recoverUnauthorized triggers DCR + refresh
+    expect(await service.recoverUnauthorized('wangp')).toBe(true);
+    expect(dcrCalls).toBe(2);
+    expect(await service.getValidAccessToken('wangp')).toBe('tok_3');
   });
 });

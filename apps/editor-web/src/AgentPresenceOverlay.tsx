@@ -18,6 +18,7 @@ import {
 import {
   AGENT_PRESENCE_TIMING,
   ZERO_WIGGLE_TRANSFORM,
+  clampOverlayPointToSafeArea,
   classifyPresenceReturnChoreography,
   computeArrivalWiggle,
   createPresenceGeometryObserver,
@@ -704,7 +705,8 @@ export function AgentPresenceOverlay({
     return null;
   }
 
-  const pos = renderState.position;
+  const rawPos = renderState.position;
+  const pos = rawPos ? clampOverlayPointToSafeArea(rawPos, resolveRoot()) : undefined;
   const x = pos ? pos.x + renderState.wiggle.dx : undefined;
   const y = pos ? pos.y + renderState.wiggle.dy : undefined;
 

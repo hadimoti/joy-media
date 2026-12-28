@@ -147,7 +147,8 @@ export class AgentRequestRegistry {
   }
 }
 
-export type PageGoneReason = 'did-start-loading' | 'render-process-gone' | 'closed';
+export type PageGoneReason =
+  'did-start-navigation' | 'render-process-gone' | 'destroyed' | 'closed';
 
 export type PageLifecycleEmitterLike = Pick<EventEmitter, 'on'> &
   Partial<Pick<EventEmitter, 'off' | 'removeListener'>>;
@@ -183,8 +184,9 @@ function detachOwnedListener(
 }
 
 /**
- * Ends every call in progress when the page is about to load again, its renderer crashes, or the window
- * closes. The page that started a call can no longer receive its reply, so the call is cancelled instead.
+ * Ends every call in progress when the page performs a top-level main-frame navigation,
+ * its renderer crashes/destroys, or the window closes. Subframe navigations (e.g. `<iframe srcdoc>`
+ * mounts) and in-place navigations are ignored so active turns and skill bindings stay alive.
  * Returns an idempotent disposer that detaches only the listeners registered by this call.
  */
 export function cancelWhenPageGoes(
@@ -198,14 +200,15 @@ export function cancelWhenPageGoes(
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    detachOwnedListener(webContents, 'did-start-loading', onDidStartLoading);
+    detachOwnedListener(webContents, 'did-start-navigation', onDidStartNavigation);
     detachOwnedListener(webContents, 'render-process-gone', onRenderProcessGone);
+    detachOwnedListener(webContents, 'destroyed', onDestroyed);
     detachOwnedListener(browserWindow, 'closed', onClosed);
   };
 
   const handlePageGone = (reason: PageGoneReason): void => {
     if (disposed) return;
-    if (options?.once === true || reason === 'closed') {
+    if (options?.once === true || reason === 'closed' || reason === 'destroyed') {
       dispose();
     }
     options?.onBeforeCancel?.(reason);
@@ -213,12 +216,22 @@ export function cancelWhenPageGoes(
     options?.onCancel?.(reason);
   };
 
-  const onDidStartLoading = (): void => handlePageGone('did-start-loading');
+  const onDidStartNavigation = (
+    _event: unknown,
+    _url: unknown,
+    isInPlace: unknown,
+    isMainFrame: unknown,
+  ): void => {
+    if (isMainFrame !== true || isInPlace === true) return;
+    handlePageGone('did-start-navigation');
+  };
   const onRenderProcessGone = (): void => handlePageGone('render-process-gone');
+  const onDestroyed = (): void => handlePageGone('destroyed');
   const onClosed = (): void => handlePageGone('closed');
 
-  webContents.on('did-start-loading', onDidStartLoading);
+  webContents.on('did-start-navigation', onDidStartNavigation);
   webContents.on('render-process-gone', onRenderProcessGone);
+  webContents.on('destroyed', onDestroyed);
   browserWindow.on('closed', onClosed);
 
   return dispose;

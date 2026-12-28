@@ -88,8 +88,6 @@ export function parseSpeechSynthesizeV1(value: unknown): SpeechSynthesizeV1 | un
   if (value.modelId === 'kokoro-82m' && value.language !== 'en-US') return undefined;
   if (value.modelId === 'chatterbox-en' && value.language !== 'en-US') return undefined;
   if (value.modelId === 'chatterbox-fa' && value.language !== 'fa-IR') return undefined;
-  if (value.modelId === 'chatterbox-fa' && value.purpose !== 'personal-noncommercial')
-    return undefined;
   if (value.modelId === 'kokoro-82m' && value.voiceId !== undefined) return undefined;
   if (
     value.voiceId !== undefined &&

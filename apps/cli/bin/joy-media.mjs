@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* global process, console */
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,12 +22,36 @@ process.emit = function filteredEmit(event, ...args) {
 };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const distBin = join(__dirname, '..', 'dist', 'bin.js');
+const cliRoot = join(__dirname, '..');
+const distBundle = join(cliRoot, 'dist', 'joy-media-bundle.mjs');
+const distBin = join(cliRoot, 'dist', 'bin.js');
+const tsbuildInfo = join(cliRoot, 'tsconfig.tsbuildinfo');
 
-if (existsSync(distBin)) {
+function safeMtimeMs(filePath) {
+  try {
+    return statSync(filePath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+const bundleMtime = process.env.JOY_MEDIA_CLI_UNBUNDLED === '1' ? 0 : safeMtimeMs(distBundle);
+const binMtime = safeMtimeMs(distBin);
+const tsbuildMtime = safeMtimeMs(tsbuildInfo);
+
+const entryPath =
+  bundleMtime > 0 && bundleMtime >= Math.max(binMtime, tsbuildMtime)
+    ? distBundle
+    : existsSync(distBin)
+      ? distBin
+      : bundleMtime > 0
+        ? distBundle
+        : null;
+
+if (entryPath !== null) {
   // pathToFileURL (not string concatenation) so install paths containing
-  // '#', '%', '?' or spaces still resolve. dist/bin.js runs the CLI itself.
-  await import(pathToFileURL(distBin).href);
+  // '#', '%', '?' or spaces still resolve. Both entrypoints run the CLI directly.
+  await import(pathToFileURL(entryPath).href);
 } else {
   console.error('JOY Media CLI is not built yet. Run: pnpm --filter @joy-media/cli build');
   process.exit(1);

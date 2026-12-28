@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { WaveformBucket } from '@joy-media/audio-core';
 
 /** Maximum single-tile CSS width (px) so 1h/24h clips never allocate a giant full-clip canvas. */
@@ -125,13 +125,27 @@ export function paintContinuousWaveformCanvas(
     readonly crestThreshold?: number;
     readonly fillColor?: string;
     readonly contourColor?: string;
+    readonly scaleX?: number;
   } = {},
 ): { readonly nonSilentColumns: number; readonly crestColumns: number } {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
+  const safeScaleX =
+    options.scaleX !== undefined && Number.isFinite(options.scaleX) && options.scaleX > 0
+      ? options.scaleX
+      : 1;
   const crestThreshold = options.crestThreshold ?? 0.85;
+  const backingWidth =
+    ctx.canvas !== undefined && ctx.canvas.width > 0
+      ? ctx.canvas.width
+      : Math.ceil(cssWidthPx * safeDpr * safeScaleX);
+  const backingHeight =
+    ctx.canvas !== undefined && ctx.canvas.height > 0
+      ? ctx.canvas.height
+      : Math.ceil(cssHeightPx * safeDpr);
   ctx.save();
-  ctx.setTransform(safeDpr, 0, 0, safeDpr, 0, 0);
-  ctx.clearRect(0, 0, cssWidthPx, cssHeightPx);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, backingWidth, backingHeight);
+  ctx.setTransform(safeDpr * safeScaleX, 0, 0, safeDpr, 0, 0);
 
   const baselineY = cssHeightPx - 0.5;
   ctx.strokeStyle = WAVEFORM_CANVAS_PALETTE.baseline;
@@ -229,6 +243,10 @@ export function TimelineWaveformCanvas({
 }: TimelineWaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [trackColorEpoch, setTrackColorEpoch] = useState(0);
+  const resolvedTrackColorRef = useRef<{
+    epoch: number;
+    colors: { readonly fillColor: string; readonly contourColor: string } | undefined;
+  }>({ epoch: -1, colors: undefined });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -257,10 +275,13 @@ export function TimelineWaveformCanvas({
     [clipWidthPx, visibleStartPx, visibleEndPx, resolvedHeightPx, dpr],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
-    if (canvas.width !== plan.physicalWidthPx) canvas.width = plan.physicalWidthPx;
+    // Quantize GPU backing-store allocation width to 128px buckets so smooth zoom
+    // does not reallocate the canvas buffer on every pixel while CSS style.width scales continuously.
+    const allocatedWidthPx = Math.max(128, Math.ceil(plan.physicalWidthPx / 128) * 128);
+    if (canvas.width !== allocatedWidthPx) canvas.width = allocatedWidthPx;
     if (canvas.height !== plan.physicalHeightPx) canvas.height = plan.physicalHeightPx;
     // Skip jsdom's unimplemented getContext stub cleanly without noisy stderr.
     if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return;
@@ -273,16 +294,28 @@ export function TimelineWaveformCanvas({
     if (ctx === null) return;
     let fillColor: string | undefined;
     let contourColor: string | undefined;
-    if (!muted && typeof getComputedStyle === 'function') {
-      const trackColor = getComputedStyle(canvas).getPropertyValue('--timeline-track-color').trim();
-      const resolved = resolveCanvasTrackWaveformColors(trackColor);
-      if (resolved !== undefined) {
-        fillColor = resolved.fillColor;
-        contourColor = resolved.contourColor;
+    if (!muted) {
+      let cached = resolvedTrackColorRef.current;
+      if (cached.epoch !== trackColorEpoch && typeof getComputedStyle === 'function') {
+        const trackColor = getComputedStyle(canvas)
+          .getPropertyValue('--timeline-track-color')
+          .trim();
+        cached = {
+          epoch: trackColorEpoch,
+          colors: resolveCanvasTrackWaveformColors(trackColor),
+        };
+        resolvedTrackColorRef.current = cached;
+      }
+      if (cached.colors !== undefined) {
+        fillColor = cached.colors.fillColor;
+        contourColor = cached.colors.contourColor;
       }
     }
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
+    const scaleX = plan.cssWidthPx > 0 ? allocatedWidthPx / (plan.cssWidthPx * safeDpr) : 1;
     paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, {
       muted,
+      scaleX,
       ...(fillColor === undefined ? {} : { fillColor }),
       ...(contourColor === undefined ? {} : { contourColor }),
     });
@@ -314,8 +347,6 @@ export function TimelineWaveformCanvas({
       data-waveform-physical-width-px={plan.physicalWidthPx}
       data-waveform-backing-bytes={plan.backingStoreBytes}
       aria-hidden="true"
-      width={plan.physicalWidthPx}
-      height={plan.physicalHeightPx}
       style={{
         position: 'absolute',
         bottom: 0,

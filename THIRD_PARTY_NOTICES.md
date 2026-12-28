@@ -33,6 +33,16 @@ in the installed dependency for audit and release attribution:
 - `@fontsource-variable/vazirmatn` 5.2.6 — Vazirmatn Variable, Persian / Arabic / Latin
 - `@fontsource/noto-sans-arabic` 5.2.6 — Noto Sans Arabic, Arabic / Persian / Latin
 - `@fontsource/noto-naskh-arabic` 5.2.6 — Noto Naskh Arabic, Arabic / Persian / Latin
+- `@fontsource-variable/cormorant-garamond` 5.3.1 — Cormorant Garamond Variable, Latin / Cyrillic
+- `@fontsource-variable/playfair-display` 5.3.1 — Playfair Display Variable, Latin / Cyrillic
+- `@fontsource/instrument-serif` 5.3.1 — Instrument Serif, Latin
+- `@fontsource-variable/fraunces` 5.3.2 — Fraunces Variable, Latin
+- `@fontsource-variable/source-serif-4` 5.3.2 — Source Serif 4 Variable, Latin / Greek / Cyrillic
+- `@fontsource-variable/space-grotesk` 5.3.1 — Space Grotesk Variable, Latin
+- `@fontsource-variable/syne` 5.3.1 — Syne Variable, Latin / Greek
+- `@fontsource-variable/plus-jakarta-sans` 5.3.1 — Plus Jakarta Sans Variable, Latin
+- `@fontsource-variable/montserrat` 5.3.1 — Montserrat Variable, Latin / Cyrillic
+- `@fontsource-variable/jetbrains-mono` 5.3.1 — JetBrains Mono Variable, Latin / Greek / Cyrillic
 
 The CSS is imported by `apps/editor-web/src/main.tsx`, so font files are
 bundled into the application build rather than fetched from a CDN. The
@@ -188,7 +198,59 @@ defined by ADR-0033.
 ## Static landing site (`apps/site`) assets
 
 - `apps/site/assets/fonts/Vazirmatn-VF.woff2` — Vazirmatn Variable v33.003 by Saber Rastikerdar, licensed under the SIL Open Font License 1.1 (OFL-1.1).
-- `apps/site/assets/video/joy-media-v120-showcase.webm` soundtrack — music by Sascha Ende (`https://ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+- `apps/site/assets/video/joy-media-v123-showcase.webm` soundtrack — music by Sascha Ende (`https://ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+
+## Adapted Google Creative Lab GemJam patterns
+
+- Project: [googlecreativelab/agent-skills](https://github.com/googlecreativelab/agent-skills/tree/main/gemjam) (`gemjam/`)
+- Source commit: `837d0592e5c22efb611826f5cc3ddb150f5eae91`
+- License: Apache License, Version 2.0 (`Copyright 2026 Google LLC`)
+- Apache-2.0 Section 4 Notice of Modifications (patterns re-authored for JOY Media's offline deterministic video/timeline architecture):
+  - `packages/html-scene-runtime/src/beat-reactive.ts` — re-authored as pure, stateless `f(t)` TypeScript and browser ESM (`/__joy/libs/beat-reactive.js`) visual reaction envelopes and beat-grid helpers from `visual-stage.ts`, `gestures.ts`, `audio-harmonic-analysis`, and `symbolic-midi-and-theory`, with zero mutable state, zero wall-clock timers, and zero Web Audio APIs.
+  - `packages/agent-tools/src/compact-grounding.ts` — adapted from `formatClipCompact` and `buildSongContext` for JOY Media integer `TimeUs` timestamps, honest beat-grid reporting, UTF-8 code-point-safe byte budgets, and Persian `U+200C` ZWNJ preservation.
+  - `skills/joy-media-desktop/scripts/validate-scene.mjs` and the 4-layer skill structure under `skills/joy-media-desktop/` — adapted from `validate-clip.mjs` and GemJam's progressive-disclosure skill layout for offline `openfilm-0.1` scene validation (see `skills/joy-media-desktop/NOTICE.md`).
+- Scope boundary: Zero `Tone.js`, `VexFlow`, `Essentia.js` (`AGPL-3.0`), or third-party sample recordings/models are included.
+
+## Optional Local Open-Weight Model Bridges (`v1.2.3`)
+
+JOY Media supports connecting separately installed, user-hosted local inference
+servers over loopback HTTP (or explicitly opted-in RFC1918 LAN addresses).
+Zero external server code, model weights, or runtime binaries are bundled in
+JOY Media.
+
+### Strata (optional external local LLM bridge)
+
+- Project: [Niko1221/Strata](https://github.com/Niko1221/Strata)
+- License: MIT License
+- Integration boundary: optional user-hosted OpenAI-compatible local LLM server
+  (default endpoint `http://127.0.0.1:8080/v1`) providing chat completions,
+  vision, tool calls, and optional VRAM handoff endpoints (`/v1/unload`,
+  `/v1/load`, `/v1/vram`).
+- Zero Strata source code, binaries, or model weights are bundled or
+  redistributed with JOY Media.
+- Icon: `apps/editor-web/public/assets/ai-icons/strata.svg` is an original
+  MIT-licensed geometric layered-strata mark created for JOY Media.
+
+### WanGP (optional external local visual generation bridge)
+
+- Project: [deepbeepmeep/WanGP](https://github.com/deepbeepmeep/WanGP)
+- License: WanGP Community License 2.0
+- Integration boundary (§7.4): JOY Media connects to a user-hosted WanGP server
+  (`http://127.0.0.1:8000/mcp` or `http://127.0.0.1:7866/mcp`) solely as a
+  separate process through JOY Media's cleanroom MIT TypeScript MCP v2.1
+  Streamable HTTP client. Zero WanGP source code, models, weights, or binaries
+  are bundled, linked into, or redistributed with JOY Media.
+- Nominative disclosure (§7.3(b)): WanGP is an external third-party project by
+  DeepBeepMeep distributed under the WanGP Community License 2.0. JOY Media is
+  an independent, free, open-source MIT product and is neither affiliated with
+  nor endorsed by DeepBeepMeep.
+- Output sales notice (§6.2): Users who perform Direct Output Sales of media
+  generated via their own WanGP instance should review WanGP Community License
+  2.0 §6.2, including the `"Made with WanGP"` credit notice requirement where
+  applicable.
+- Icon: `apps/editor-web/public/assets/ai-icons/wangp.svg` is an original
+  MIT-licensed cleanroom vector icon created for JOY Media; zero WanGP artwork
+  or assets were copied.
 
 ## Release note (`v1.2.1`)
 
@@ -197,3 +259,40 @@ No new third-party runtime dependencies or bundled assets were introduced in JOY
 ## Release note (`v1.2.2`)
 
 JOY Media `v1.2.2` adds the MIT-licensed Hermes Agent pattern adaptations documented under **Adapted Hermes Agent patterns** above. No new third-party runtime dependencies or bundled font/media licenses were introduced; all licenses and attributions above continue to apply.
+
+## Release note (`v1.2.3`)
+
+JOY Media `v1.2.3` adds optional client-side bridge integrations and original
+MIT monochrome vector icons (`strata.svg`, `wangp.svg`) for user-hosted Strata
+and WanGP servers as documented under **Optional Local Open-Weight Model Bridges**
+above. No Strata or WanGP code, weights, binaries, or copyleft dependencies are
+bundled. All licenses and attributions above continue to apply.
+
+## Timeline ruler and zoom mathematical reference (OpenCut)
+
+Adaptive timeline ruler interval selection, compact `MM:SS` / `Nf` frame label
+hierarchy, device-pixel tick snapping, and logarithmic zoom slider / wheel
+scaling curves in `apps/editor-web/src/timeline-ruler-scale.ts` and
+`apps/editor-web/src/TimelineRuler.tsx` were re-authored for JOY Media's
+rational microsecond (`TimeUs`) engine using mathematical patterns from:
+
+- Project: [opencut-app/opencut](https://github.com/opencut-app/opencut) (commits `fdb4dff755faff2ee48efb673410438c55214046` and `e668010778568641babef2cc40be4703ae6916d6`)
+- License: MIT (`Copyright 2025-2026 OpenCut`)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

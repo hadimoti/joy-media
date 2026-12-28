@@ -229,9 +229,9 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
   if (
     action === 'list' &&
     flags.kind !== undefined &&
-    !['image', 'audio', 'video'].includes(flags.kind)
+    !['image', 'audio', 'video', 'lut'].includes(flags.kind)
   ) {
-    reportError('usage_error', '--kind must be image, audio, or video.', json);
+    reportError('usage_error', '--kind must be image, audio, video, or lut.', json);
     return 2;
   }
   if (action !== 'list' && flags.kind !== undefined) {

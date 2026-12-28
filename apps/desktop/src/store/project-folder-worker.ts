@@ -11,9 +11,13 @@ import {
 } from './project-documents.js';
 import {
   createFolderProject,
+  importProjectFolderAsset,
+  MAX_FOLDER_ORIGINAL_BYTES,
   openProjectFolder,
   openProjectFolderDiscover,
   projectDirectoryIdentity,
+  resolveNonSymlinkRealPath,
+  sameCanonicalRealPath,
   assertCanonicalSubtreeSafe,
   SqliteProjectFolderCatalog,
   SqliteProjectHeadStore,
@@ -984,6 +988,27 @@ export function createProjectFolderWorkerRuntime(
     return { envelope, bindingFence: bindingFence as string };
   };
 
+  const releaseProjectResources = async (projectId: string): Promise<boolean> => {
+    void pairedOffers.get(projectId)?.();
+    await proxyJobs.drainProject(projectId);
+    const cleaned = await snapshots.releaseProject(projectId);
+    const originalsCleaned = await savedOriginals.releaseAll(projectId);
+    const recovered = await recovery.abortProject(projectId);
+    const session = sessions.get(projectId);
+    if (session !== undefined) {
+      let headClosed = true;
+      try {
+        session.heads?.close();
+      } catch {
+        headClosed = false;
+      }
+      await session.handle.close();
+      sessions.delete(projectId);
+      if (!headClosed) throw new ProjectFolderServiceError('io');
+    }
+    return cleaned && originalsCleaned && recovered;
+  };
+
   const dispatch = createProjectFolderWorkerDispatcher(
     {
       'prepared-color.inspect': async (request) => {
@@ -1679,6 +1704,84 @@ export function createProjectFolderWorkerRuntime(
           restoreFolderOriginal(session.handle, database, restore),
         );
       },
+      'media.import-local-file': async (request) => {
+        const p = request.payload as Record<string, unknown> | null;
+        if (
+          typeof p !== 'object' ||
+          p === null ||
+          Array.isArray(p) ||
+          typeof p['filePath'] !== 'string' ||
+          p['filePath'].trim().length === 0 ||
+          p['filePath'].includes('\0') ||
+          typeof p['assetId'] !== 'string' ||
+          !/^folder-import-[a-f0-9]{32}$/u.test(p['assetId']) ||
+          typeof p['expectedRevision'] !== 'string' ||
+          p['expectedRevision'].length === 0 ||
+          p['expectedRevision'].length > 256 ||
+          (p['mediaKind'] !== 'audio' &&
+            p['mediaKind'] !== 'video' &&
+            p['mediaKind'] !== 'image') ||
+          typeof p['displayName'] !== 'string' ||
+          p['displayName'].length === 0 ||
+          p['displayName'].length > 255 ||
+          p['displayName'].includes('\0') ||
+          /[\\/]/u.test(p['displayName']) ||
+          typeof p['mimeType'] !== 'string' ||
+          !/^(audio|video|image)\/[a-z0-9.+-]+$/u.test(p['mimeType']) ||
+          !p['mimeType'].startsWith(`${String(p['mediaKind'])}/`) ||
+          p['mimeType'].length > 255
+        ) {
+          throw new InvalidProjectHeadInputError('Invalid local file import request');
+        }
+        const rawFilePath = p['filePath'].trim();
+        if (!isAbsolute(rawFilePath)) {
+          throw new InvalidProjectHeadInputError('Local file import requires an absolute path');
+        }
+        const resolvedPath = resolve(rawFilePath);
+        const rawStat = await lstat(resolvedPath);
+        if (rawStat.isSymbolicLink() || !rawStat.isFile()) {
+          throw new InvalidProjectHeadInputError(
+            'Local file import rejects symlinks and non-regular files',
+          );
+        }
+        if (rawStat.size < 1 || rawStat.size > MAX_FOLDER_ORIGINAL_BYTES) {
+          throw new InvalidProjectHeadInputError(
+            'Local file size is empty or exceeds project folder limit',
+          );
+        }
+        const canonicalPath = await realpath(resolvedPath);
+        const mediaKind = p['mediaKind'] as 'audio' | 'video' | 'image';
+        const assetId = p['assetId'];
+        const expectedRevision = p['expectedRevision'];
+        const displayName = p['displayName'];
+        const mimeType = p['mimeType'];
+        return inSession(request, true, async (session, database) => {
+          const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+          if (state.kind !== 'found' || state.state !== 'active') {
+            return { kind: 'unavailable' };
+          }
+          if (state.head.revision !== expectedRevision) {
+            return { kind: 'stale', currentRevision: state.head.revision };
+          }
+          const imported = await importProjectFolderAsset(session.handle, {
+            id: assetId,
+            kind: mediaKind,
+            displayName,
+            path: canonicalPath,
+            mimeType,
+          });
+          if (!imported.ok) {
+            return { kind: 'unavailable' };
+          }
+          return {
+            kind: 'imported',
+            assetId: imported.value.id,
+            sha256: imported.value.sha256,
+            bytes: imported.value.bytes,
+            stagedPath: join(session.handle.root, 'assets', `${imported.value.sha256}.bin`),
+          };
+        });
+      },
       'media.import-replacement': (request) => {
         const replacement = parseFolderReplacementRequest(request.payload);
         if (replacement === undefined)
@@ -1878,24 +1981,8 @@ export function createProjectFolderWorkerRuntime(
         return { kind: 'closed' };
       },
       close: async (request) => {
-        void pairedOffers.get(request.projectId)?.();
-        await proxyJobs.drainProject(request.projectId);
-        const cleaned = await snapshots.releaseProject(request.projectId);
-        const originalsCleaned = await savedOriginals.releaseAll(request.projectId);
-        const recovered = await recovery.abortProject(request.projectId);
-        const session = sessions.get(request.projectId);
-        if (session !== undefined) {
-          let headClosed = true;
-          try {
-            session.heads?.close();
-          } catch {
-            headClosed = false;
-          }
-          await session.handle.close();
-          sessions.delete(request.projectId);
-          if (!headClosed) throw new ProjectFolderServiceError('io');
-        }
-        if (!cleaned || !originalsCleaned || !recovered) throw new ProjectFolderServiceError('io');
+        const released = await releaseProjectResources(request.projectId);
+        if (!released) throw new ProjectFolderServiceError('io');
         return { kind: 'closed' };
       },
       'paired-edit.offer': offerPairedEdit,
@@ -1982,7 +2069,7 @@ export function createProjectFolderWorkerRuntime(
           const known = catalog.projectDisposition(projectId);
           if (
             known.kind === 'bound' &&
-            known.record.root === root &&
+            sameCanonicalRealPath(known.record.root, root) &&
             known.record.binding !== undefined &&
             sameProjectFolderBinding(known.record.binding, binding.value)
           )
@@ -2054,9 +2141,17 @@ export function createProjectFolderWorkerRuntime(
             throw new ProjectFolderServiceError('changed');
           }
         }
-        const root = resolve(projectsRoot);
-        if ((await realpath(dirname(root))) !== dirname(root))
+        let root = resolve(projectsRoot);
+        try {
+          const parent = dirname(root);
+          const canonicalParent = resolveNonSymlinkRealPath(parent);
+          root =
+            parent === root
+              ? canonicalParent
+              : join(canonicalParent, root.slice(parent.length).replace(/^[\\/]+/u, ''));
+        } catch {
           throw new ProjectFolderServiceError('unsafe-path');
+        }
         if (!Object.hasOwn(value, 'location')) {
           try {
             await mkdir(root);
@@ -2065,11 +2160,16 @@ export function createProjectFolderWorkerRuntime(
           }
         }
         const rootInfo = await lstat(root);
-        if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || (await realpath(root)) !== root)
+        if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
           throw new ProjectFolderServiceError('unsafe-path');
+        try {
+          root = resolveNonSymlinkRealPath(root);
+        } catch {
+          throw new ProjectFolderServiceError('unsafe-path');
+        }
         const result = await createFolderProject({
           catalogPath: config.catalogPath,
-          projectsRoot,
+          projectsRoot: root,
           ...(parentIdentity === undefined ? {} : { parentIdentity }),
           title: value.title,
           commit,
@@ -2098,12 +2198,8 @@ export function createProjectFolderWorkerRuntime(
         const disposition = catalog.projectDisposition(request.projectId);
         if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
         if (disposition.kind !== 'bound') return { kind: 'unbound' };
-        const existing = sessions.get(request.projectId);
-        if (existing !== undefined) {
-          existing.heads?.close();
-          await existing.handle.close();
-          sessions.delete(request.projectId);
-        }
+        const released = await releaseProjectResources(request.projectId);
+        if (!released) throw new ProjectFolderServiceError('io');
         const res = await softTrashProjectFolder({
           projectsRoot: dirname(disposition.record.root),
           projectFolder: disposition.record.root,

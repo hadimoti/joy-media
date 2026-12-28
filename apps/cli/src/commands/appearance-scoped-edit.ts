@@ -124,6 +124,7 @@ export function isScopedAppearanceKind(kind: unknown): boolean {
 /** Strict plan decoding; unknown fields cannot silently become a different reviewed operation. */
 export function readScopedAppearanceOperation(
   value: unknown,
+  onDetail?: (message: string) => void,
 ): ScopedAppearanceOperation | undefined {
   if (!record(value) || !isScopedAppearanceKind(value.kind)) return undefined;
   try {
@@ -230,7 +231,8 @@ export function readScopedAppearanceOperation(
         ...(set ? { value: value.value } : {}),
       };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof CommandFailure && error.message) onDetail?.(error.message);
     return undefined;
   }
   return undefined;
@@ -370,11 +372,14 @@ export function parseScopedAppearanceOperation(
       }
     }
   }
-  const operation = readScopedAppearanceOperation(value);
+  let detail: string | undefined;
+  const operation = readScopedAppearanceOperation(value, (message) => {
+    detail = message;
+  });
   if (operation === undefined)
     fail(
       'EDIT_APPEARANCE_ARGUMENT_INVALID',
-      'Supply the exact target and arguments shown by operations --format json.',
+      detail ?? 'Supply the exact target and arguments shown by operations --format json.',
     );
   return operation;
 }

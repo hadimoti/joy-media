@@ -12,43 +12,55 @@ preserved exactly; this exception never applies to shipped interface or sample c
 
 ## 1. Color tokens
 
-Neutral grays only. **No blue anywhere.** One amber accent. Semantic green/red are reserved for status. The shell follows a **CapCut-like tile layout** (§3b): pure-black canvas (`#000`) with medium-gray panel surfaces (`#252525`) separated by 2px black gaps and 16px outer corner radius on dock tiles.
+Neutral grays only. **No blue anywhere.** One amber accent. Semantic green/red are reserved for status. The shell follows a **CapCut-like tile layout** (§3b): pure-black canvas (`#000000`) with a strict **3-Gray neutral graphite ramp** (`#262626` Lighter Gray panels/chrome, `#191919` Darker Gray boxes/cards/bubbles/audio clips, `#323232` Lightest Gray controls/hover/active/borders) separated by 4px black gaps (`--joy-shell-gap`) and 10px outer corner radius on dock tiles.
 
-**The `:root` block of [app.css](apps/editor-web/src/app.css) is the only place a hex may be declared.** Every other rule references `var(--joy-*)`. A literal hex outside `:root` is a defect, not a style choice — that is how the ramp drifted to 103 distinct values and three competing yellows.
+**The `:root` block of [app.css](apps/editor-web/src/app.css) is the only place a hex may be declared, and every `:root` token must carry a direct `#rrggbb` or `rgba(...)` literal** (never `var(--joy-gray-*)` indirection inside `:root`, so contrast tests parse `:root` directly). Every other rule references `var(--joy-*)`. A literal hex outside `:root` is a defect, not a style choice — that is how the ramp drifted to 103 distinct values and three competing yellows.
 
-| Token                  | Hex                      | Use                                                                      |
-| ---------------------- | ------------------------ | ------------------------------------------------------------------------ |
-| `--joy-bg-app`         | `#000000`                | Root/page background, dock canvas, gap bleed                             |
-| `--joy-bg-panel`       | `#252525`                | Dockview group + content background, panel tile fill                     |
-| `--joy-bg-chrome`      | `#2d2d2d`                | Dock tab strips, nested toolbars (app header/menubar are `--joy-bg-app`) |
-| `--joy-bg-elevated`    | `#333333`                | Dropdowns, popovers, active dock tab tile                                |
-| `--joy-bg-raised`      | `#383838`                | Cards, list rows (history entries, workflow rows, asset cards)           |
-| `--joy-bg-inset`       | `#1e1e1e`                | Sunken sections, inactive dock tab tile                                  |
-| `--joy-bg-control`     | `#3a3a3a`                | Buttons, lanes, interactive fills                                        |
-| `--joy-bg-hover`       | `#323232`                | Hovered controls, hovered dock tab                                       |
-| `--joy-bg-active`      | `#404040`                | Pressed / selected control fill                                          |
-| `--joy-bg-input`       | `#1a1a1a`                | Text inputs, selects                                                     |
-| `--joy-bg-deep`        | `#000000`                | Canvases, code/expression fields, preview wells                          |
-| `--joy-border-subtle`  | `rgb(255 255 255 / 7%)`  | Hairlines inside a surface                                               |
-| `--joy-border`         | `#3a3a3a`                | Default borders/dividers                                                 |
-| `--joy-border-strong`  | `#484848`                | Control borders                                                          |
-| `--joy-border-hover`   | `#5a5a62`                | Hovered control borders, clip borders                                    |
-| `--joy-gap`            | `#000000`                | Dockview separators, workspace gaps (same as canvas)                     |
-| `--joy-shell-gap`      | `2px`                    | Outer dock padding + split separator width + groupview border            |
-| `--joy-radius-panel`   | `16px`                   | Outer dock group / panel tile corners (tab rail + body)                  |
-| `--joy-radius-inner`   | `10px`                   | Inner wells, dock icon-tab corners, import zones                         |
-| `--joy-text`           | `#ececef`                | Primary text                                                             |
-| `--joy-text-secondary` | `rgb(255 255 255 / 64%)` | Supporting text inside a row                                             |
-| `--joy-text-muted`     | `#a8a8b0`                | Secondary text, inactive tabs                                            |
-| `--joy-text-faint`     | `#96969f`                | Hints, timestamps, metadata; still AA-readable on panel gray             |
-| `--joy-text-disabled`  | `rgb(255 255 255 / 28%)` | Text inside an inactive panel body (§3c)                                 |
-| `--joy-accent`         | `#f4b72f`                | **The** accent — see the scarcity list below                             |
-| `--joy-accent-hover`   | `#ffc94f`                | Accent under hover only                                                  |
-| `--joy-accent-dim`     | `rgb(244 183 47 / 22%)`  | Accent washes: drag-over fill, active-tab underline                      |
-| `--joy-ok`             | `#6fcf97`                | Success/connected status only                                            |
-| `--joy-danger`         | `#ef6a6a`                | Failure/revoked status and error text only                               |
+| Token                        | Hex / Value                       | Use                                                                                            |
+| ---------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--joy-gray-dark`            | `#191919`                         | Primitive Tier 1 — Darker Gray (0-chroma neutral graphite; boxes, cards, bubbles, audio clips) |
+| `--joy-gray-mid`             | `#262626`                         | Primitive Tier 2 — Lighter Gray (0-chroma neutral graphite; app & panel backgrounds, chrome)   |
+| `--joy-gray-light`           | `#323232`                         | Primitive Tier 3 — Lightest Gray (0-chroma neutral graphite; controls, hover, active, borders) |
+| `--joy-bg-app`               | `#000000`                         | Root/page background, dock canvas, gap bleed (Protected Pure Black)                            |
+| `--joy-bg-header`            | `#000000`                         | Top application header bar (Protected Pure Black)                                              |
+| `--joy-bg-input`             | `#000000`                         | Text inputs, selects, textareas, checkboxes, comboboxes (Protected Pure Black)                 |
+| `--joy-bg-dropdown`          | `#000000`                         | Resting dropdown/menu/listbox popovers (Protected Pure Black)                                  |
+| `--joy-bg-deep`              | `#000000`                         | Canvases, preview letterbox wells, modal scrims (Protected Pure Black)                         |
+| `--joy-gap`                  | `#000000`                         | Dockview separators, workspace gaps (Protected Pure Black)                                     |
+| `--joy-bg-panel`             | `#262626`                         | Base Dockview panel tiles, modal/popover shells, timeline lane body (Lighter Gray)             |
+| `--joy-bg-chrome`            | `#262626`                         | Dock tab strips, nested toolbars, chrome rails (Lighter Gray)                                  |
+| `--joy-bg-inset`             | `#191919`                         | Boxes, stat tiles, recessed wells, audio clips & waveform surfaces (Darker Gray)               |
+| `--joy-bg-surface`           | `#191919`                         | Card/box surfaces standing on `#262626` panels (Darker Gray)                                   |
+| `--joy-bg-elevated`          | `#191919`                         | Boxes, cards, popovers, user chat bubbles, code/table blocks (Darker Gray)                     |
+| `--joy-bg-raised`            | `#191919`                         | List/asset/runtime rows, history/workflow entries (Darker Gray)                                |
+| `--joy-bg-control`           | `#323232`                         | Resting buttons, chips, pills, interactive control fills (Lightest Gray)                       |
+| `--joy-bg-hover`             | `#323232`                         | Hovered buttons, rows, options, dock tabs (Lightest Gray)                                      |
+| `--joy-bg-active`            | `#323232`                         | Pressed / active / selected pills & segments (Lightest Gray)                                   |
+| `--joy-border-subtle`        | `rgba(255, 255, 255, 0.08)`       | Hairlines inside a surface                                                                     |
+| `--joy-border-soft`          | `rgba(255, 255, 255, 0.1)`        | Soft structural dividers                                                                       |
+| `--joy-border-input`         | `rgba(255, 255, 255, 0.16)`       | Resting input & combobox borders                                                               |
+| `--joy-border`               | `#323232`                         | Default structural opaque borders/dividers (Lightest Gray)                                     |
+| `--joy-border-strong`        | `rgba(255, 255, 255, 0.2)`        | Emphasized control borders                                                                     |
+| `--joy-border-input-hover`   | `rgba(255, 255, 255, 0.28)`       | Hovered input borders                                                                          |
+| `--joy-border-hover`         | `rgba(255, 255, 255, 0.34)`       | Hovered control borders, clip borders                                                          |
+| `--joy-shadow-popover`       | `0 8px 24px rgba(0, 0, 0, 0.48)`  | Popover & menu elevation shadow                                                                |
+| `--joy-shadow-lg`            | `0 20px 48px rgba(0, 0, 0, 0.65)` | Modal & dialog elevation shadow                                                                |
+| `--joy-shell-gap`            | `var(--space-1)` (`4px`)          | Outer dock padding + split separator width + groupview border                                  |
+| `--joy-radius-panel`         | `10px`                            | Outer dock group / panel tile corners (tab rail + body)                                        |
+| `--joy-radius-inner`         | `8px`                             | Inner wells, dock icon-tab corners, import zones                                               |
+| `--joy-text`                 | `#e6e6e6`                         | Primary text (0-chroma, 12.13:1 on `#262626`, AAA across all tiers)                            |
+| `--joy-text-secondary`       | `#b8b8b8`                         | Supporting text inside a row (0-chroma, 7.63:1 on `#262626`)                                   |
+| `--joy-text-faint`           | `#9e9e9e`                         | Hints, timestamps, metadata (0-chroma, 5.65:1 on `#262626`, AA across all tiers)               |
+| `--joy-text-disabled`        | `rgba(255, 255, 255, 0.28)`       | Text inside an inactive panel body (§3c)                                                       |
+| `--joy-accent`               | `#ffd568`                         | **The** accent — see the scarcity list below                                                   |
+| `--joy-accent-hover`         | `#ffc94f`                         | Accent under hover only                                                                        |
+| `--joy-accent-dim`           | `rgb(244 183 47 / 22%)`           | Accent washes: drag-over fill, active-tab underline                                            |
+| `--joy-on-accent`            | `#1a1408`                         | Text/glyphs printed on top of an accent fill                                                   |
+| `--joy-ok` / `--joy-success` | `#6fcf97`                         | Success/connected status only                                                                  |
+| `--joy-danger`               | `#ef6a6a`                         | Failure/revoked status and error text only                                                     |
+| `--joy-warning`              | `#f2c65a`                         | Warning status (harmonizes with `--joy-accent`)                                                |
 
-**Retired.** `--joy-accent-soft` (`#d4b06a`) and the hardcoded `#e9b949` are removed. Three yellows within one surface is why the editor reads mustard rather than Adobe-amber. Anything that used `accent-soft` for a "secondary active" state now uses `--joy-text` (active but not special) or `--joy-accent` (genuinely the current thing).
+**Retired.** `--joy-text-muted` (forbidden by `text-roles.test.ts`), `--joy-accent-soft` (`#d4b06a`), and the hardcoded `#e9b949` are removed. Three yellows within one surface is why the editor reads mustard rather than Adobe-amber. Anything that used `accent-soft` for a "secondary active" state now uses `--joy-text` (active but not special) or `--joy-accent` (genuinely the current thing).
 
 ### 1a. Accent scarcity (binding)
 
@@ -92,9 +104,9 @@ Owner direction, 2026-07-28: the editor workspace reads like CapCut's Media tab 
 | Rule          | Implementation                                                                                                                                                                                                                                                                                                            |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Canvas        | `#root .workspace`, `.app-header`, `.app-menubar`, and `--joy-bg-app` are `#000000`. Workspace gets `padding: var(--joy-shell-gap)` (2px). `--dv-group-view-background-color` must stay black too — dockview paints `.dv-dockview` with that variable; gray there shows through rounded tile corners.                     |
-| Panel tile    | Each `.dv-groupview` is `--joy-bg-panel` (`#252525`), `border-radius: var(--joy-radius-panel)` (16px), `overflow: hidden`. Apply radius on `.dv-groupview` itself (not only under `.dv-resize-container` — docked groups live in `.dv-view`). Tab rail + `.dv-content-container` share the same outer radius as one tile. |
-| Gap rhythm    | `--dv-separator-border` and split `::before` separators use `--joy-gap` at `--joy-shell-gap` width. Each groupview also carries a `2px solid var(--joy-bg-app)` border so adjacent tiles never touch.                                                                                                                     |
-| Tab rail      | `.dv-tabs-and-actions-container` / `.dv-void-container` / `.dv-tab` / `.panel-tab` are **transparent** — no gray chips behind icons. Active tab icon tint stays amber (§1a); inactive stays `--joy-text-muted`.                                                                                                           |
+| Panel tile    | Each `.dv-groupview` is `--joy-bg-panel` (`#262626`), `border-radius: var(--joy-radius-panel)` (10px), `overflow: hidden`. Apply radius on `.dv-groupview` itself (not only under `.dv-resize-container` — docked groups live in `.dv-view`). Tab rail + `.dv-content-container` share the same outer radius as one tile. |
+| Gap rhythm    | `--dv-separator-border` and split `::before` separators use `--joy-gap` at `--joy-shell-gap` width. Each groupview also carries a `var(--joy-shell-gap) solid var(--joy-bg-app)` border so adjacent tiles never touch.                                                                                                    |
+| Tab rail      | `.dv-tabs-and-actions-container` / `.dv-void-container` / `.dv-tab` / `.panel-tab` are **transparent** — no gray chips behind icons. Active tab icon tint stays amber (§1a); inactive stays `--joy-text-faint`.                                                                                                           |
 | Panel content | `.dv-content-container` / `.dv-react-part` fill `--joy-bg-panel`. `.joy-panel-root` does not repaint its own background — content sits inside the dock tile. Timeline, Dual Lens, and Monitor stay flush (`padding: 0`) inside their tile.                                                                                |
 | Inner wells   | Import zones, category rails, nested lists use `--joy-bg-inset` / `--joy-bg-elevated` with `--joy-radius-inner`.                                                                                                                                                                                                          |
 

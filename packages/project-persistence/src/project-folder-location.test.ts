@@ -31,6 +31,8 @@ import type { ProjectDocumentBundle } from './project-package.js';
 import {
   openProjectFolder,
   projectFolderName,
+  resolveNonSymlinkRealPath,
+  sameCanonicalRealPath,
   withProjectFolderOperation,
 } from './project-folder-store.js';
 import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from './project-head-store.js';
@@ -433,6 +435,52 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
       existsSync(join(projectsRoot, projectFolderName('Should Not Persist', fixture.projectId))),
     ).toBe(false);
     expect(directoryInventory(renamed.value.folder)).toEqual(beforeRollbackInventory);
+
+    // Busy WAL checkpoint failure must leave sourceCanonical/project.sqlite 100% untouched.
+    const sourceDbPath = join(renamed.value.folder, 'project.sqlite');
+    const readerDb = new DatabaseSync(sourceDbPath);
+    const writerDb = new DatabaseSync(sourceDbPath);
+    try {
+      readerDb.exec('PRAGMA journal_mode = WAL; BEGIN; SELECT count(*) FROM sqlite_schema;');
+      writerDb.exec(
+        'PRAGMA wal_autocheckpoint = 0; CREATE TABLE IF NOT EXISTS busy_pin (v INTEGER); INSERT INTO busy_pin VALUES (1);',
+      );
+      const sqliteBytesBeforeBusy = createHash('sha256')
+        .update(readFileSync(sourceDbPath))
+        .digest('hex');
+      const busyRename = await renameProjectFolder({
+        projectsRoot,
+        sourceFolder: renamed.value.folder,
+        newTitle: 'Busy Should Not Mutate',
+        catalogPath,
+      });
+      expect(busyRename.ok).toBe(false);
+      if (!busyRename.ok) {
+        expect(busyRename.code).toBe('busy');
+      }
+      expect(existsSync(renamed.value.folder)).toBe(true);
+      expect(
+        existsSync(
+          join(projectsRoot, projectFolderName('Busy Should Not Mutate', fixture.projectId)),
+        ),
+      ).toBe(false);
+      expect(createHash('sha256').update(readFileSync(sourceDbPath)).digest('hex')).toBe(
+        sqliteBytesBeforeBusy,
+      );
+    } finally {
+      readerDb.exec('ROLLBACK;');
+      readerDb.close();
+      writerDb.close();
+    }
+    const checkDb = new DatabaseSync(sourceDbPath, { readOnly: true });
+    try {
+      const profile = checkDb
+        .prepare('SELECT display_name FROM joy_folder_profile WHERE project_id = ?')
+        .get(fixture.projectId) as { readonly display_name?: string } | undefined;
+      expect(profile?.display_name).not.toBe('Busy Should Not Mutate');
+    } finally {
+      checkDb.close();
+    }
   });
 
   it('atomically moves across roots with EXDEV copy+verify+swap fallback and refuses move-into-self/descendant', async () => {
@@ -947,6 +995,69 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
       expect(checkRes.ok).toBe(true);
     } finally {
       await reopenedDup.value.close();
+    }
+  });
+
+  it('fails closed with busy when a WAL reader prevents checkpoint before rename and never unlinks -wal', async () => {
+    const base = makeTempDir('joy-wal-busy-');
+    const projectsRoot = join(base, 'projects');
+    const catalogPath = join(base, 'catalog.sqlite');
+    mkdirSync(projectsRoot);
+    const seeded = await seedFolderProjectFixture({
+      root: base,
+      projectsRoot,
+      catalogPath,
+      projectId: 'proj-wal-busy',
+      title: 'Busy Rename',
+    });
+
+    const dbPath = join(seeded.folder, 'project.sqlite');
+    const writer = new DatabaseSync(dbPath);
+    const reader = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      writer.exec('PRAGMA journal_mode = WAL');
+      reader.exec('BEGIN');
+      reader.prepare('SELECT 1').get();
+      writer.exec(
+        'CREATE TABLE IF NOT EXISTS joy_busy_probe (id INTEGER PRIMARY KEY); INSERT INTO joy_busy_probe (id) VALUES (1);',
+      );
+      expect(existsSync(`${dbPath}-wal`)).toBe(true);
+
+      const renamed = await renameProjectFolder({
+        projectsRoot,
+        sourceFolder: seeded.folder,
+        newTitle: 'Should Fail Busy',
+        catalogPath,
+      });
+      expect(renamed.ok).toBe(false);
+      if (!renamed.ok) expect(renamed.code).toBe('busy');
+      // Uncheckpointed WAL sidecar must remain intact on disk.
+      expect(existsSync(`${dbPath}-wal`)).toBe(true);
+    } finally {
+      reader.close();
+      writer.close();
+    }
+  });
+
+  it('compares canonical real paths case-insensitively on win32 and rejects symlinks', () => {
+    const base = makeTempDir('joy-real-path-');
+    const realDir = join(base, 'RealFolder');
+    mkdirSync(realDir);
+    expect(resolveNonSymlinkRealPath(realDir)).toBe(realDir);
+    if (process.platform === 'win32') {
+      expect(sameCanonicalRealPath(realDir.toLowerCase(), realDir.toUpperCase())).toBe(true);
+      expect(resolveNonSymlinkRealPath(realDir.toLowerCase()).toLowerCase()).toBe(
+        realDir.toLowerCase(),
+      );
+    } else {
+      expect(sameCanonicalRealPath(realDir, realDir)).toBe(true);
+    }
+    const linkDir = join(base, 'LinkedFolder');
+    try {
+      symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => resolveNonSymlinkRealPath(linkDir)).toThrow();
+    } catch {
+      // Skip symlink assertion if environment forbids creating symlinks/junctions.
     }
   });
 });

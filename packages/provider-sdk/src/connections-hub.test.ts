@@ -413,4 +413,60 @@ describe('Connections Hub, Modality Routing & Zero Silent Paid Fallback (AI-01-T
     expect(reopened.snapshotCorrupted).toBe(true);
     expect(reopened.snapshotDiagnostic).toContain('Malformed');
   });
+
+  it('models Strata and WanGP loopback and opt-in LAN bridges with honest egress disclosures', () => {
+    const strataLoopback = createConnectionDescriptor({
+      id: 'strata-local',
+      category: 'local-endpoint',
+      routeKind: 'local-loopback',
+      providerId: 'strata',
+      displayName: 'Strata Local',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      modelId: 'nemochonk-95b',
+    });
+    expect(strataLoopback.localOnly).toBe(true);
+    expect(strataLoopback.billable).toBe(false);
+    expect(strataLoopback.advertisedCapabilities).toEqual(['text']);
+    expect(strataLoopback.dataEgressDisclosure.dataLeavesProject).toBe(false);
+
+    const wangpLoopback = createConnectionDescriptor({
+      id: 'wangp-local',
+      category: 'local-endpoint',
+      routeKind: 'local-loopback',
+      providerId: 'wangp',
+      displayName: 'WanGP Local',
+      baseUrl: 'http://127.0.0.1:8000/mcp',
+      modelId: 'wan2.2-t2v',
+    });
+    expect(wangpLoopback.localOnly).toBe(true);
+    expect(wangpLoopback.billable).toBe(false);
+    expect(wangpLoopback.advertisedCapabilities).toEqual(['image', 'video']);
+
+    expect(() =>
+      createConnectionDescriptor({
+        id: 'wangp-lan-denied',
+        category: 'local-endpoint',
+        routeKind: 'local-loopback',
+        providerId: 'wangp',
+        displayName: 'WanGP LAN',
+        baseUrl: 'http://10.99.99.2:8000/mcp',
+        modelId: 'wan2.2-t2v',
+      }),
+    ).toThrow(/Refused connection endpoint/i);
+
+    const wangpLan = createConnectionDescriptor({
+      id: 'wangp-lan-ok',
+      category: 'local-endpoint',
+      routeKind: 'local-loopback',
+      providerId: 'wangp',
+      displayName: 'WanGP LAN',
+      baseUrl: 'http://10.99.99.2:8000/mcp',
+      allowExplicitLanBridge: true,
+      modelId: 'wan2.2-t2v',
+    });
+    expect(wangpLan.localOnly).toBe(false);
+    expect(wangpLan.billable).toBe(false);
+    expect(wangpLan.dataEgressDisclosure.dataLeavesProject).toBe(true);
+    expect(wangpLan.dataEgressDisclosure.summary).toContain('LAN');
+  });
 });

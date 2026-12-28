@@ -13,6 +13,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
+import { BEAT_REACTIVE_BROWSER_MODULE } from './beat-reactive.js';
 import { generateOpenFilmOfflineCsp } from './csp.js';
 import type { AsyncHeadlessSceneDriver, RenderedSceneSurface } from './headless.js';
 import { folderServer, TYPES, within } from './vendor/openfilm/folder-server.js';
@@ -172,6 +173,16 @@ export function resolveJoyVirtualAsset(
     if (explicit && existsSync(explicit)) {
       const type = TYPES[extname(explicit).toLowerCase()] ?? 'text/javascript; charset=utf-8';
       return { filePath: explicit, contentType: type };
+    }
+    if (
+      rest === 'beat-reactive.js' ||
+      rest === 'beat-reactive.mjs' ||
+      rest === 'beat-reactive/index.js'
+    ) {
+      return {
+        body: BEAT_REACTIVE_BROWSER_MODULE,
+        contentType: 'text/javascript; charset=utf-8',
+      };
     }
     // Support `/__joy/libs/three.module.js`, `/__joy/libs/three/three.module.js`, `/__joy/libs/gsap/...`.
     const slash = rest.indexOf('/');

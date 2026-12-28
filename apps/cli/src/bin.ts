@@ -144,9 +144,15 @@ export function trackLongRunning<T>(fn: () => Promise<T>): Promise<T> {
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   if (argv[0] === 'mcp') {
+    const mcpArgs = argv.slice(1);
+    if (mcpArgs.includes('--help') || mcpArgs.includes('-h')) {
+      const code = await runCli(argv);
+      await exitWithCode(code);
+      return;
+    }
     try {
       const { parseMcpCliArgs, serveMcp } = await import('./mcp-stdio.js');
-      const mcpOptions = parseMcpCliArgs(argv.slice(1));
+      const mcpOptions = parseMcpCliArgs(mcpArgs);
       await serveMcp(process.stdin, process.stdout, mcpOptions);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

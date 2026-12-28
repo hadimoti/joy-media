@@ -3,7 +3,7 @@
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
 }
 
 .joy-speed-mode-row {
@@ -11,8 +11,8 @@
   grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: 4px;
   padding: 2px;
-  background: var(--joy-bg-elevated, #141416);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
 }
 
@@ -22,7 +22,7 @@
   height: 26px;
   padding: 0 8px;
   background: transparent;
-  color: var(--joy-text-secondary, #b2b2b8);
+  color: var(--joy-text-secondary);
   border: 1px solid transparent;
   border-radius: 4px;
   font-size: 12px;
@@ -30,16 +30,16 @@
 }
 
 .joy-speed-mode-btn.is-active {
-  background: var(--joy-bg-card, #1d1d20);
-  color: var(--joy-accent, #ffd568);
-  border-color: var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-active);
+  color: var(--joy-accent);
+  border-color: var(--joy-border-subtle);
 }
 
 .joy-speed-chip-btn,
 .joy-speed-icon-btn {
-  background: var(--joy-bg-elevated, #141416);
-  border-color: var(--joy-border-subtle, #26262a);
-  color: var(--joy-text, #f4f4f6);
+  background: var(--joy-bg-control);
+  border-color: var(--joy-border-subtle);
+  color: var(--joy-text);
 }
 
 .joy-speed-pair-row {
@@ -68,7 +68,7 @@
   gap: 3px;
   min-width: 0;
   font-size: 12px;
-  color: var(--joy-text-secondary, #b2b2b8);
+  color: var(--joy-text-secondary);
 }
 
 .joy-speed-input,
@@ -77,8 +77,8 @@
   height: 26px;
   padding: 0 6px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-input);
   border-radius: 4px;
   font-size: 12px;
   box-sizing: border-box;
@@ -93,41 +93,41 @@
 .joy-speed-curve-svg {
   width: 100%;
   height: 90px;
-  background: var(--joy-bg-elevated, #141416);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-inset);
+  border: 1px solid var(--joy-border);
   border-radius: 6px;
 }
 
 .joy-speed-1x-line {
-  stroke: var(--joy-border-subtle, #34343a);
+  stroke: var(--joy-border);
   stroke-dasharray: 4 4;
   stroke-width: 1;
 }
 
 .joy-speed-polyline {
   fill: none;
-  stroke: var(--joy-accent, #ffd568);
+  stroke: var(--joy-accent);
   stroke-width: 2;
 }
 
 .joy-speed-node {
-  fill: var(--joy-bg-elevated, #141416);
-  stroke: var(--joy-accent, #ffd568);
+  fill: var(--joy-bg-elevated);
+  stroke: var(--joy-accent);
   stroke-width: 2;
   cursor: pointer;
 }
 
 .joy-speed-node.is-selected {
-  fill: var(--joy-accent, #ffd568);
+  fill: var(--joy-accent);
 }
 
 .joy-speed-error {
   margin: 0;
   padding: 6px 8px;
-  background: var(--joy-bg-elevated, #141416);
-  border: 1px solid var(--joy-accent, #ffd568);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-accent);
   border-radius: 4px;
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
   font-size: 12px;
 }
 
@@ -136,6 +136,6 @@
 .joy-speed-icon-btn:focus-visible:not([data-joy-pointer-focus]),
 .joy-speed-input:focus-visible:not([data-joy-pointer-focus]),
 .joy-speed-select:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #ffd568);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }

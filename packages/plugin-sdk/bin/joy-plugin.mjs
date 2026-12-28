@@ -24,7 +24,14 @@ import { createPluginScaffold } from '../dist/index.js';
 
 const BUNDLE_VERSION = '1.1.4';
 const BUNDLE_SKILLS = /** @type {const} */ ({
-  'joy-media-desktop': ['SKILL.md', 'TOOLS.md'],
+  'joy-media-desktop': [
+    'NOTICE.md',
+    'SKILL.md',
+    'TOOLS.md',
+    'references/openfilm-html-scenes-and-beat-sync.md',
+    'resources/html-scene-payload.schema.json',
+    'scripts/validate-scene.mjs',
+  ],
   'joy-media-cli': ['SKILL.md', 'RECIPES.md'],
   'joy-film-craft': ['SKILL.md', 'NOTICE.md'],
   'joy-media-assets': ['SKILL.md', 'TAXONOMY.md'],
@@ -456,9 +463,10 @@ function runBundleInstall(argv) {
 
   for (const [skillName, docNames] of Object.entries(BUNDLE_SKILLS)) {
     for (const docName of docNames) {
-      const src = join(repoRoot, 'skills', skillName, docName);
+      const segments = docName.split('/');
+      const src = join(repoRoot, 'skills', skillName, ...segments);
       const bytes = readRegularFileChecked(src);
-      writeTracked(join('skills', skillName, docName), bytes);
+      writeTracked(join('skills', skillName, ...segments), bytes);
     }
   }
 
@@ -550,7 +558,7 @@ function runBundleUninstall(argv) {
 
     for (const [skillName, docNames] of Object.entries(BUNDLE_SKILLS)) {
       for (const docName of docNames) {
-        const relPath = join('skills', skillName, docName);
+        const relPath = join('skills', skillName, ...docName.split('/'));
         const absPath = join(targetDir, relPath);
         if (!existsSync(absPath)) continue;
         readRegularFileChecked(absPath);
@@ -588,6 +596,9 @@ function runBundleUninstall(argv) {
     removeEmptyDirs(
       targetDir,
       [
+        join('skills', 'joy-media-desktop', 'references'),
+        join('skills', 'joy-media-desktop', 'resources'),
+        join('skills', 'joy-media-desktop', 'scripts'),
         join('skills', 'joy-media-desktop'),
         join('skills', 'joy-media-cli'),
         join('skills', 'joy-film-craft'),

@@ -179,7 +179,7 @@ async function handshakeAndListTools(
     result: {
       protocolVersion,
       capabilities: { tools: {} },
-      serverInfo: { name: 'joy-media', version: '1.2.2' },
+      serverInfo: { name: 'joy-media', version: '1.2.3' },
     },
   });
 
@@ -187,7 +187,7 @@ async function handshakeAndListTools(
   server.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const listed = await server.receive();
   const names = (listed.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
-  expect(names).toHaveLength(9);
+  expect(names).toHaveLength(15);
   expect(names).toEqual([
     'joy_capabilities',
     'joy_project_open',
@@ -198,6 +198,12 @@ async function handshakeAndListTools(
     'joy_render',
     'joy_job_cancel',
     'joy_list_operations',
+    'joy_scene_write_html',
+    'joy_scene_inspect_frame',
+    'joy_bridges_status',
+    'joy_generation_models',
+    'joy_generation_submit',
+    'joy_generation_status',
   ]);
 }
 
@@ -218,7 +224,7 @@ describe('built joy-media mcp stdio process', () => {
     }
   });
 
-  it('handshakes, lists exactly 9 tools on both 2025-03-26 NDJSON and 2024-11-05 Content-Length, and executes fused scene.importAndPlace / placePreset / undo', async () => {
+  it('handshakes, lists 11 tools on both 2025-03-26 NDJSON and 2024-11-05 Content-Length, and executes fused scene.importAndPlace / placePreset / undo', async () => {
     const sandboxDir = mkdtempSync(join(tmpdir(), 'joy-mcp-proc-'));
     tempDirs.push(sandboxDir);
     const projectsRoot = join(sandboxDir, 'projects');
@@ -515,10 +521,10 @@ describe('built joy-media mcp stdio process', () => {
       false,
     );
 
-    // S5 MCP: confirm strictly 9 tools, geometry capability on joy_capabilities, and fused preset fallback + joy_undo
+    // S5 MCP: confirm all 11 tools, geometry capability on joy_capabilities, and fused preset fallback + joy_undo
     serverB.send({ jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} });
     const toolsResp = (await serverB.receive()) as { result: { tools: Array<{ name: string }> } };
-    expect(toolsResp.result.tools).toHaveLength(9);
+    expect(toolsResp.result.tools).toHaveLength(15);
 
     serverB.send({
       jsonrpc: '2.0',

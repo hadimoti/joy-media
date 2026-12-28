@@ -75,4 +75,92 @@ describe('compileTitleInsertion RTL and first-strong-letter anchor parity', () =
       latinLeadingAutoBundle.visual.visualObjects['text-name-role-plan-mixed-auto-0']?.transform.x,
     ).toBe(Math.round(1080 * 0.1));
   });
+
+  it('BUG-P11-CLI-02: keeps 9:16 placement presets distinct inside Y 230..1440 and honors explicit xPx/yPx', () => {
+    const head1080 = makeHead(1080, 1920);
+    const presets = ['top', 'upper', 'center', 'lower-third', 'bottom'] as const;
+    const ys = Object.fromEntries(
+      presets.map((placementPreset) => {
+        const bundle = compileTitleInsertion(
+          head1080,
+          {
+            kind: 'text.insertTemplate',
+            templateId: 'bold-stack',
+            content: 'Safe Line',
+            startUs: 0,
+            durationUs: 2_000_000,
+            placementPreset,
+          },
+          `plan-${placementPreset}`,
+        );
+        return [
+          placementPreset,
+          bundle.visual.visualObjects[`text-bold-stack-plan-${placementPreset}-0`]?.transform.y,
+        ];
+      }),
+    );
+    expect(ys['top']).toBe(240);
+    expect(ys['upper']).toBe(320);
+    expect(ys['center']).toBe(960);
+    expect(ys['lower-third']).toBe(1320);
+    expect(ys['bottom']).toBe(1360);
+    expect(ys['top']).not.toBe(ys['upper']);
+    expect(ys['top']!).toBeGreaterThanOrEqual(230);
+    expect(ys['bottom']!).toBeLessThanOrEqual(1400);
+
+    const customBundle = compileTitleInsertion(
+      head1080,
+      {
+        kind: 'text.insertTemplate',
+        templateId: 'highlight-word',
+        content: 'Pixel exact',
+        startUs: 0,
+        durationUs: 2_000_000,
+        placementPreset: 'upper',
+        xPx: 540,
+        yPx: 1325,
+      },
+      'plan-custom-xy',
+    );
+    const customObj = customBundle.visual.visualObjects['text-highlight-word-plan-custom-xy-0']!;
+    expect(customObj.transform.x).toBe(540);
+    // Default anchorY:'center' offsets transform.y upward by half text height + leading
+    expect(customObj.transform.y).toBeLessThan(1300);
+    expect(customObj.transform.y).toBeGreaterThan(1240);
+
+    const topAnchoredBundle = compileTitleInsertion(
+      head1080,
+      {
+        kind: 'text.insertTemplate',
+        templateId: 'highlight-word',
+        content: 'Top exact',
+        startUs: 0,
+        durationUs: 2_000_000,
+        placementPreset: 'upper',
+        xPx: 540,
+        yPx: 1325,
+        anchorY: 'top',
+      },
+      'plan-custom-top',
+    );
+    const topObj = topAnchoredBundle.visual.visualObjects['text-highlight-word-plan-custom-top-0']!;
+    expect(topObj.transform.x).toBe(540);
+    expect(topObj.transform.y).toBe(1325);
+
+    expect(() =>
+      compileTitleInsertion(
+        head1080,
+        {
+          kind: 'text.insertTemplate',
+          templateId: 'highlight-word',
+          content: 'Out of bounds',
+          startUs: 0,
+          durationUs: 2_000_000,
+          placementPreset: 'upper',
+          yPx: 250_000,
+        },
+        'plan-bad-y',
+      ),
+    ).toThrow(/yPx/u);
+  });
 });

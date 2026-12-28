@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CommandTransaction } from '@joy-media/commands';
@@ -14,6 +14,14 @@ import {
 } from '@joy-media/project-schema';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
+import { DualLensPanel } from './DualLensPanel.js';
+import type { DualLensProjection } from './dual-lens-model.js';
+import {
+  TIMELINE_ZOOM_STEP_FACTOR,
+  computeTimelineZoomBounds,
+  sliderToPixelsPerSecond,
+  wheelDeltaToZoomFactor,
+} from './timeline-ruler-scale.js';
 import {
   canUseEditorSpaceTarget,
   editorPointerSpaceButton,
@@ -1311,18 +1319,38 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(mounted.container.querySelector('button[aria-label="Duplicate clip"]')).toBeNull();
     await click(button('Zoom out'));
     expect(mounted.callbacks.viewportChange).toHaveBeenCalledOnce();
+    expect(mounted.callbacks.viewportChange).toHaveBeenLastCalledWith({
+      originUs: 0,
+      pixelsPerSecond: expect.closeTo(20 / TIMELINE_ZOOM_STEP_FACTOR, 6),
+    });
     expect(mounted.callbacks.autoFitChange).toHaveBeenCalledWith(false);
     await click(button('Zoom in'));
     expect(mounted.callbacks.viewportChange).toHaveBeenCalledTimes(2);
+    expect(mounted.callbacks.viewportChange).toHaveBeenLastCalledWith({
+      originUs: 0,
+      pixelsPerSecond: expect.closeTo(20 * TIMELINE_ZOOM_STEP_FACTOR, 6),
+    });
     const slider = mounted.container.querySelector<HTMLInputElement>(
       'input[aria-label="Timeline zoom"]',
     )!;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(slider, '35');
+    expect(slider.min).toBe('0');
+    expect(slider.max).toBe('1');
+    expect(slider.step).toBe('0.001');
+    const bounds = computeTimelineZoomBounds({
+      timelineDurationUs: 10 * SECOND_US,
+      fitContentDurationUs: Math.round(6 * SECOND_US * 1.04),
+      laneViewportWidthPx: 0,
+      frameRate: project().compositions.root!.frameRate,
+      currentPixelsPerSecond: 20,
+    });
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(slider, '0.5');
     await act(async () => slider.dispatchEvent(new Event('input', { bubbles: true })));
     await act(async () => slider.dispatchEvent(new Event('change', { bubbles: true })));
+    const expectedMidPps = sliderToPixelsPerSecond(0.5, bounds.minPps, bounds.maxPps);
+    expect(expectedMidPps).toBeCloseTo(Math.sqrt(bounds.minPps * bounds.maxPps), 6);
     expect(mounted.callbacks.viewportChange).toHaveBeenLastCalledWith({
       originUs: 0,
-      pixelsPerSecond: 35,
+      pixelsPerSecond: expect.closeTo(expectedMidPps, 6),
     });
     expect(mounted.dispatch).not.toHaveBeenCalled();
     await click(button('Fit timeline to width'));
@@ -2778,5 +2806,244 @@ describe('TimelinePanel toolbar and track controls', () => {
     expect(split.disabled).toBe(true);
     await click(split);
     expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('commits anchored zoom scrollLeft and --timeline-scroll-left synchronously in useLayoutEffect', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const currentProject = project();
+    const noop = vi.fn();
+    let latestPps = 100;
+
+    function ControlledTimeline() {
+      const [viewport, setViewport] = useState({ originUs: 0, pixelsPerSecond: 100 });
+      latestPps = viewport.pixelsPerSecond;
+      return (
+        <TimelinePanel
+          project={currentProject}
+          playheadUs={3 * SECOND_US}
+          playing={false}
+          selectedIds={[]}
+          viewport={viewport}
+          onViewportChange={setViewport}
+          autoFit={false}
+          onAutoFitChange={noop}
+          onTogglePlayback={noop}
+          onSeek={noop}
+          onToggleSelection={noop}
+          onClearSelection={noop}
+          onDispatch={noop}
+        />
+      );
+    }
+
+    await act(async () => root.render(<ControlledTimeline />));
+    const scroller = container.querySelector<HTMLDivElement>('.timeline-tracks')!;
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 992 });
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 992,
+      bottom: 300,
+      width: 992,
+      height: 300,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Playhead at 3s * 100px/s = 300px; with scrollLeft=100px, visible playhead X is 200px.
+    scroller.scrollLeft = 100;
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    await click(zoomIn);
+
+    // Synchronous useLayoutEffect commit: playhead stays pinned at 200px without waiting for rAF.
+    expect(latestPps).toBeCloseTo(100 * TIMELINE_ZOOM_STEP_FACTOR, 6);
+    const expectedPlayheadAnchoredScroll = 3 * latestPps - 200;
+    expect(scroller.scrollLeft).toBeCloseTo(expectedPlayheadAnchoredScroll, 3);
+    expect(scroller.style.getPropertyValue('--timeline-scroll-left')).toBe(
+      `${scroller.scrollLeft}px`,
+    );
+
+    // Scroll playhead off-screen to the left; zoom anchors to viewport center (400px).
+    const beforeCenterZoomPps = latestPps;
+    scroller.scrollLeft = 500;
+    await click(zoomIn);
+    const expectedCenterScroll = ((500 + 400) * latestPps) / beforeCenterZoomPps - 400;
+    expect(scroller.scrollLeft).toBeCloseTo(expectedCenterScroll, 3);
+    expect(scroller.style.getPropertyValue('--timeline-scroll-left')).toBe(
+      `${scroller.scrollLeft}px`,
+    );
+
+    // Native scroll updates --timeline-scroll-left synchronously.
+    await act(async () => {
+      scroller.scrollLeft = 140;
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(scroller.style.getPropertyValue('--timeline-scroll-left')).toBe('140px');
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('coalesces non-passive Ctrl+Wheel zoom in rAF anchored at pointer and preserves plain wheel scroll', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const currentProject = project();
+    const noop = vi.fn();
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const onViewportChangeSpy = vi.fn();
+    let latestPps = 100;
+
+    function ControlledTimeline() {
+      const [viewport, setViewport] = useState({ originUs: 0, pixelsPerSecond: 100 });
+      latestPps = viewport.pixelsPerSecond;
+      return (
+        <TimelinePanel
+          project={currentProject}
+          playheadUs={3 * SECOND_US}
+          playing={false}
+          selectedIds={[]}
+          viewport={viewport}
+          onViewportChange={(next) => {
+            onViewportChangeSpy(next);
+            setViewport(next);
+          }}
+          autoFit={false}
+          onAutoFitChange={noop}
+          onTogglePlayback={noop}
+          onSeek={noop}
+          onToggleSelection={noop}
+          onClearSelection={noop}
+          onDispatch={noop}
+        />
+      );
+    }
+
+    await act(async () => root.render(<ControlledTimeline />));
+    const scroller = container.querySelector<HTMLDivElement>('.timeline-tracks')!;
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 992 });
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 992,
+      bottom: 300,
+      width: 992,
+      height: 300,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    scroller.scrollLeft = 100;
+
+    // Plain wheel without Ctrl/Meta must NOT be prevented or trigger zoom.
+    const plainWheel = new WheelEvent('wheel', {
+      deltaY: -40,
+      ctrlKey: false,
+      metaKey: false,
+      cancelable: true,
+      bubbles: true,
+    });
+    scroller.dispatchEvent(plainWheel);
+    expect(plainWheel.defaultPrevented).toBe(false);
+    expect(rafQueue).toHaveLength(0);
+
+    // Two Ctrl+Wheel events in one frame coalesce into a single rAF zoom anchored at laneX = 200.
+    const w1 = new WheelEvent('wheel', {
+      deltaY: -20,
+      ctrlKey: true,
+      clientX: 392,
+      cancelable: true,
+      bubbles: true,
+    });
+    const w2 = new WheelEvent('wheel', {
+      deltaY: -20,
+      ctrlKey: true,
+      clientX: 392,
+      cancelable: true,
+      bubbles: true,
+    });
+    scroller.dispatchEvent(w1);
+    scroller.dispatchEvent(w2);
+    expect(w1.defaultPrevented).toBe(true);
+    expect(w2.defaultPrevented).toBe(true);
+    expect(rafQueue).toHaveLength(1);
+    expect(onViewportChangeSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rafQueue.shift()!(16);
+    });
+
+    const expectedFactor = wheelDeltaToZoomFactor(-40, 0);
+    const expectedPps = 100 * expectedFactor;
+    expect(onViewportChangeSpy).toHaveBeenCalledOnce();
+    expect(latestPps).toBeCloseTo(expectedPps, 6);
+    const expectedScrollLeft = ((100 + 200) * expectedPps) / 100 - 200;
+    expect(scroller.scrollLeft).toBeCloseTo(expectedScrollLeft, 3);
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  it('uses exponential zoom slider and frameZoomLimit ceiling in DualLensPanel', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const projection = {
+      lanes: [{ id: 'lane-v1', label: 'V1', sourceTrackId: 'V1', items: [] }],
+      nodes: [],
+      edges: [],
+      traceNodeIds: new Set(),
+      traceEdgeIds: new Set(),
+      traceSummary: '',
+      durationUs: 10 * SECOND_US,
+    } as unknown as DualLensProjection;
+    let latestPps = 180;
+
+    function ControlledDualLens() {
+      const [viewport, setViewport] = useState({ originUs: 0, pixelsPerSecond: 180 });
+      latestPps = viewport.pixelsPerSecond;
+      return (
+        <DualLensPanel
+          projection={projection}
+          playheadUs={2 * SECOND_US}
+          playing={false}
+          selectedClipIds={[]}
+          onSeek={() => undefined}
+          onTogglePlayback={() => undefined}
+          onSelectClips={() => undefined}
+          onRevealOnTimeline={() => undefined}
+          timelineViewport={viewport}
+          onTimelineViewportChange={setViewport}
+          trackFlags={[]}
+          onTrackFlagsChange={() => undefined}
+          compositionId="root"
+          onDispatch={() => undefined}
+        />
+      );
+    }
+
+    await act(async () => root.render(<ControlledDualLens />));
+    const slider = container.querySelector<HTMLInputElement>('input[aria-label="Timeline zoom"]')!;
+    expect(slider.min).toBe('0');
+    expect(slider.max).toBe('1');
+    expect(slider.step).toBe('0.001');
+
+    // Retires the legacy 200 px/s ceiling: stepping in from 180 reaches 243 px/s cleanly.
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    await click(zoomIn);
+    expect(latestPps).toBeCloseTo(180 * TIMELINE_ZOOM_STEP_FACTOR, 6);
+    expect(latestPps).toBeGreaterThan(200);
+
+    await act(async () => root.unmount());
+    container.remove();
   });
 });

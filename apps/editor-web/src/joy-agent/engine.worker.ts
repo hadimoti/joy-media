@@ -888,6 +888,8 @@ function currentStatus(
     ...(session?.profileName === undefined ? {} : { profileName: session.profileName }),
     modelId: session?.modelId ?? '',
     ...(session?.reasoningEffort === undefined ? {} : { reasoningEffort: session.reasoningEffort }),
+    ...(session?.contextLength === undefined ? {} : { contextLength: session.contextLength }),
+    ...(session?.maxOutputTokens === undefined ? {} : { maxOutputTokens: session.maxOutputTokens }),
     capability,
     ...(message === undefined ? {} : { message }),
     ...(reason === undefined ? {} : { reason }),
@@ -1815,6 +1817,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
   const controller = new AbortController();
   const resolvedPolicy = resolveJoyAgentPolicy(request.budgetPolicy, {
     adapter: inferJoyAgentAdapterKind(session),
+    modelMaxOutputTokens: session.maxOutputTokens,
   });
   const ledger = createJoyAgentBudgetLedger({
     policy: resolvedPolicy,
@@ -1890,10 +1893,13 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
     // the invariant so an internal caller cannot widen it accidentally.
     const knownWindowTokens =
       request.contextWindowTokens ??
+      connection.contextLength ??
       inferModelContextWindowTokens(connection.modelId, { fallbackWhenUnknown: false });
     const baseAdapterOutputTokens = outputTokenBudget({
       baseUrl: connection.baseUrl,
+      providerId: connection.providerId,
       requestedMaxOutputTokens: active.ledger.policy.maxOutputTokensPerResponse,
+      modelMaxOutputTokens: connection.maxOutputTokens,
     });
     const targetOutputTokens =
       knownWindowTokens === undefined
@@ -2186,6 +2192,9 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
           ...(request.permissionPolicy === undefined
             ? {}
             : { permissionPolicy: request.permissionPolicy }),
+          ...(request.localVisualTarget === undefined
+            ? {}
+            : { localVisualTarget: request.localVisualTarget }),
           allowedToolNames: toolCatalog.allowedToolNames,
           ...(effectiveAllowedOperationKinds === undefined
             ? {}

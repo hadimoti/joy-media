@@ -4,7 +4,8 @@ import { projectCommandBundle } from './project-command-projection.js';
 import type { ProjectDocumentBundle } from './project-package.js';
 
 const MAX_DOCUMENT_BYTES = 4 * 1024 * 1024;
-const MAX_HISTORY_ROWS = 32;
+export const MAX_COMMAND_HISTORY_ROWS = 32;
+const MAX_HISTORY_ROWS = MAX_COMMAND_HISTORY_ROWS;
 const MAX_COMMAND_BYTES = 64 * 1024;
 const MAX_WORK = 2_000_000;
 const MAX_DEPTH = 96;

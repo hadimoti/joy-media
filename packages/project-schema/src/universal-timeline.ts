@@ -347,7 +347,7 @@ function legacyItems(project: SpikeProject | JoyProjectV1): UniversalTimelineIte
         (left, right) => left.startUs - right.startUs || left.id.localeCompare(right.id),
       );
       clips.forEach((clip, index) => {
-        output.push(legacyClipItem(project, composition.id, track.id, clip, index * 2));
+        output.push(legacyClipItem(project, composition.id, track, clip, index * 2));
         if (project.schemaVersion === 1) {
           const objectId = objectMap[clip.id];
           const object = objectId === undefined ? undefined : project.visualObjects[objectId];
@@ -373,10 +373,11 @@ function legacyItems(project: SpikeProject | JoyProjectV1): UniversalTimelineIte
 function legacyClipItem(
   project: SpikeProject | JoyProjectV1,
   compositionId: string,
-  trackId: string,
+  track: { readonly id: string; readonly kind: string; readonly family?: string },
   clip: Clip | JoyProjectV1['compositions'][string]['tracks'][number]['clips'][number],
   withinTrackOrder: number,
 ): UniversalTimelineItem {
+  const trackId = track.id;
   if (clip.kind === 'composition') {
     return {
       id: clip.id,
@@ -421,7 +422,9 @@ function legacyClipItem(
       };
     }
   }
-  const elementKind: TimelineElementKind = asset?.kind === 'audio' ? 'audio' : 'video';
+  const isAudioTrack = track.family === 'audio' || track.kind === 'audio';
+  const elementKind: TimelineElementKind =
+    asset?.kind === 'audio' || isAudioTrack ? 'audio' : asset?.kind === 'image' ? 'image' : 'video';
   return {
     id: clip.id,
     compositionId,

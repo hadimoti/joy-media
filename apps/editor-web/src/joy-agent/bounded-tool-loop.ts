@@ -110,6 +110,9 @@ const HOST_TOOL_PERMISSION_CLASSES: Readonly<
   stock_search: 'network',
   stock_import: 'network',
   generate_media: 'generation',
+  local_visual_models: 'local-generation',
+  local_visual_status: 'local-generation',
+  local_visual_generate: 'local-generation',
   validate_proposal: 'edit',
   qc_repair_run: 'edit',
   attach_generated_media: 'edit',
@@ -855,6 +858,73 @@ const STOCK_IMPORT_TOOL: BrowserAgentToolDefinition = {
   },
 };
 
+const LOCAL_VISUAL_MODELS_TOOL: BrowserAgentToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'local_visual_models',
+    description:
+      'List local open-weight visual generation models and templates from the user-hosted WanGP bridge (0 credits).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        kind: { type: 'string', enum: ['all', 'image', 'video'] },
+        query: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+    },
+  },
+};
+
+const LOCAL_VISUAL_GENERATE_TOOL: BrowserAgentToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'local_visual_generate',
+    description:
+      'Submit a local 0-credit WanGP image or video generation job. Runs on the user GPU with no remote credit charge.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mediaKind', 'prompt'],
+      properties: {
+        mediaKind: { type: 'string', enum: ['image', 'video'] },
+        prompt: { type: 'string', minLength: 1, maxLength: 2_000 },
+        modelId: { type: 'string', minLength: 1, maxLength: 160 },
+        templateId: { type: 'string', minLength: 1, maxLength: 160 },
+        aspectRatio: { type: 'string', minLength: 1, maxLength: 32 },
+        resolution: { type: 'string', minLength: 1, maxLength: 32 },
+        durationSeconds: { type: 'number', minimum: 1, maximum: 60 },
+        fps: { type: 'number', minimum: 1, maximum: 60 },
+        seed: { type: 'integer', minimum: 0, maximum: 4_294_967_295 },
+        negativePrompt: { type: 'string', maxLength: 2_000 },
+        steps: { type: 'integer', minimum: 1, maximum: 200 },
+        startAssetId: { type: 'string', minLength: 1, maxLength: 256 },
+        endAssetId: { type: 'string', minLength: 1, maxLength: 256 },
+        referenceAssetIds: {
+          type: 'array',
+          maxItems: 8,
+          items: { type: 'string', minLength: 1, maxLength: 256 },
+        },
+      },
+    },
+  },
+};
+
+const LOCAL_VISUAL_STATUS_TOOL: BrowserAgentToolDefinition = {
+  type: 'function',
+  function: {
+    name: 'local_visual_status',
+    description: 'Inspect, list, or cancel local WanGP visual generation jobs.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        jobId: { type: 'string', minLength: 1, maxLength: 160 },
+        action: { type: 'string', enum: ['status', 'list', 'cancel'] },
+      },
+    },
+  },
+};
+
 const LOOK_TOOL_NAME_SET: ReadonlySet<JoyAgentHostToolName> = new Set(
   Object.keys(LOOK_TOOLS) as (keyof typeof LOOK_TOOLS)[],
 );
@@ -878,6 +948,9 @@ function toolDefinitionFor(
   if (LOOK_TOOL_NAME_SET.has(name)) return LOOK_TOOLS[name as keyof typeof LOOK_TOOLS];
   if (name === 'generate_media') return GENERATE_MEDIA_TOOL;
   if (name === 'attach_generated_media') return ATTACH_GENERATED_MEDIA_TOOL;
+  if (name === 'local_visual_models') return LOCAL_VISUAL_MODELS_TOOL;
+  if (name === 'local_visual_generate') return LOCAL_VISUAL_GENERATE_TOOL;
+  if (name === 'local_visual_status') return LOCAL_VISUAL_STATUS_TOOL;
   if (name === 'stock_search') return STOCK_SEARCH_TOOL;
   if (name === 'stock_import') return STOCK_IMPORT_TOOL;
   return OBSERVATION_TOOLS[name as ObservationToolName];
@@ -1106,6 +1179,11 @@ export async function runBoundedToolExchange(
     readonly maxConcurrentReads?: number;
     /** Explicit 5-class permission policy enforced before any tool dispatch. */
     readonly permissionPolicy?: JoyAgentPermissionPolicy;
+    /** Optional local visual bridge egress metadata forwarded to `local-generation` permission checks. */
+    readonly localVisualTarget?: {
+      readonly isLanBridge?: boolean | undefined;
+      readonly dataLeavesDevice?: boolean | undefined;
+    };
     /** Optional per-call approval predicate when a permission class requires explicit approval. */
     readonly isPermissionApproved?: (info: {
       readonly toolName: JoyAgentHostToolName;
@@ -1210,13 +1288,25 @@ export async function runBoundedToolExchange(
   const enforceToolPermission = (name: JoyAgentHostToolName): void => {
     if (options.permissionPolicy === undefined) return;
     const permissionClass = permissionClassForHostTool(name);
-    const decision = evaluateJoyAgentPermission(options.permissionPolicy, permissionClass);
+    const target =
+      permissionClass === 'local-generation' && options.localVisualTarget !== undefined
+        ? {
+            ...(options.localVisualTarget.isLanBridge === undefined
+              ? {}
+              : { isLanBridge: options.localVisualTarget.isLanBridge }),
+            ...(options.localVisualTarget.dataLeavesDevice === undefined
+              ? {}
+              : { dataLeavesDevice: options.localVisualTarget.dataLeavesDevice }),
+          }
+        : undefined;
+    const decision = evaluateJoyAgentPermission(options.permissionPolicy, permissionClass, target);
     if (decision.decision === 'deny') {
       throw new JoyAgentPolicyError('JOY_AGENT_PERMISSION_DENIED', decision.reason);
     }
     if (decision.decision === 'require-approval' && options.isPermissionApproved !== undefined) {
       assertJoyAgentPermission(options.permissionPolicy, permissionClass, {
         approved: options.isPermissionApproved({ toolName: name, permissionClass }),
+        ...(target ?? {}),
       });
     }
   };
@@ -1561,7 +1651,13 @@ export async function runBoundedToolExchange(
             // The host already returns `ok` plus a readable refusal code; wrapping
             // it as a success would hide a declined card or a refused attach.
             result = hostResult;
-          } else if (name === 'stock_search' || name === 'stock_import') {
+          } else if (
+            name === 'stock_search' ||
+            name === 'stock_import' ||
+            name === 'local_visual_models' ||
+            name === 'local_visual_generate' ||
+            name === 'local_visual_status'
+          ) {
             result = hostResult;
           } else {
             result = { ok: true, evidence: hostResult, applied: false };

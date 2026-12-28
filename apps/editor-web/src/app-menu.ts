@@ -31,6 +31,7 @@ export type AppMenuActionId =
   | 'agent.stop'
   | 'agent.showTarget'
   | 'agent.follow'
+  | 'agent.localBridges'
   | 'agent.settings'
   | 'view.fullscreen'
   | 'view.keyboardShortcuts'
@@ -136,6 +137,20 @@ export const APP_MENU_GROUPS: readonly AppMenuGroup[] = [
       { id: 'agent.follow', label: 'Follow target' },
       { id: 'agent.executionMode', label: 'Execution Mode…', separatorAfter: true },
       { id: 'agent.stop', label: 'Stop active run' },
+      {
+        id: 'agent.localBridges',
+        label: 'Local Bridges (Strata & WanGP)…',
+        keywords: [
+          'strata',
+          'wangp',
+          'local llm',
+          'local models',
+          'local visual',
+          'open-weight',
+          'runway',
+          'kling',
+        ],
+      },
       { id: 'agent.settings', label: 'Joy Code Settings…' },
     ],
   },

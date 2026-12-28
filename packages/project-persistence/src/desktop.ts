@@ -133,6 +133,8 @@ export {
   withProjectFolderOperation,
   captureProjectFolderBinding,
   projectDirectoryIdentity,
+  resolveNonSymlinkRealPath,
+  sameCanonicalRealPath,
   sameProjectFolderBinding,
 } from './project-folder-store.js';
 export type { ProjectFolderCreation, ProjectFolderBinding } from './project-folder-store.js';

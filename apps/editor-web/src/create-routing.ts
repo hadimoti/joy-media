@@ -27,12 +27,13 @@ export {
   type CanonicalCreateToolId,
 };
 
-/** Ordered canonical four-tool Create map (`1A-01`): Media is the default. */
+/** Ordered canonical five-tool Create map: Media is the default. */
 export const CANONICAL_CREATE_TOOL_IDS: readonly CanonicalCreateToolId[] = Object.freeze([
   'media',
   'templates',
   'text',
   'voices',
+  'generate',
 ]);
 
 /**
@@ -47,6 +48,12 @@ export const CREATE_QUALIFIED_RECEIVERS: Readonly<Record<string, QualifiedReceiv
       hub: 'create',
       toolId: 'voices',
       sectionId: 'voices',
+    }),
+    'create.generate': Object.freeze({
+      dockPanelId: 'media',
+      hub: 'create',
+      toolId: 'generate',
+      sectionId: 'generate',
     }),
     'timeline.cc': Object.freeze({
       dockPanelId: 'timeline',

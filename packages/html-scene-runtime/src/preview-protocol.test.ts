@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { starterManifest } from './template.js';
 import {
+  createOpenFilmIframeDescriptor,
   createSandboxedIframeDescriptor,
   ScenePreviewSession,
   validateScenePreviewEvent,
@@ -284,4 +285,209 @@ describe('HTML scene capture text metrics', () => {
       }
     },
   );
+
+  it('inlines relative openfilm-0.1 CSS, JS, and SVG sidecar files into srcDoc for sandboxed preview and export', () => {
+    const html = [
+      '<!doctype html><html><head>',
+      '<link rel="stylesheet" href="css/styles.css">',
+      '</head><body>',
+      '<img src="./icon.svg" alt="mark">',
+      '<script src="app.js"></script>',
+      '</body></html>',
+    ].join('');
+    const descriptor = createOpenFilmIframeDescriptor(html, {
+      transparentBackground: true,
+      entryPath: 'index.html',
+      inlineFiles: {
+        'index.html': html,
+        'css/styles.css': 'body { color: #16C784; }',
+        'app.js': 'window.film = { frame(t) { return t; } };',
+        'icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      },
+    });
+    expect(descriptor.srcDoc).toContain(
+      '<style data-joy-inline-href="css/styles.css">body { color: #16C784; }</style>',
+    );
+    expect(descriptor.srcDoc).toContain('src="data:text/javascript;base64,');
+    expect(descriptor.srcDoc).toContain('src="data:image/svg+xml;base64,');
+    expect(descriptor.srcDoc).not.toContain('<link ');
+    expect(descriptor.srcDoc).not.toContain('src="app.js"');
+  });
+
+  it('injects importmap for /__joy/libs/beat-reactive.js + inline JS modules and rewrites /__joy/fonts/* links', () => {
+    const html = [
+      '<!doctype html><html><head>',
+      '<link rel="stylesheet" href="/__joy/fonts/vazirmatn.css">',
+      '</head><body>',
+      '<script type="module" src="/__joy/libs/beat-reactive.js"></script>',
+      '</body></html>',
+    ].join('');
+    const descriptor = createOpenFilmIframeDescriptor(html, {
+      transparentBackground: true,
+      entryPath: 'index.html',
+      inlineFiles: {
+        'index.html': html,
+        'helper.js': 'export const value = 42;',
+        'nested/util.mjs': 'export const ok = true;',
+      },
+    });
+    const importMapMatch = descriptor.srcDoc.match(/<script type="importmap">([\s\S]*?)<\/script>/);
+    expect(importMapMatch).not.toBeNull();
+    const importMap = JSON.parse(importMapMatch![1]!) as { imports: Record<string, string> };
+    expect(importMap.imports['/__joy/libs/beat-reactive.js']).toMatch(
+      /^data:text\/javascript;base64,/,
+    );
+    expect(importMap.imports['/__joy/libs/beat-reactive.mjs']).toMatch(
+      /^data:text\/javascript;base64,/,
+    );
+    expect(importMap.imports['./helper.js']).toMatch(/^data:text\/javascript;base64,/);
+    expect(importMap.imports['/nested/util.mjs']).toMatch(/^data:text\/javascript;base64,/);
+    expect(descriptor.srcDoc).not.toContain('<link ');
+    expect(descriptor.srcDoc).toContain('data-joy-font-mount="/__joy/fonts/vazirmatn.css"');
+    expect(descriptor.srcDoc).not.toContain('src="/__joy/libs/beat-reactive.js"');
+  });
+
+  it('forces preserveDrawingBuffer: true in GL_COUNT WebGL context wrapper and paints <img> + RTL text in openfilm preview bridge', () => {
+    const descriptor = createOpenFilmIframeDescriptor(
+      '<!doctype html><html><head></head><body></body></html>',
+    );
+    const preludeScript = descriptor.srcDoc.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+
+    // 1. Verify WebGL getContext forces preserveDrawingBuffer: true
+    let receivedAttrs: unknown;
+    let received2dAttrs: unknown;
+    function FakeHtmlCanvas() {}
+    FakeHtmlCanvas.prototype.getContext = function (type: string, attrs?: unknown) {
+      if (type === '2d') {
+        received2dAttrs = attrs;
+        return {};
+      }
+      receivedAttrs = attrs;
+      return {};
+    };
+    const imgNode = {
+      nodeType: 1,
+      tagName: 'IMG',
+      complete: true,
+      naturalWidth: 64,
+      style: {},
+      getBoundingClientRect: () => ({ left: 10, top: 20, right: 74, width: 64, height: 32 }),
+      firstChild: null,
+      nextSibling: null,
+    };
+    const textEl = {
+      nodeType: 1,
+      tagName: 'DIV',
+      style: { direction: 'rtl', textAlign: 'right' },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, width: 200, height: 40 }),
+      firstChild: null as unknown,
+      nextSibling: null,
+    };
+    textEl.firstChild = {
+      nodeType: 3,
+      textContent: 'سلام',
+      parentElement: textEl,
+      nextSibling: null,
+    };
+    imgNode.nextSibling = textEl as unknown as null;
+    const body = {
+      nodeType: 1,
+      tagName: 'BODY',
+      style: {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, width: 200, height: 100 }),
+      firstChild: imgNode,
+      nextSibling: null,
+    };
+
+    const drawnImages: unknown[] = [];
+    const drawnTexts: Array<{ text: string; direction: string; textAlign: string; x: number }> = [];
+    const ctx = {
+      font: '',
+      fillStyle: '',
+      globalAlpha: 1,
+      textBaseline: '',
+      direction: 'ltr',
+      textAlign: 'left',
+      save: () => undefined,
+      restore: () => undefined,
+      scale: () => undefined,
+      clearRect: () => undefined,
+      fillRect: () => undefined,
+      drawImage: (el: unknown) => drawnImages.push(el),
+      fillText: (text: string, x: number) =>
+        drawnTexts.push({ text, direction: ctx.direction, textAlign: ctx.textAlign, x }),
+      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+    };
+
+    let receive!: (event: unknown) => void;
+    const parent = { postMessage: () => undefined };
+    const win: Record<string, unknown> = {
+      parent,
+      innerWidth: 200,
+      innerHeight: 100,
+      HTMLCanvasElement: FakeHtmlCanvas,
+      OffscreenCanvas: undefined,
+      requestAnimationFrame: (cb: (ts: number) => void) => cb(0),
+      addEventListener: (name: string, cb: typeof receive) => {
+        if (name === 'message') receive = cb;
+      },
+      getComputedStyle: (el: { style?: Record<string, string> }) => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: '1',
+        backgroundColor: 'transparent',
+        color: '#fff',
+        font: '16px sans-serif',
+        fontSize: '16px',
+        direction: el.style?.direction ?? 'ltr',
+        textAlign: el.style?.textAlign ?? '',
+      }),
+    };
+    const doc = {
+      readyState: 'loading',
+      body,
+      documentElement: body,
+      addEventListener: () => undefined,
+      createElement: () => ({ width: 0, height: 0, getContext: () => ctx }),
+    };
+
+    runInNewContext(preludeScript, {
+      window: win,
+      self: win,
+      document: doc,
+      performance: { now: () => 0 },
+      Date,
+      Math,
+      WeakSet,
+      Promise,
+      Uint8ClampedArray,
+      setTimeout,
+      clearTimeout,
+    });
+
+    const canvasInstance = new (
+      FakeHtmlCanvas as unknown as new () => {
+        getContext: (type: string, attrs?: unknown) => unknown;
+      }
+    )();
+    canvasInstance.getContext('webgl2', { antialias: true, preserveDrawingBuffer: false });
+    expect(receivedAttrs).toEqual({ antialias: true, preserveDrawingBuffer: true });
+    canvasInstance.getContext('2d', { willReadFrequently: true });
+    expect(received2dAttrs).toEqual({ willReadFrequently: true });
+
+    receive({
+      source: parent,
+      data: {
+        type: 'joy.scene.capture.v1',
+        instanceId: 'openfilm-1',
+        requestId: 'req-1',
+        width: 200,
+        height: 100,
+      },
+    });
+    return Promise.resolve().then(() => {
+      expect(drawnImages).toEqual([imgNode]);
+      expect(drawnTexts).toEqual([{ text: 'سلام', direction: 'rtl', textAlign: 'right', x: 200 }]);
+    });
+  });
 });

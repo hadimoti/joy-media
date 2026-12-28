@@ -180,7 +180,7 @@ export interface QueryClipSummary {
   readonly id: string;
   readonly compositionId: string;
   readonly trackId: string;
-  readonly kind: 'video' | 'composition' | 'caption';
+  readonly kind: 'video' | 'audio' | 'image' | 'text' | 'composition' | 'caption';
   readonly startUs: number;
   readonly durationUs: number;
   readonly source?: string;
@@ -461,12 +461,22 @@ function extractClipSummaries(
             : clip.kind === 'composition'
               ? clip.compositionId
               : clip.captionDocumentId;
-        const name = clip.kind === 'video' ? assets[source]?.displayName : undefined;
+        const asset = clip.kind === 'video' ? assets[source] : undefined;
+        const name = asset?.displayName;
+        const isAudioTrack = track.family === 'audio' || track.kind === 'audio';
+        const kind: QueryClipSummary['kind'] =
+          clip.kind !== 'video'
+            ? clip.kind
+            : asset?.kind === 'audio' || isAudioTrack
+              ? 'audio'
+              : asset?.kind === 'image'
+                ? 'image'
+                : 'video';
         return {
           id: clip.id,
           compositionId: composition.id,
           trackId: track.id,
-          kind: clip.kind,
+          kind,
           startUs: clip.startUs,
           durationUs: clip.durationUs,
           source,

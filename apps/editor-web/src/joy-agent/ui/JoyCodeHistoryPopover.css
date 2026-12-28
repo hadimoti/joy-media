@@ -10,10 +10,10 @@
   box-sizing: border-box;
   width: 100%;
   padding: 10px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-md, 8px);
-  background: var(--joy-bg-elevated, #18181a);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text);
 }
 
 /* When embedded inside JoyCodeHeader's popover container, avoid a double nested box. */
@@ -36,16 +36,16 @@
   min-width: 0;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--joy-border-input);
   border-radius: var(--radius-sm, 6px);
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
   outline: none;
 }
 
 .joy-history-search:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -53,10 +53,10 @@
   flex: none;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-panel, #141415);
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -67,14 +67,15 @@
 }
 
 .joy-history-toggle-btn:hover {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.2));
-  color: var(--joy-text, #f4f4f5);
+  border-color: var(--joy-border-strong);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .joy-history-toggle-btn[aria-pressed='true'] {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 68%, transparent);
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 12%, var(--joy-bg-panel, #141415));
-  color: var(--joy-accent, #f2c65a);
+  border-color: color-mix(in srgb, var(--joy-accent) 68%, transparent);
+  background: color-mix(in srgb, var(--joy-accent) 12%, var(--joy-bg-active));
+  color: var(--joy-accent);
 }
 
 .joy-history-row-btn {
@@ -87,7 +88,7 @@
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.65));
+  color: var(--joy-text-secondary);
   cursor: pointer;
   transition:
     color 120ms ease,
@@ -96,19 +97,19 @@
 }
 
 .joy-history-row-btn:hover {
-  border-color: var(--joy-border, rgba(255, 255, 255, 0.12));
-  background: var(--joy-bg-hover, rgba(255, 255, 255, 0.06));
-  color: var(--joy-accent, #f2c65a);
+  border-color: var(--joy-border);
+  background: var(--joy-bg-hover);
+  color: var(--joy-accent);
 }
 
 .joy-history-row-btn.is-danger:hover {
-  color: var(--joy-danger, #f87171);
+  color: var(--joy-danger);
 }
 
 .joy-history-toggle-btn:focus-visible:not([data-joy-pointer-focus]),
 .joy-history-row-btn:focus-visible:not([data-joy-pointer-focus]),
 .joy-history-select-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #f2c65a);
+  outline: 2px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -130,21 +131,22 @@
   justify-content: space-between;
   gap: 8px;
   padding: 5px 10px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-panel, #141415);
+  background: var(--joy-bg-panel);
   transition:
     border-color 140ms ease,
     background-color 140ms ease;
 }
 
 .joy-history-row:hover {
-  border-color: var(--joy-border-strong, rgba(255, 255, 255, 0.16));
+  border-color: var(--joy-border-strong);
+  background: var(--joy-bg-hover);
 }
 
 .joy-history-row[data-active='true'] {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 55%, transparent);
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 6%, var(--joy-bg-panel, #141415));
+  border-color: color-mix(in srgb, var(--joy-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--joy-accent) 8%, var(--joy-bg-active));
 }
 
 .joy-history-select-btn {
@@ -153,7 +155,7 @@
   padding: 2px 2px;
   border: 0;
   background: transparent;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 13px;
   font-weight: 500;
   text-align: start;
@@ -172,10 +174,10 @@
 
 .joy-history-diagnostics-box {
   padding: 8px 10px;
-  border: 1px solid var(--joy-border, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm, 6px);
-  background: var(--joy-bg-panel, #141415);
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  background: var(--joy-bg-panel);
+  color: var(--joy-text-secondary);
   font-size: 12px;
 }
 
@@ -186,7 +188,7 @@
 }
 
 .joy-history-row-btn.is-telegram-shared {
-  color: var(--joy-accent, #f2c65a);
+  color: var(--joy-accent);
 }
 
 .joy-history-telegram-share-panel {
@@ -194,9 +196,9 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-md, 8px);
-  background: var(--joy-bg-elevated, #18181a);
+  background: var(--joy-bg-panel);
   font-size: 12px;
 }
 
@@ -217,13 +219,13 @@
 }
 
 .joy-history-telegram-card-title {
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
   font-weight: 600;
 }
 
 .joy-history-telegram-route-pill {
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.68));
+  color: var(--joy-text-secondary);
   font-size: 12px;
   font-weight: 500;
 }
@@ -231,7 +233,7 @@
 .joy-history-telegram-meta,
 .joy-history-telegram-warning {
   margin: 0;
-  color: var(--joy-text-secondary, rgba(255, 255, 255, 0.78));
+  color: var(--joy-text-secondary);
   line-height: 1.45;
 }
 
@@ -246,37 +248,37 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border: 1px solid var(--joy-border-strong, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--joy-border-strong);
   border-radius: 999px;
-  background: var(--joy-bg-panel, #141415);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text);
   font-size: 12px;
   font-weight: 500;
 }
 
 .joy-history-telegram-mode-badge.is-exact {
-  border-color: color-mix(in srgb, var(--joy-ok, #34d399) 42%, transparent);
-  background: color-mix(in srgb, var(--joy-ok, #34d399) 10%, var(--joy-bg-panel, #141415));
-  color: var(--joy-ok, #34d399);
+  border-color: color-mix(in srgb, var(--joy-ok) 42%, transparent);
+  background: color-mix(in srgb, var(--joy-ok) 10%, var(--joy-bg-inset));
+  color: var(--joy-ok);
 }
 
 .joy-history-telegram-mode-badge.is-history {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 45%, transparent);
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 10%, var(--joy-bg-panel, #141415));
-  color: var(--joy-accent, #f2c65a);
+  border-color: color-mix(in srgb, var(--joy-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--joy-accent) 10%, var(--joy-bg-inset));
+  color: var(--joy-accent);
 }
 
 .joy-history-telegram-mode-badge.is-unavailable {
-  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 45%, transparent);
-  background: color-mix(in srgb, var(--joy-danger, #f87171) 10%, var(--joy-bg-panel, #141415));
-  color: var(--joy-danger, #f87171);
+  border-color: color-mix(in srgb, var(--joy-danger) 45%, transparent);
+  background: color-mix(in srgb, var(--joy-danger) 10%, var(--joy-bg-inset));
+  color: var(--joy-danger);
 }
 
 .joy-history-telegram-opt-in {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
   line-height: 1.4;
   cursor: pointer;
@@ -285,12 +287,12 @@
 .joy-history-telegram-opt-in input[type='checkbox'] {
   margin: 0;
   flex: none;
-  accent-color: var(--joy-accent, #f2c65a);
+  accent-color: var(--joy-accent);
 }
 
 .joy-history-telegram-error {
   margin: 0;
-  color: var(--joy-danger, #f87171);
+  color: var(--joy-danger);
   line-height: 1.4;
 }
 
@@ -302,14 +304,14 @@
 }
 
 .joy-history-toggle-btn.is-primary {
-  border-color: color-mix(in srgb, var(--joy-accent, #f2c65a) 68%, transparent);
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 14%, var(--joy-bg-panel, #141415));
-  color: var(--joy-accent, #f2c65a);
+  border-color: color-mix(in srgb, var(--joy-accent) 68%, transparent);
+  background: color-mix(in srgb, var(--joy-accent) 14%, var(--joy-bg-control));
+  color: var(--joy-accent);
 }
 
 .joy-history-toggle-btn.is-primary:hover:not(:disabled) {
-  border-color: var(--joy-accent, #f2c65a);
-  background: color-mix(in srgb, var(--joy-accent, #f2c65a) 22%, var(--joy-bg-panel, #141415));
+  border-color: var(--joy-accent);
+  background: color-mix(in srgb, var(--joy-accent) 22%, var(--joy-bg-hover));
 }
 
 .joy-history-toggle-btn.is-primary:disabled {
@@ -318,11 +320,11 @@
 }
 
 .joy-history-toggle-btn.is-danger {
-  border-color: color-mix(in srgb, var(--joy-danger, #f87171) 45%, transparent);
-  color: var(--joy-danger, #f87171);
+  border-color: color-mix(in srgb, var(--joy-danger) 45%, transparent);
+  color: var(--joy-danger);
 }
 
 .joy-history-toggle-btn.is-danger:hover:not(:disabled) {
-  border-color: var(--joy-danger, #f87171);
-  background: color-mix(in srgb, var(--joy-danger, #f87171) 12%, var(--joy-bg-panel, #141415));
+  border-color: var(--joy-danger);
+  background: color-mix(in srgb, var(--joy-danger) 12%, var(--joy-bg-hover));
 }

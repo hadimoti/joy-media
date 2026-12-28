@@ -24,14 +24,15 @@ function makeContext(overrides: Partial<DestinationContext> = {}): DestinationCo
 }
 
 describe('create-routing (1A-01)', () => {
-  it('defines the canonical four-tool Create map with Media as default and normalizes saved/deep-link IDs without recreating obsolete tabs', () => {
+  it('defines the canonical five-tool Create map with Media as default and normalizes saved/deep-link IDs without recreating obsolete tabs', () => {
     expect(DEFAULT_CREATE_TOOL_ID).toBe('media');
-    expect(CANONICAL_CREATE_TOOL_IDS).toEqual(['media', 'templates', 'text', 'voices']);
+    expect(CANONICAL_CREATE_TOOL_IDS).toEqual(['media', 'templates', 'text', 'voices', 'generate']);
     expect(CANONICAL_CREATE_TOOLS.map((tool) => tool.id)).toEqual([
       'media',
       'templates',
       'text',
       'voices',
+      'generate',
     ]);
 
     expect(normalizeCreateToolId(undefined)).toBe('media');
@@ -39,6 +40,7 @@ describe('create-routing (1A-01)', () => {
     expect(normalizeCreateToolId('templates')).toBe('templates');
     expect(normalizeCreateToolId('text')).toBe('text');
     expect(normalizeCreateToolId('voices')).toBe('voices');
+    expect(normalizeCreateToolId('generate')).toBe('generate');
     // Saved/legacy standalone tab IDs never recreate obsolete standalone tabs.
     expect(normalizeCreateToolId('captions')).toBe('voices');
     expect(normalizeCreateToolId('cc')).toBe('voices');

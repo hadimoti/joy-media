@@ -1,11 +1,11 @@
 /* Immutable generation approval modal (PA-U-02 / PA-U-04).
- * Neutral obsidian chrome (#101012/#141416/#18181a), warm yellow (#ffd568/#f2c65a),
+ * Neutral graphite chrome (#191919/#262626/#323232), warm yellow (--joy-accent),
  * pure-black strictly on inputs/checkboxes, >= 12px readable type floor. */
 
 .pa-approval-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(8, 8, 10, 0.72);
+  background: rgba(0, 0, 0, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -19,10 +19,10 @@
   max-height: calc(100vh - 32px);
   display: flex;
   flex-direction: column;
-  background: #101012;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--joy-bg-panel);
+  border: 1px solid var(--joy-border-strong);
   border-radius: 10px;
-  color: #e4e4e7;
+  color: var(--joy-text);
   font-size: 12px;
   overflow: hidden;
 }
@@ -32,15 +32,15 @@
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
-  background: #141416;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-panel);
+  border-bottom: 1px solid var(--joy-border);
 }
 
 .pa-approval-title {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #f4f4f6;
+  color: var(--joy-text);
 }
 
 .pa-approval-close {
@@ -50,7 +50,7 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #a1a1aa;
+  color: var(--joy-text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -58,8 +58,8 @@
 }
 
 .pa-approval-close:hover {
-  background: #1c1c1e;
-  color: #f4f4f6;
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .pa-approval-body {
@@ -76,17 +76,17 @@
   gap: 6px 10px;
   padding: 10px;
   border-radius: 8px;
-  background: #141416;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border);
 }
 
 .pa-approval-term {
-  color: #a1a1aa;
+  color: var(--joy-text-faint);
   font-size: 12px;
 }
 
 .pa-approval-value {
-  color: #f4f4f6;
+  color: var(--joy-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   word-break: break-word;
@@ -95,9 +95,9 @@
 .pa-approval-warning {
   padding: 8px 10px;
   border-radius: 7px;
-  background: #18181a;
-  border: 1px solid rgba(242, 198, 90, 0.35);
-  color: #f2c65a;
+  background: var(--joy-bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--joy-warning) 40%, var(--joy-border));
+  color: var(--joy-warning);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -117,7 +117,7 @@
   align-items: flex-start;
   gap: 8px;
   font-size: 12px;
-  color: #e4e4e7;
+  color: var(--joy-text);
   cursor: pointer;
 }
 
@@ -129,16 +129,16 @@
   height: 15px;
   margin-top: 2px;
   border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: #000000;
+  border: 1px solid var(--joy-border-strong);
+  background: var(--joy-bg-input, #000000);
   display: inline-grid;
   place-content: center;
   cursor: pointer;
 }
 
 .pa-approval-checkbox:checked {
-  border-color: var(--joy-accent, #ffd568);
-  background: #000000;
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-input, #000000);
 }
 
 .pa-approval-checkbox:checked::after {
@@ -146,7 +146,7 @@
   width: 7px;
   height: 7px;
   border-radius: 2px;
-  background: var(--joy-accent, #ffd568);
+  background: var(--joy-accent);
 }
 
 .pa-approval-footer {
@@ -155,24 +155,28 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 14px;
-  background: #141416;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-panel);
+  border-top: 1px solid var(--joy-border);
 }
 
 .pa-approval-btn {
   padding: 6px 12px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #18181a;
-  color: #e4e4e7;
+  border: 1px solid var(--joy-border-strong);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
+.pa-approval-btn:hover:not(:disabled) {
+  background: var(--joy-bg-hover);
+}
+
 .pa-approval-btn[data-primary='true']:not(:disabled) {
-  border-color: rgba(255, 213, 104, 0.5);
-  color: var(--joy-accent, #ffd568);
+  border-color: color-mix(in srgb, var(--joy-accent) 50%, var(--joy-border));
+  color: var(--joy-accent);
 }
 
 .pa-approval-btn:disabled {
@@ -183,6 +187,6 @@
 .pa-approval-close:focus-visible:not([data-joy-pointer-focus]),
 .pa-approval-checkbox:focus-visible:not([data-joy-pointer-focus]),
 .pa-approval-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1.5px solid var(--joy-accent, #ffd568);
+  outline: 1.5px solid var(--joy-accent);
   outline-offset: 1px;
 }

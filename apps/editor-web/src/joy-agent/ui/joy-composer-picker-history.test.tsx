@@ -210,7 +210,14 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(container.textContent).toContain('Custom / Local');
     expect(container.textContent).not.toContain('openai-compatible');
 
-    // Supported effort buttons reflect active option only (4 buttons for Claude).
+    // BUG-P13-JC-21: Thinking effort drawer stays closed on initial open until a model row is hovered or focused.
+    expect(container.querySelector('[data-testid="joy-model-picker-efforts"]')).toBeNull();
+    const claudeRow = container.querySelector<HTMLButtonElement>(
+      '.joy-model-picker-item[data-picker-provider-id="claude"]',
+    )!;
+    await act(async () => claudeRow.focus());
+
+    // Supported effort buttons reflect focused/hovered option only (4 buttons for Claude).
     const effortBtns = container.querySelectorAll(
       '[data-testid="joy-model-picker-efforts"] button',
     );
@@ -371,9 +378,9 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     const picker = container.querySelector('[data-testid="joy-model-quick-picker"]')!;
     expect(picker).not.toBeNull();
 
-    // Header shows "Model" and a working Refresh models button.
+    // Header shows "Model · Qwen Code" (BUG-DESKTOP-v123-06) and a working Refresh models button.
     const headerTitle = picker.querySelector('.joy-model-picker-header-title');
-    expect(headerTitle?.textContent).toBe('Model');
+    expect(headerTitle?.textContent).toBe('Model · Qwen Code');
     const refreshBtn = picker.querySelector<HTMLButtonElement>(
       'button[aria-label="Refresh models"]',
     )!;
@@ -391,7 +398,11 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     expect(modelRows[2]?.textContent).toContain('Qwen3.8-Flash');
     expect(modelRows[2]?.textContent).toContain('Low');
 
-    // Side flyout shows "Thinking effort" with checkmark on High for active Qwen4-Max.
+    // BUG-P13-JC-21: Side flyout stays closed until hovering/focusing a model row.
+    expect(picker.querySelector('[data-testid="joy-model-picker-efforts"]')).toBeNull();
+    await act(async () => {
+      modelRows[0]!.focus();
+    });
     const flyout = picker.querySelector('[data-testid="joy-model-picker-efforts"]')!;
     expect(flyout.textContent).toContain('Thinking effort');
     expect(flyout.querySelector('[data-effort-selected="true"]')?.textContent).toContain('High');
@@ -449,5 +460,108 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     const empty = container.querySelector('.joy-model-picker-empty');
     expect(empty?.textContent).toContain('No connected models yet');
     expect(empty?.textContent).toContain('Manage providers');
+  });
+
+  it('groups effort-suffixed models into one base row and opens effort levels in the hover sub-drawer', async () => {
+    const onSelect = vi.fn();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const options: QuickPickerModelOption[] = [
+      {
+        profileId: 'agy-1',
+        profileName: 'Google Antigravity (ACP)',
+        providerId: 'antigravity',
+        providerLabel: 'Google Antigravity',
+        modelId: 'gemini-4-helium-high',
+        displayLabel: 'Gemini Helium (High)',
+        supportedEfforts: [],
+      },
+      {
+        profileId: 'agy-1',
+        profileName: 'Google Antigravity (ACP)',
+        providerId: 'antigravity',
+        providerLabel: 'Google Antigravity',
+        modelId: 'gemini-4-helium-xhigh',
+        displayLabel: 'Gemini Helium (XHigh)',
+        supportedEfforts: [],
+      },
+      {
+        profileId: 'agy-1',
+        profileName: 'Google Antigravity (ACP)',
+        providerId: 'antigravity',
+        providerLabel: 'Google Antigravity',
+        modelId: 'gemini-4-helium-low',
+        displayLabel: 'Gemini Helium (Low)',
+        supportedEfforts: [],
+      },
+      {
+        profileId: 'agy-1',
+        profileName: 'Google Antigravity (ACP)',
+        providerId: 'antigravity',
+        providerLabel: 'Google Antigravity',
+        modelId: 'gemini-4-carbon-high',
+        displayLabel: 'Gemini Carbon (High)',
+        supportedEfforts: [],
+      },
+      {
+        profileId: 'agy-1',
+        profileName: 'Google Antigravity (ACP)',
+        providerId: 'antigravity',
+        providerLabel: 'Google Antigravity',
+        modelId: 'gemini-4-carbon-low',
+        displayLabel: 'Gemini Carbon (Low)',
+        supportedEfforts: [],
+      },
+    ];
+
+    await act(async () => {
+      root?.render(
+        <JoyModelQuickPicker
+          open
+          options={options}
+          activeProfileId="agy-1"
+          activeModelId="gemini-4-helium-high"
+          onSelectForNextRun={onSelect}
+          onManageProviders={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+
+    // Only 2 grouped base model rows (Gemini Helium & Gemini Carbon), NOT 5 duplicate rows
+    const rows = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.joy-model-picker-item'),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('Gemini Helium');
+    expect(rows[0]?.textContent).toContain('High');
+    expect(rows[0]?.querySelector('.joy-model-picker-item-chevron')).not.toBeNull();
+    expect(rows[1]?.textContent).toContain('Gemini Carbon');
+
+    // 2nd drawer is hidden until hover/focus
+    expect(container.querySelector('[data-testid="joy-model-picker-efforts"]')).toBeNull();
+
+    // Hovering Gemini Helium reveals its exact effort variants (Low, High, XHigh) in order
+    await act(async () => {
+      rows[0]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    const effortButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.joy-model-picker-effort-btn'),
+    );
+    expect(effortButtons.map((b) => b.textContent?.trim())).toEqual(['Low', 'High', 'XHigh']);
+
+    // Clicking XHigh selects the exact backing modelId gemini-4-helium-xhigh
+    await act(async () => {
+      effortButtons[2]?.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith({
+      profileId: 'agy-1',
+      providerId: 'antigravity',
+      modelId: 'gemini-4-helium-xhigh',
+      reasoningEffort: 'high',
+      appliesTo: 'next-run',
+    });
   });
 });

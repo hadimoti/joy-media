@@ -84,8 +84,34 @@ export interface GenerationApprovalInput {
   readonly quantity: number;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
   readonly quoteId?: string | undefined;
   readonly estimatedCredits?: number | undefined;
+}
+
+/** Shared canonical collector for opaque input asset references across orchestrator & Live MCP. */
+export function collectOpaqueInputRefs(input: {
+  readonly opaqueInputAssetRefs?: readonly string[] | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
+}): readonly string[] {
+  const refs: string[] = [];
+  if (input.opaqueInputAssetRefs) {
+    for (const r of input.opaqueInputAssetRefs) refs.push(r);
+  }
+  if (input.startImageRef) refs.push(`start:${input.startImageRef}`);
+  if (input.endImageRef) refs.push(`end:${input.endImageRef}`);
+  if (input.referenceAssetRefs) {
+    for (const r of input.referenceAssetRefs) refs.push(r);
+  }
+  return refs;
 }
 
 /** Deterministic SHA-256 digest binding the exact user-approved generation request. */
@@ -105,6 +131,13 @@ export function computeGenerationApprovalDigest(input: GenerationApprovalInput):
     quantity: input.quantity,
     durationSeconds: input.durationSeconds ?? null,
     aspectRatio: input.aspectRatio ?? null,
+    resolution: input.resolution ?? null,
+    fps: input.fps ?? null,
+    seed: input.seed ?? null,
+    templateId: input.templateId ?? null,
+    steps: input.steps ?? null,
+    negativePrompt: input.negativePrompt ?? null,
+    loraPreset: input.loraPreset ?? null,
     quoteId: input.quoteId ?? null,
     estimatedCredits: input.estimatedCredits ?? null,
   });

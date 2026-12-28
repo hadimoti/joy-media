@@ -867,7 +867,7 @@ async function runScene3d3c04_06(): Promise<C127Enhance3dQualificationReport['sc
     Math.abs(bounded8k.aspect - 16 / 9) < 0.001;
 
   const scene = new THREE.Scene();
-  const bg = new THREE.Color(0x111113);
+  const bg = new THREE.Color(0x191919);
   scene.background = bg;
   const helper = new THREE.GridHelper(10, 10);
   helper.visible = true;
@@ -879,7 +879,7 @@ async function runScene3d3c04_06(): Promise<C127Enhance3dQualificationReport['sc
   let pixelRatio = 2;
   let scissorTest = true;
   let clearAlpha = 1;
-  const clearColor = new THREE.Color(0x111113);
+  const clearColor = new THREE.Color(0x191919);
   const viewport = new THREE.Vector4(0, 0, 320, 320);
   const scissor = new THREE.Vector4(0, 0, 320, 320);
   let helperHiddenDuringRender = false;

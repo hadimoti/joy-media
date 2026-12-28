@@ -184,15 +184,6 @@ function existsNoFollow(target: string): boolean {
   }
 }
 
-function cleanupWalSidecars(dbPath: string): void {
-  for (const suffix of ['-wal', '-shm', '-journal']) {
-    const sidecar = dbPath + suffix;
-    if (existsNoFollow(sidecar)) {
-      rmSync(sidecar, { force: true });
-    }
-  }
-}
-
 function immutableFileUrl(filePath: string): string {
   return `${pathToFileURL(filePath).href}?immutable=1`;
 }
@@ -431,7 +422,6 @@ function transitionFolderSqliteLifecycle(
     return fail('io', `Failed to transition SQLite lifecycle during ${action}`);
   } finally {
     db.close();
-    cleanupWalSidecars(dbPath);
   }
 }
 
@@ -2030,7 +2020,6 @@ export async function relinkMissingMediaByFingerprint(options: {
     };
   } finally {
     await opened.value.close();
-    cleanupWalSidecars(join(options.projectFolder, 'project.sqlite'));
     rmSync(scratchDir, { recursive: true, force: true });
   }
 }
@@ -2390,7 +2379,6 @@ export async function createSavedVersion(options: {
     return op.value;
   } finally {
     await opened.value.close();
-    cleanupWalSidecars(join(options.projectFolder, 'project.sqlite'));
   }
 }
 
@@ -2655,7 +2643,6 @@ export async function restoreSavedVersion(options: {
     return op.value;
   } finally {
     await opened.value.close();
-    cleanupWalSidecars(join(options.projectFolder, 'project.sqlite'));
   }
 }
 

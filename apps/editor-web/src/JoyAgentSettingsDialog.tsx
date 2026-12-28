@@ -80,6 +80,7 @@ import {
   signInDesktopProviderProfile,
   signOutDesktopProviderProfile,
   fetchDesktopProviderModels,
+  getDesktopLocalBridges,
   type DesktopProviderProfile,
 } from './desktop-client.js';
 import {
@@ -96,6 +97,8 @@ import { ConnectionsHubView, ProviderSignInPanel } from './ProviderSignInPanel.j
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
 import { useDialogConnectionsHub } from './ProviderSignInPanel.hub.js';
 import {
+  acpPausedByLocalOnlyBannerStatus,
+  acpQuickJumpButtonLabel,
   allowedToolsTag,
   budgetTag,
   canMakeLabel,
@@ -306,6 +309,9 @@ export function JoyAgentSettingsDialog({
   const profileReadRef = useRef(0);
 
   const [activeTab, setActiveTab] = useState<JoyAgentSettingsTab>(initialTab);
+  const [acpRevealToken, setAcpRevealToken] = useState(0);
+  const accordionItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [lastOpenedAccordionId, setLastOpenedAccordionId] = useState<string | null>(null);
   const activeAcpSelection = useAcpSelection();
   const [scannedAcpAgents, setScannedAcpAgents] = useState<readonly AcpInstalledAgentInfo[]>(
     () => getCachedAcpInstalledAgents() ?? [],
@@ -343,6 +349,16 @@ export function JoyAgentSettingsDialog({
     setWorking(true);
     setConnectionNotice(undefined);
     try {
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (profile.provider === 'strata' && isDesktopHost()) {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
       await engineClient.configure({
         provider: sessionProvider,
         providerId: realProviderIdFor(profile.provider),
@@ -353,6 +369,12 @@ export function JoyAgentSettingsDialog({
         ...(slot.settings.reasoningEffort === undefined
           ? {}
           : { reasoningEffort: slot.settings.reasoningEffort }),
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
         slot: slot.id,
       });
       const next = await engineClient.testConnection();
@@ -365,8 +387,24 @@ export function JoyAgentSettingsDialog({
   };
 
   const toggleAccordion = (id: string) => {
+    const willOpen = !openAccordions[id];
     setOpenAccordions((prev) => ({ ...prev, [id]: !prev[id] }));
+    if (willOpen) {
+      setLastOpenedAccordionId(id);
+    }
   };
+
+  useEffect(() => {
+    if (lastOpenedAccordionId === null || !openAccordions[lastOpenedAccordionId]) return;
+    const el = accordionItemRefs.current[lastOpenedAccordionId];
+    if (el === null || el === undefined) return;
+    const frameId = requestAnimationFrame(() => {
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [lastOpenedAccordionId, openAccordions]);
 
   const setQualityCheckBudgetDraft = (key: QualityCheckBudgetKey, value: string) => {
     setQualityCheckBudgetDrafts((current) => ({ ...current, [key]: value }));
@@ -773,6 +811,16 @@ export function JoyAgentSettingsDialog({
     setConnectionNotice(undefined);
     try {
       assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (profile.provider === 'strata' && isDesktopHost()) {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
       await engineClient.configure({
         provider: sessionProvider,
         providerId: realProviderIdFor(profile.provider),
@@ -780,6 +828,12 @@ export function JoyAgentSettingsDialog({
         baseUrl: profile.baseUrl,
         modelId: profile.modelId,
         profileId: profile.id,
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
       });
       const next = await engineClient.testConnection();
       acpSelectionStore.select(null);
@@ -961,6 +1015,16 @@ export function JoyAgentSettingsDialog({
       );
       const resolvedProfileName =
         connectionName.trim() || matchingSavedProfile?.name?.trim() || undefined;
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (resolvedProviderId === 'strata' && isDesktopHost()) {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
       await engineClient.configure({
         provider: sessionProvider,
         providerId: resolvedProviderId,
@@ -968,6 +1032,12 @@ export function JoyAgentSettingsDialog({
         baseUrl: normalizedBaseUrl,
         modelId: normalizedModelId,
         profileId,
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
       });
 
       const next = await engineClient.testConnection();
@@ -1387,7 +1457,9 @@ export function JoyAgentSettingsDialog({
                   </strong>
                   <span role="status" className="joy-settings-active-state">
                     {activeAcpSelection !== null
-                      ? ACP_ACTIVE_BANNER_STATUS
+                      ? policy.privacyMode === 'local-only'
+                        ? acpPausedByLocalOnlyBannerStatus()
+                        : ACP_ACTIVE_BANNER_STATUS
                       : connectionStatus?.capability === 'tool-loop'
                         ? SETTINGS_MODELS.readyToEdit
                         : connectionStatus?.capability === 'plan-only'
@@ -1419,14 +1491,25 @@ export function JoyAgentSettingsDialog({
                   acpOverrideLabel={activeAcpDisplayName}
                   connectionsAction={
                     onOpenModelDrawer ? (
-                      <button
-                        type="button"
-                        className="button-secondary button-sm"
-                        onClick={onOpenModelDrawer}
-                        aria-label={SETTINGS_MODELS.browseButton}
-                      >
-                        {SETTINGS_MODELS.browseButton}
-                      </button>
+                      <div className="joy-connections-section-actions">
+                        <button
+                          type="button"
+                          className="button-secondary button-sm"
+                          data-testid="joy-settings-jump-acp"
+                          onClick={() => setAcpRevealToken((token) => token + 1)}
+                          aria-label={acpQuickJumpButtonLabel()}
+                        >
+                          {acpQuickJumpButtonLabel()}
+                        </button>
+                        <button
+                          type="button"
+                          className="button-secondary button-sm"
+                          onClick={onOpenModelDrawer}
+                          aria-label={SETTINGS_MODELS.browseButton}
+                        >
+                          {SETTINGS_MODELS.browseButton}
+                        </button>
+                      </div>
                     ) : undefined
                   }
                 >
@@ -2058,6 +2141,7 @@ export function JoyAgentSettingsDialog({
                   <AcpHarnessesAccordion
                     activeAcpAgentId={activeAcpSelection?.agentId}
                     activeAcpSelection={activeAcpSelection}
+                    forceOpenToken={acpRevealToken}
                     onAgentsLoaded={setScannedAcpAgents}
                     onSelectAcpAgent={(sel) =>
                       acpSelectionStore.select(
@@ -2209,6 +2293,9 @@ export function JoyAgentSettingsDialog({
                 </div>
 
                 <div
+                  ref={(node) => {
+                    accordionItemRefs.current['exec-budget'] = node;
+                  }}
                   className={`agent-settings-section joy-accordion-item ${openAccordions['exec-budget'] ? 'is-open' : ''}`}
                 >
                   <button
@@ -2259,6 +2346,10 @@ export function JoyAgentSettingsDialog({
                 </div>
 
                 <div
+                  ref={(node) => {
+                    accordionItemRefs.current['exec-privacy'] = node;
+                  }}
+                  data-testid="joy-settings-privacy-accordion"
                   className={`agent-settings-section joy-accordion-item ${openAccordions['exec-privacy'] ? 'is-open' : ''}`}
                 >
                   <button
@@ -2313,6 +2404,9 @@ export function JoyAgentSettingsDialog({
 
                 {/* Quality check: the picture budgets, the switch that keeps pictures here, and the card that says where they go (T-B05) */}
                 <div
+                  ref={(node) => {
+                    accordionItemRefs.current['exec-quality'] = node;
+                  }}
                   className={`agent-settings-section joy-accordion-item ${openAccordions['exec-quality'] ? 'is-open' : ''}`}
                 >
                   <button

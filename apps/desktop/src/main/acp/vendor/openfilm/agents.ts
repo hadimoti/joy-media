@@ -138,7 +138,7 @@ export const AGENTS: Readonly<Record<ExternalAcpAgentId, AgentCliSpec>> = Object
   qwen: {
     label: AGENT_DEFINITIONS.qwen.name,
     binNames: ['qwen'],
-    args: ['--acp', '--approval-mode', 'yolo'],
+    args: ['--acp'],
     login: [],
     approve: true,
     extraDirs: (home, win) => (win ? [join(localAppData(home), 'qwen-code', 'bin')] : []),
@@ -1920,7 +1920,7 @@ export const REMOTE_PLAN_ONLY_CLIENT_CAPABILITIES = {
 export const CLIENT_INFO = {
   name: 'joy-media-desktop',
   title: 'JOY Media',
-  version: '1.2.2',
+  version: '1.2.3',
 } as const;
 
 const MODEL_STALL_MS = 5 * 60_000;
@@ -2054,6 +2054,24 @@ export function allowOption(params: {
     (options.find((o) => o.kind === 'allow_always') ?? options.find((o) => o.kind === 'allow_once'))
       ?.optionId ?? null
   );
+}
+
+export function rejectOption(params: {
+  options?: readonly { kind?: string; optionId?: string }[];
+}): string | null {
+  const options = Array.isArray(params?.options) ? params.options : [];
+  const chosen =
+    options.find(
+      (o) => o?.kind === 'reject_once' && typeof o.optionId === 'string' && o.optionId.length > 0,
+    ) ??
+    options.find(
+      (o) =>
+        typeof o?.kind === 'string' &&
+        o.kind.startsWith('reject') &&
+        typeof o.optionId === 'string' &&
+        o.optionId.length > 0,
+    );
+  return chosen?.optionId ?? null;
 }
 
 export interface AcpConfigOption {
@@ -2191,6 +2209,8 @@ export interface AgentSessionOptions {
   readonly mcpServers?: readonly AcpMcpServerDescriptor[] | undefined;
   readonly projectDirs?: readonly string[] | undefined;
   readonly appHomes?: readonly string[] | undefined;
+  readonly pathDirs?: readonly string[] | undefined;
+  readonly home?: string | undefined;
   readonly systemGuidance?: string | undefined;
   /** Optional explicit process command/args override (used for custom adapters or mock ACP stdio tests). */
   readonly spawnOverride?: AcpSpawnOverride | undefined;
@@ -2325,6 +2345,7 @@ export class AgentSession {
   private refused: { message: string; status: number | null } | null = null;
   private lastNotice: string | null = null;
   private deletable = false;
+  private tempSettingsFile: string | null = null;
 
   constructor(opts: AgentSessionOptions) {
     if (!isAgentId(opts.agent)) {
@@ -2349,7 +2370,10 @@ export class AgentSession {
       };
     }
 
-    const cli = resolveAgentCli(this.opts.agent);
+    const cli = resolveAgentCli(this.opts.agent, {
+      ...(this.opts.pathDirs ? { pathDirs: this.opts.pathDirs } : {}),
+      ...(this.opts.home ? { home: this.opts.home } : {}),
+    });
     if (!cli) {
       throw Object.assign(new Error(`${this.spec.label} is not installed on this computer.`), {
         code: 'not-installed',
@@ -2402,6 +2426,26 @@ export class AgentSession {
         ? []
         : [...(this.spec.args ?? [])];
     const args = [...baseArgs, ...(patchFile ? ['--patch', patchFile] : [])];
+    if (this.opts.agent === 'qwen' && !this.opts.remotePlanOnly) {
+      const denyRules = keyFileRules(
+        [...(this.opts.appHomes ?? []), join(homedir(), '.joy-media')],
+        [this.opts.cwd, ...(this.opts.projectDirs ?? [])],
+      );
+      if (denyRules.length > 0) {
+        const settingsDir = join(tmpdir(), 'joy-media-acp-settings');
+        mkdirSync(settingsDir, { recursive: true });
+        const settingsPath = join(
+          settingsDir,
+          `qwen-settings-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}.json`,
+        );
+        writeFileSync(settingsPath, JSON.stringify({ permissions: { deny: denyRules } }), 'utf8');
+        this.tempSettingsFile = settingsPath;
+        args.push('--settings', settingsPath);
+      }
+      if (this.opts.systemGuidance) {
+        args.push('--append-system-prompt', this.opts.systemGuidance);
+      }
+    }
     const how = starting(cli.path, args);
     return {
       cmd: how.cmd,
@@ -2502,7 +2546,12 @@ export class AgentSession {
               target: protectedTarget,
               reason: PROTECTED_PROJECT_FILE_GUIDANCE,
             });
-            return { outcome: { outcome: 'cancelled' } };
+            const rejectId = rejectOption(
+              params as { options?: readonly { kind?: string; optionId?: string }[] },
+            );
+            return rejectId
+              ? { outcome: { outcome: 'selected', optionId: rejectId } }
+              : { outcome: { outcome: 'cancelled' } };
           }
           const optionId =
             this.opts.onPermission !== undefined
@@ -2511,7 +2560,9 @@ export class AgentSession {
                 ? allowOption(
                     params as { options?: readonly { kind?: string; optionId: string }[] },
                   )
-                : null;
+                : rejectOption(
+                    params as { options?: readonly { kind?: string; optionId?: string }[] },
+                  );
           return optionId
             ? { outcome: { outcome: 'selected', optionId } }
             : { outcome: { outcome: 'cancelled' } };
@@ -2916,6 +2967,15 @@ export class AgentSession {
         /* already closed */
       }
       stopTree(this.child);
+      if (this.tempSettingsFile) {
+        const tmpFile = this.tempSettingsFile;
+        this.tempSettingsFile = null;
+        try {
+          rmSync(tmpFile, { force: true });
+        } catch {
+          /* ignore cleanup failure */
+        }
+      }
     };
     const id = this.opts.forget && this.deletable && !this.exited ? this.sessionId : null;
     if (!id || now || !this.conn) {

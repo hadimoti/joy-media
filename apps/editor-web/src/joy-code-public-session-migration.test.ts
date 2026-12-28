@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { JoyCodeProjectSessionContract } from '@joy-media/project-persistence';
+import {
+  JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS,
+  type JoyCodeProjectSessionContract,
+} from '@joy-media/project-persistence';
 import {
   inspectJoyCodePublicSessionFromV3,
   inspectJoyCodePublicSessionFromBrowser,
@@ -91,8 +94,9 @@ const expected = {
   ],
 };
 
+const oversizedBody = 'x'.repeat(JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS + 1);
 const oversizedRows = [
-  { id: 'too-long', role: 'assistant', body: 'x'.repeat(8001), createdAt: at },
+  { id: 'too-long', role: 'assistant', body: oversizedBody, createdAt: at },
   {
     id: 'too-many',
     role: 'assistant',
@@ -207,7 +211,7 @@ describe('public Joy Code session migration', () => {
           conversation: {
             ...conversation,
             messages: [
-              { id: 'bad', role: 'assistant', body: 'x'.repeat(8001), createdAt: at },
+              { id: 'bad', role: 'assistant', body: oversizedBody, createdAt: at },
               {
                 id: 'repeat',
                 role: 'assistant',
@@ -300,5 +304,46 @@ describe('public Joy Code session migration', () => {
       JSON.stringify({ ...v2, sessions: [active, active] }),
     );
     expect(projectJoyCodePublicSessionFromBrowser(storage, projectId)).toBeUndefined();
+  });
+
+  it('chunks valid 64k-cap messages exceeding 24 KB UTF-8 into code-point-safe public text parts without dropping rows', () => {
+    const longMultibyteBody = `${'字'.repeat(8_000)}🎬${'a'.repeat(6_000)}`;
+    const source = {
+      schemaVersion: 3,
+      projectId,
+      revision: 0,
+      activeSessionId: 'legacy:thread',
+      events: [],
+      sessions: [
+        {
+          id: 'legacy:thread',
+          createdAt: at,
+          updatedAt: at,
+          conversation: {
+            ...conversation,
+            messages: [
+              {
+                id: 'long-v123-reply',
+                role: 'assistant',
+                body: longMultibyteBody,
+                createdAt: at,
+                parts: [{ kind: 'text', text: longMultibyteBody }],
+              },
+            ],
+          },
+        },
+      ],
+    } as JoyCodeProjectSessionContract;
+
+    const report = inspectJoyCodePublicSessionFromV3(source, projectId);
+    expect(report?.omittedLegacyRows).toBe(0);
+    expect(report?.omittedInvalidPublicRows).toBe(0);
+    expect(report?.omittedForByteLimit).toBe(0);
+    expect(report?.session.messages).toHaveLength(1);
+    const projectedParts = report?.session.messages[0]?.parts ?? [];
+    expect(projectedParts.length).toBe(2);
+    expect(projectedParts.map((part) => (part.kind === 'text' ? part.text : '')).join('')).toBe(
+      longMultibyteBody,
+    );
   });
 });

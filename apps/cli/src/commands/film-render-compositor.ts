@@ -52,6 +52,7 @@ export const FILM_AUDIO_SAMPLE_RATE = 48_000;
 export const FILM_MASTER_PIXEL_CEILING = 1920 * 1080;
 
 export type FilmPreset = 'workprint' | 'master';
+export type FilmDurationMode = 'active' | 'composition';
 export type WorkprintQuality = 'standard' | '960x540' | 'high';
 
 export class FilmRangeExceededError extends Error {
@@ -116,6 +117,17 @@ export interface AssOpacitySegment {
   readonly targetOpacity: number;
 }
 
+/**
+ * CSS/Canvas 2D `fontSizePx` sets the 1-em square, whereas libass/VSFilter `\fs` sets
+ * `(WinAscent + WinDescent)`. Scaling by 1.15 aligns libass glyph scale with Pixi/Canvas 2D.
+ */
+export const ASS_CSS_FONT_SCALE = 1.15;
+/**
+ * Vertical top-leading offset ratio matching Pixi `CanvasTextMetrics` (`anchorY = 0`)
+ * glyph placement relative to libass `\an7`/`\an8`/`\an9`.
+ */
+export const ASS_TOP_ANCHOR_LEADING_RATIO = 0.075;
+
 export interface AssTextOverlayEvent {
   readonly id: string;
   readonly text: string;
@@ -129,6 +141,28 @@ export interface AssTextOverlayEvent {
   readonly widthPx: number;
   readonly heightPx: number;
   readonly colorHexBgr: string;
+  /** ASS numpad alignment (`5` = middle-center for captions, `7`/`8`/`9` = top-left/center/right for text objects). */
+  readonly assAlignment?: 5 | 7 | 8 | 9;
+  /** Vertical anchor semantics (`'top'` matches Pixi `anchorY = 0`; `'center'` matches centered caption cues). */
+  readonly verticalAnchor?: 'center' | 'top';
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly strokeWidthPx?: number;
+  readonly strokeColorHexBgr?: string;
+  readonly shadowPx?: number;
+  readonly backgroundColor?: {
+    readonly r: number;
+    readonly g: number;
+    readonly b: number;
+    readonly a: number;
+  };
+  readonly spanSegments?: readonly {
+    readonly text: string;
+    readonly direction?: 'ltr' | 'rtl';
+    readonly colorHexBgr?: string;
+  }[];
+  /** Track order in the root composition (lower draws first, higher occludes lower). */
+  readonly trackOrder?: number;
   /** Initial opacity in [0, 1] at event start. Omitted when statically opaque (1). */
   readonly initialOpacity?: number;
   /** Time-ordered ASS `\t(t1,t2,\alpha&H..&)` opacity ramp segments relative to event start. */
@@ -247,32 +281,42 @@ function hiddenClipIdsForProject(visual: JoyProjectV1, timeline: SpikeProject): 
   return hidden;
 }
 
-function computeFullProgramEndUs(bundle: ProjectDocumentBundle): number {
+function computeFullProgramEndUs(
+  bundle: ProjectDocumentBundle,
+  durationMode: FilmDurationMode = 'active',
+): number {
   const { visual, timeline } = bundle;
+  const hidden = hiddenClipIdsForProject(visual, timeline);
   const rootVisual = visual.compositions[visual.rootCompositionId];
   const rootTl =
     timeline.compositions[timeline.rootCompositionId] ??
     timeline.compositions[visual.rootCompositionId];
-  let endUs = Math.max(rootVisual?.durationUs ?? 0, rootTl?.durationUs ?? 0);
+  const compositionEndUs = Math.max(rootVisual?.durationUs ?? 0, rootTl?.durationUs ?? 0);
+  let activeEndUs = 0;
 
   for (const track of rootVisual?.tracks ?? []) {
     if (!track.enabled) continue;
     for (const clip of track.clips) {
-      endUs = Math.max(endUs, clip.startUs + clip.durationUs);
+      if (hidden.has(clip.id)) continue;
+      activeEndUs = Math.max(activeEndUs, clip.startUs + clip.durationUs);
     }
   }
   for (const track of rootTl?.tracks ?? []) {
     if (!track.enabled) continue;
     for (const clip of track.clips) {
-      endUs = Math.max(endUs, clip.startUs + clip.durationUs);
+      if (hidden.has(clip.id)) continue;
+      activeEndUs = Math.max(activeEndUs, clip.startUs + clip.durationUs);
     }
   }
   for (const sceneClip of Object.values(visual.sceneClips ?? {})) {
-    if (sceneClip.compositionId === visual.rootCompositionId) {
-      endUs = Math.max(endUs, sceneClip.startUs + sceneClip.durationUs);
+    if (!hidden.has(sceneClip.id) && sceneClip.compositionId === visual.rootCompositionId) {
+      activeEndUs = Math.max(activeEndUs, sceneClip.startUs + sceneClip.durationUs);
     }
   }
-  return Math.max(1_000_000, endUs);
+  if (durationMode === 'composition') {
+    return Math.max(1_000_000, compositionEndUs, activeEndUs);
+  }
+  return Math.max(1, activeEndUs > 0 ? activeEndUs : Math.max(1_000_000, compositionEndUs));
 }
 
 function collectObjectTimeRanges(
@@ -280,23 +324,38 @@ function collectObjectTimeRanges(
 ): Map<string, { readonly startUs: number; readonly endUs: number }> {
   const ranges = new Map<string, { readonly startUs: number; readonly endUs: number }>();
   const rootComp = visual.compositions[visual.rootCompositionId];
-  const objectClips = (
+  const pluginData = (
     visual as unknown as {
       readonly pluginData?: Record<string, unknown>;
     }
-  ).pluginData?.['joy.timeline.clipObjects.v1'];
-  const clipToObj = isPlainRecord(objectClips) ? objectClips : undefined;
+  ).pluginData;
+  const clipObjectsSources = [
+    isPlainRecord(pluginData?.['joy.timeline.clipObjects.v1'])
+      ? (pluginData['joy.timeline.clipObjects.v1'] as Record<string, unknown>)
+      : undefined,
+    isPlainRecord(pluginData?.['joy.clipObjects'])
+      ? (pluginData['joy.clipObjects'] as Record<string, unknown>)
+      : undefined,
+    isPlainRecord(pluginData?.['joy.timelineElementObjects'])
+      ? (pluginData['joy.timelineElementObjects'] as Record<string, unknown>)
+      : undefined,
+  ];
 
   for (const track of rootComp?.tracks ?? []) {
     if (!track.enabled) continue;
     for (const clip of track.clips) {
-      const boundId =
-        ('visualObjectId' in clip && typeof clip.visualObjectId === 'string'
+      let boundId =
+        'visualObjectId' in clip && typeof clip.visualObjectId === 'string'
           ? clip.visualObjectId
-          : undefined) ??
-        (clipToObj !== undefined && typeof clipToObj[clip.id] === 'string'
-          ? (clipToObj[clip.id] as string)
-          : undefined);
+          : undefined;
+      if (boundId === undefined) {
+        for (const map of clipObjectsSources) {
+          if (map !== undefined && typeof map[clip.id] === 'string') {
+            boundId = map[clip.id] as string;
+            break;
+          }
+        }
+      }
       if (boundId !== undefined) {
         const prev = ranges.get(boundId);
         const startUs = prev === undefined ? clip.startUs : Math.min(prev.startUs, clip.startUs);
@@ -309,6 +368,72 @@ function collectObjectTimeRanges(
     }
   }
   return ranges;
+}
+
+export function collectObjectTrackOrders(
+  visual: JoyProjectV1,
+  timeline?: SpikeProject,
+): Map<string, number> {
+  const orders = new Map<string, number>();
+  const rootComp = visual.compositions[visual.rootCompositionId];
+  const tlComp =
+    timeline?.compositions[timeline.rootCompositionId] ??
+    timeline?.compositions[visual.rootCompositionId];
+  const pluginData = (
+    visual as unknown as {
+      readonly pluginData?: Record<string, unknown>;
+    }
+  ).pluginData;
+  const clipObjectsSources = [
+    isPlainRecord(pluginData?.['joy.timeline.clipObjects.v1'])
+      ? (pluginData['joy.timeline.clipObjects.v1'] as Record<string, unknown>)
+      : undefined,
+    isPlainRecord(pluginData?.['joy.clipObjects'])
+      ? (pluginData['joy.clipObjects'] as Record<string, unknown>)
+      : undefined,
+    isPlainRecord(pluginData?.['joy.timelineElementObjects'])
+      ? (pluginData['joy.timelineElementObjects'] as Record<string, unknown>)
+      : undefined,
+  ];
+  const recordOrder = (objectId: string, order: number): void => {
+    const prev = orders.get(objectId);
+    if (prev === undefined || order > prev) {
+      orders.set(objectId, order);
+    }
+  };
+  const allTracks = [...(rootComp?.tracks ?? []), ...(tlComp?.tracks ?? [])];
+  for (let idx = 0; idx < allTracks.length; idx += 1) {
+    const track = allTracks[idx]!;
+    if (!track.enabled) continue;
+    const trackOrder =
+      typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
+    for (const clip of track.clips) {
+      let boundId =
+        'visualObjectId' in clip && typeof clip.visualObjectId === 'string'
+          ? clip.visualObjectId
+          : undefined;
+      if (boundId === undefined) {
+        for (const map of clipObjectsSources) {
+          if (map !== undefined && typeof map[clip.id] === 'string') {
+            boundId = map[clip.id] as string;
+            break;
+          }
+        }
+      }
+      if (boundId !== undefined) recordOrder(boundId, trackOrder);
+    }
+  }
+  for (const item of visual.universalTimeline?.items ?? []) {
+    if (item.source.kind === 'object') {
+      const track = allTracks.find((t) => t.id === item.trackId);
+      const trackOrder =
+        track !== undefined && typeof track.order === 'number' && Number.isFinite(track.order)
+          ? track.order
+          : undefined;
+      if (trackOrder !== undefined) recordOrder(item.source.id, trackOrder);
+    }
+  }
+  return orders;
 }
 
 function collectProgramInventory(
@@ -384,6 +509,7 @@ export function planFilmProgramAndRange(
     readonly height?: number;
     readonly rateSpec?: string;
     readonly strictRange?: boolean;
+    readonly durationMode?: FilmDurationMode;
   },
 ): PlannedFilmProgram {
   const quality = options.quality ?? 'standard';
@@ -391,7 +517,11 @@ export function planFilmProgramAndRange(
   const baseRate = rootVisual?.frameRate ?? { num: 24, den: 1 };
   const frameRate = parseRateOverride(options.rateSpec, baseRate);
   const rateString = `${frameRate.num}/${frameRate.den}`;
-  const fullDurationUs = computeFullProgramEndUs(bundle);
+  const hasExplicitRange = options.startSec !== undefined || options.endSec !== undefined;
+  const fullDurationUs = computeFullProgramEndUs(
+    bundle,
+    options.durationMode ?? (hasExplicitRange ? 'composition' : 'active'),
+  );
   const dims = resolveTargetFilmDimensions(
     bundle.visual,
     options.preset,
@@ -400,8 +530,6 @@ export function planFilmProgramAndRange(
     options.height,
   );
   const inventory = collectProgramInventory(bundle, frameRate, fullDurationUs);
-
-  const hasExplicitRange = options.startSec !== undefined || options.endSec !== undefined;
   let rangeStartUs =
     options.startSec === undefined ? 0 : Math.max(0, Math.round(options.startSec * 1_000_000));
   let rangeEndUs =
@@ -561,7 +689,7 @@ async function decodeImageFileWithFfmpeg(
   }
 }
 
-async function decodeAudioFileWithFfmpeg(
+export async function decodeAudioFileWithFfmpeg(
   filePath: string,
   sampleRate: number,
   signal?: AbortSignal,
@@ -571,6 +699,8 @@ async function decodeAudioFileWithFfmpeg(
     [
       '-v',
       'error',
+      '-protocol_whitelist',
+      'file',
       '-i',
       filePath,
       '-vn',
@@ -765,9 +895,13 @@ export function mixOfflineAudioRange(
         typeof clipAudioCfg.pan === 'number' && Number.isFinite(clipAudioCfg.pan)
           ? Math.max(-1, Math.min(1, clipAudioCfg.pan))
           : 0;
-      const panAngle = ((pan + 1) * Math.PI) / 4;
-      const leftGain = Math.cos(panAngle);
-      const rightGain = Math.sin(panAngle);
+      const monoPanAngle = ((pan + 1) * Math.PI) / 4;
+      const monoLeftGain = Math.cos(monoPanAngle);
+      const monoRightGain = Math.sin(monoPanAngle);
+      // Match @joy-media/audio-core Web Audio StereoPanner law for stereo stems so pan=0 is unity (1.0).
+      const stereoPanAngle = ((pan <= 0 ? pan + 1 : pan) * Math.PI) / 2;
+      const stereoCrossGain = Math.cos(stereoPanAngle);
+      const stereoSideGain = Math.sin(stereoPanAngle);
 
       const startSample = Math.max(
         0,
@@ -777,6 +911,19 @@ export function mixOfflineAudioRange(
         totalSamples,
         Math.ceil(((overlapEndUs - plan.rangeStartUs) * sampleRate) / 1_000_000),
       );
+      const srcStartOffset = Math.round(
+        ((plan.rangeStartUs - clip.startUs + (clip.sourceInUs ?? 0)) * sampleRate) / 1_000_000,
+      );
+      const isBackedRealAudio =
+        cueSpec === undefined &&
+        asset !== undefined &&
+        asset.kind === 'audio' &&
+        (asset.sha256 !== undefined || asset.bytes !== undefined);
+      if (sourceBuffer === undefined && isBackedRealAudio) {
+        throw new Error(
+          `MEDIA_AUDIO_PCM_MISSING: Audio asset "${sourceAssetId}" could not be decoded into PCM.`,
+        );
+      }
 
       for (let i = startSample; i < endSample; i += 1) {
         const compUs = plan.rangeStartUs + Math.round((i * 1_000_000) / sampleRate);
@@ -804,22 +951,30 @@ export function mixOfflineAudioRange(
         if (fadeIn > 0 && relStart < fadeIn) envelope *= Math.max(0, relStart / fadeIn);
         if (fadeOut > 0 && relEnd < fadeOut) envelope *= Math.max(0, relEnd / fadeOut);
 
-        let sL: number;
-        let sR: number;
-        if (sourceBuffer !== undefined) {
-          const srcIdx = Math.floor((clipLocalUs * sampleRate) / 1_000_000);
-          sL = srcIdx >= 0 && srcIdx < sourceBuffer[0].length ? sourceBuffer[0][srcIdx]! : 0;
-          sR = srcIdx >= 0 && srcIdx < sourceBuffer[1].length ? sourceBuffer[1][srcIdx]! : sL;
-        } else {
-          // Deterministic pure sine cue when no file asset PCM exists.
-          const tSec = clipLocalUs / 1_000_000;
-          const tone = Math.sin(2 * Math.PI * freqHz * tSec) * clipGain;
-          sL = tone;
-          sR = tone;
-        }
         const totalGain = evaluatedClip.gain * evaluatedBus.gain * envelope;
-        left[i] = Math.max(-1, Math.min(1, left[i]! + sL * totalGain * leftGain));
-        right[i] = Math.max(-1, Math.min(1, right[i]! + sR * totalGain * rightGain));
+        let outL: number;
+        let outR: number;
+        if (sourceBuffer !== undefined) {
+          const srcIdx = srcStartOffset + i;
+          const sL = srcIdx >= 0 && srcIdx < sourceBuffer[0].length ? sourceBuffer[0][srcIdx]! : 0;
+          const sR = srcIdx >= 0 && srcIdx < sourceBuffer[1].length ? sourceBuffer[1][srcIdx]! : sL;
+          if (pan <= 0) {
+            outL = (sL + sR * stereoCrossGain) * totalGain;
+            outR = sR * stereoSideGain * totalGain;
+          } else {
+            outL = sL * stereoCrossGain * totalGain;
+            outR = (sR + sL * stereoSideGain) * totalGain;
+          }
+        } else {
+          // Deterministic pure sine cue when no file asset PCM exists; apply fallback cue attenuation
+          // so overlapping synthetic cues stay comfortably below -1 dBFS without affecting real WAV PCM.
+          const tSec = clipLocalUs / 1_000_000;
+          const tone = Math.sin(2 * Math.PI * freqHz * tSec) * totalGain * Math.min(1, clipGain);
+          outL = tone * monoLeftGain;
+          outR = tone * monoRightGain;
+        }
+        left[i] = Math.max(-1, Math.min(1, left[i]! + outL));
+        right[i] = Math.max(-1, Math.min(1, right[i]! + outR));
       }
     }
   }
@@ -1044,7 +1199,7 @@ function renderHtmlSceneOverlays(
   for (const obj of Object.values(visual.visualObjects)) {
     if (obj.kind !== 'html-scene') continue;
     const range = objRanges.get(obj.id);
-    if (range !== undefined && (timeUs < range.startUs || timeUs >= range.endUs)) {
+    if (range === undefined || timeUs < range.startUs || timeUs >= range.endUs) {
       continue;
     }
     const t = evaluateUniversalCameraTransform(
@@ -1057,8 +1212,8 @@ function renderHtmlSceneOverlays(
     ).transform;
     const w = 420 * scaleX * Math.abs(t.scaleX);
     const h = 100 * scaleY * Math.abs(t.scaleY);
-    const startUs = range?.startUs ?? 0;
-    const endUs = range?.endUs ?? 4_000_000;
+    const startUs = range.startUs;
+    const endUs = range.endUs;
     activeOverlays.push({
       id: obj.id,
       startUs,
@@ -1243,17 +1398,55 @@ function evaluateOverlayOpacityAtUs(ev: AssTextOverlayEvent, relUs: number): num
   return clamp01(current);
 }
 
+function parseHexColorRgb(
+  raw: string | undefined,
+): { readonly r: number; readonly g: number; readonly b: number; readonly a: number } | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/^#/, '');
+  const hex =
+    trimmed.length === 3
+      ? trimmed
+          .split('')
+          .map((ch) => `${ch}${ch}`)
+          .join('')
+      : trimmed;
+  if (!/^[0-9a-f]{6}([0-9a-f]{2})?$/iu.test(hex)) return undefined;
+  return {
+    r: Number.parseInt(hex.slice(0, 2), 16),
+    g: Number.parseInt(hex.slice(2, 4), 16),
+    b: Number.parseInt(hex.slice(4, 6), 16),
+    a: hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) : 255,
+  };
+}
+
+function hexColorToAssBgr(raw: string | undefined, fallback = 'FFFFFF'): string {
+  const rgb = parseHexColorRgb(raw);
+  if (rgb === undefined) return fallback;
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .toUpperCase()
+      .padStart(2, '0');
+  return `${toHex(rgb.b)}${toHex(rgb.g)}${toHex(rgb.r)}`;
+}
+
+function escapeAssLiteral(text: string): string {
+  // Neutralize literal ASS override braces so user text cannot inject tags.
+  return text.replace(/\{/g, '\\{').replace(/\}/g, '\\}');
+}
+
 export function extractTextOverlayEvents(
   bundle: ProjectDocumentBundle,
   plan: PlannedFilmProgram,
 ): readonly AssTextOverlayEvent[] {
   const events: AssTextOverlayEvent[] = [];
-  const { visual } = bundle;
+  const { visual, timeline } = bundle;
   const rootComp = visual.compositions[visual.rootCompositionId];
   const scaleX = plan.dimensions.width / plan.sourceDimensions.width;
   const scaleY = plan.dimensions.height / plan.sourceDimensions.height;
 
   const objRanges = collectObjectTimeRanges(visual);
+  const objTrackOrders = collectObjectTrackOrders(visual, timeline);
   const sampleIr =
     visual.compositions[visual.rootCompositionId] !== undefined
       ? buildRenderFrameIRFromProject(
@@ -1280,7 +1473,8 @@ export function extractTextOverlayEvents(
     if (eUs <= sUs) continue;
     const t = obj.transform;
     const rawFontSize = obj.textStyle?.fontSizePx ?? 48;
-    const fontSizePx = Math.max(12, Math.round(rawFontSize * scaleY));
+    const effectiveScaleY = scaleY * Math.abs(t.scaleY || 1);
+    const fontSizePx = Math.max(12, Math.round(rawFontSize * effectiveScaleY));
     const baseRequestedDirection = obj.textStyle?.direction ?? 'auto';
     const textLines = text.split(/\r\n|\n|\r/u);
     let lineDirections: readonly ('ltr' | 'rtl')[] | undefined;
@@ -1307,19 +1501,35 @@ export function extractTextOverlayEvents(
         ? obj.textDocument.blocks[0].direction
         : baseRequestedDirection;
     const direction = resolveCaptionTextDirection(text, singleBlockDirection);
+    const rawAlign: string | undefined = obj.textStyle?.align;
+    const assAlignment: 7 | 8 | 9 =
+      rawAlign === 'center'
+        ? 8
+        : rawAlign === 'left'
+          ? 7
+          : rawAlign === 'right'
+            ? 9
+            : rawAlign === 'end'
+              ? direction === 'rtl'
+                ? 7
+                : 9
+              : rawAlign === 'start'
+                ? direction === 'rtl'
+                  ? 9
+                  : 7
+                : 8;
+    const longestLineLen = textLines.reduce((max, line) => Math.max(max, line.length), 0);
+    const lineHeightFactor = obj.textStyle?.lineHeight ?? 1.25;
     const widthPx = Math.min(
       plan.dimensions.width * 0.85,
-      Math.max(fontSizePx * 4, Math.round(text.length * fontSizePx * 0.58)),
+      Math.max(fontSizePx * 4, Math.round(longestLineLen * fontSizePx * 0.58)),
     );
-    const heightPx = Math.max(fontSizePx + 14, Math.round(fontSizePx * 1.45));
-    const xCenterPx = Math.max(
-      Math.round(widthPx / 2 + 12),
-      Math.min(plan.dimensions.width - Math.round(widthPx / 2 + 12), Math.round(t.x * scaleX)),
+    const heightPx = Math.max(
+      fontSizePx + 14,
+      Math.round(fontSizePx * lineHeightFactor * Math.max(1, textLines.length)),
     );
-    const yCenterPx = Math.max(
-      Math.round(heightPx / 2 + 12),
-      Math.min(plan.dimensions.height - Math.round(heightPx / 2 + 12), Math.round(t.y * scaleY)),
-    );
+    const xCenterPx = Math.max(0, Math.min(plan.dimensions.width, Math.round(t.x * scaleX)));
+    const yCenterPx = Math.max(0, Math.min(plan.dimensions.height, Math.round(t.y * scaleY)));
     const opacityAnim = buildTextOpacityAnimation(
       visual,
       obj,
@@ -1328,6 +1538,92 @@ export function extractTextOverlayEvents(
       eUs,
       plan.rangeStartUs,
     );
+    const styleFillHex =
+      obj.textStyle?.fill?.kind === 'solid'
+        ? obj.textStyle.fill.color
+        : obj.textStyle?.fill?.stops?.[0]?.color;
+    const colorHexBgr = hexColorToAssBgr(styleFillHex, 'FFFFFF');
+    const strokeWidthPx =
+      obj.textStyle?.stroke !== undefined && obj.textStyle.stroke.widthPx > 0
+        ? Math.max(0, Math.round(obj.textStyle.stroke.widthPx * scaleY * 10) / 10)
+        : undefined;
+    const strokeColorHexBgr =
+      strokeWidthPx !== undefined
+        ? hexColorToAssBgr(obj.textStyle?.stroke?.color, '000000')
+        : undefined;
+    const shadowPx =
+      obj.textStyle?.shadow !== undefined &&
+      (obj.textStyle.shadow.blurPx > 0 ||
+        Math.abs(obj.textStyle.shadow.offsetX) > 0 ||
+        Math.abs(obj.textStyle.shadow.offsetY) > 0)
+        ? Math.max(
+            0,
+            Math.round(
+              Math.max(
+                obj.textStyle.shadow.blurPx * 0.5,
+                Math.hypot(obj.textStyle.shadow.offsetX, obj.textStyle.shadow.offsetY),
+              ) *
+                scaleY *
+                10,
+            ) / 10,
+          )
+        : undefined;
+    // Only draw a backing plate when explicitly authored on the text style.
+    const rawBg = obj.textStyle as unknown as
+      | {
+          readonly background?: { readonly color?: string; readonly opacity?: number } | string;
+          readonly backgroundColor?: string;
+        }
+      | undefined;
+    let backgroundColor: AssTextOverlayEvent['backgroundColor'];
+    if (typeof rawBg?.backgroundColor === 'string') {
+      const parsed = parseHexColorRgb(rawBg.backgroundColor);
+      if (parsed !== undefined && parsed.a > 0) backgroundColor = parsed;
+    } else if (typeof rawBg?.background === 'string') {
+      const parsed = parseHexColorRgb(rawBg.background);
+      if (parsed !== undefined && parsed.a > 0) backgroundColor = parsed;
+    } else if (
+      rawBg?.background &&
+      typeof rawBg.background === 'object' &&
+      typeof rawBg.background.color === 'string'
+    ) {
+      const parsed = parseHexColorRgb(rawBg.background.color);
+      const alphaFactor =
+        typeof rawBg.background.opacity === 'number' && Number.isFinite(rawBg.background.opacity)
+          ? clamp01(rawBg.background.opacity)
+          : 1;
+      if (parsed !== undefined && parsed.a * alphaFactor > 0) {
+        backgroundColor = { ...parsed, a: Math.round(parsed.a * alphaFactor) };
+      }
+    }
+    let spanSegments: AssTextOverlayEvent['spanSegments'];
+    if (obj.textDocument !== undefined && obj.textDocument.blocks.length > 0) {
+      const segs: NonNullable<AssTextOverlayEvent['spanSegments']>[number][] = [];
+      let hasDistinctColor = false;
+      obj.textDocument.blocks.forEach((block, blockIndex) => {
+        if (blockIndex > 0) segs.push({ text: '\n' });
+        const blockRequested = block.direction ?? baseRequestedDirection;
+        const blockText = block.runs.map((run) => run.text).join('');
+        const blockDir = resolveCaptionTextDirection(blockText, blockRequested);
+        for (const run of block.runs) {
+          const runFill = run.style?.fill;
+          const runColorHex =
+            run.style?.highlightColor ?? (runFill?.kind === 'solid' ? runFill.color : undefined);
+          const runColorBgr =
+            runColorHex !== undefined ? hexColorToAssBgr(runColorHex, colorHexBgr) : undefined;
+          if (runColorBgr !== undefined && runColorBgr !== colorHexBgr) {
+            hasDistinctColor = true;
+          }
+          segs.push({
+            text: run.text,
+            direction: blockDir,
+            ...(runColorBgr === undefined ? {} : { colorHexBgr: runColorBgr }),
+          });
+        }
+      });
+      if (hasDistinctColor) spanSegments = segs;
+    }
+    const trackOrder = objTrackOrders.get(obj.id);
     events.push({
       id: obj.id,
       text,
@@ -1342,7 +1638,17 @@ export function extractTextOverlayEvents(
       fontSizePx,
       widthPx,
       heightPx,
-      colorHexBgr: 'FFFFFF',
+      colorHexBgr,
+      assAlignment,
+      verticalAnchor: 'top',
+      ...(obj.textStyle?.fontFamily === undefined ? {} : { fontFamily: obj.textStyle.fontFamily }),
+      ...(obj.textStyle?.fontWeight === undefined ? {} : { fontWeight: obj.textStyle.fontWeight }),
+      ...(strokeWidthPx === undefined ? {} : { strokeWidthPx }),
+      ...(strokeColorHexBgr === undefined ? {} : { strokeColorHexBgr }),
+      ...(shadowPx === undefined ? {} : { shadowPx }),
+      ...(backgroundColor === undefined ? {} : { backgroundColor }),
+      ...(spanSegments === undefined ? {} : { spanSegments }),
+      ...(trackOrder === undefined ? {} : { trackOrder }),
       ...(opacityAnim.initialOpacity === undefined
         ? {}
         : { initialOpacity: opacityAnim.initialOpacity }),
@@ -1354,6 +1660,12 @@ export function extractTextOverlayEvents(
 
   // Extract structured caption track cues sampled cleanly across exact rational frame intervals.
   if (rootComp !== undefined) {
+    const captionClipTrackOrder = new Map<string, number>();
+    rootComp.tracks.forEach((track, idx) => {
+      const order =
+        typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
+      for (const clip of track.clips) captionClipTrackOrder.set(clip.id, order);
+    });
     const captionCueIntervals = new Map<string, AssTextOverlayEvent[]>();
     for (let fi = 0; fi < plan.frameCount; fi += 1) {
       const relStart = frameStartUs(fi, plan.frameRate);
@@ -1383,6 +1695,7 @@ export function extractTextOverlayEvents(
           Math.max(fontSizePx * 4, Math.round(text.length * fontSizePx * 0.56)),
         );
         const heightPx = Math.max(fontSizePx + 12, Math.round(fontSizePx * 1.45));
+        const trackOrder = captionClipTrackOrder.get(cue.clipId);
         runs.push({
           id: runs.length === 0 ? baseId : `${baseId}#${runs.length}`,
           text,
@@ -1396,6 +1709,7 @@ export function extractTextOverlayEvents(
           widthPx,
           heightPx,
           colorHexBgr: 'F8FAFC',
+          ...(trackOrder === undefined ? {} : { trackOrder }),
         });
         captionCueIntervals.set(baseId, runs);
       }
@@ -1406,6 +1720,85 @@ export function extractTextOverlayEvents(
   }
 
   return events;
+}
+
+export function resolveOccludedTextEventIds(
+  bundle: ProjectDocumentBundle,
+  plan: PlannedFilmProgram,
+  textEvents: readonly AssTextOverlayEvent[],
+): Set<string> {
+  const occluded = new Set<string>();
+  const { visual, timeline } = bundle;
+  const hidden = hiddenClipIdsForProject(visual, timeline);
+  const rootVisual = visual.compositions[visual.rootCompositionId];
+  const rootTl =
+    timeline.compositions[timeline.rootCompositionId] ??
+    timeline.compositions[visual.rootCompositionId];
+  const pluginData = (
+    visual as unknown as {
+      readonly pluginData?: Record<string, unknown>;
+    }
+  ).pluginData;
+  const clipObjectsSources = [
+    isPlainRecord(pluginData?.['joy.timeline.clipObjects.v1'])
+      ? (pluginData['joy.timeline.clipObjects.v1'] as Record<string, unknown>)
+      : undefined,
+    isPlainRecord(pluginData?.['joy.clipObjects'])
+      ? (pluginData['joy.clipObjects'] as Record<string, unknown>)
+      : undefined,
+    isPlainRecord(pluginData?.['joy.timelineElementObjects'])
+      ? (pluginData['joy.timelineElementObjects'] as Record<string, unknown>)
+      : undefined,
+  ];
+  const visualTrackIntervals: Array<{
+    readonly order: number;
+    readonly startUs: number;
+    readonly endUs: number;
+  }> = [];
+  const allTracks = [...(rootVisual?.tracks ?? []), ...(rootTl?.tracks ?? [])];
+  for (let idx = 0; idx < allTracks.length; idx += 1) {
+    const track = allTracks[idx]!;
+    if (!track.enabled || ('family' in track && track.family === 'audio')) continue;
+    const trackOrder =
+      typeof track.order === 'number' && Number.isFinite(track.order) ? track.order : idx;
+    for (const clip of track.clips) {
+      if (hidden.has(clip.id) || clip.kind === 'caption') continue;
+      let boundId =
+        'visualObjectId' in clip && typeof clip.visualObjectId === 'string'
+          ? clip.visualObjectId
+          : undefined;
+      if (boundId === undefined) {
+        for (const map of clipObjectsSources) {
+          if (map !== undefined && typeof map[clip.id] === 'string') {
+            boundId = map[clip.id] as string;
+            break;
+          }
+        }
+      }
+      const boundObj = boundId !== undefined ? visual.visualObjects[boundId] : undefined;
+      if (boundObj?.kind === 'text') continue;
+      const asset = 'assetId' in clip ? visual.assets[clip.assetId] : undefined;
+      if (asset?.kind === 'audio') continue;
+      visualTrackIntervals.push({
+        order: trackOrder,
+        startUs: clip.startUs,
+        endUs: clip.startUs + clip.durationUs,
+      });
+    }
+  }
+  for (const ev of textEvents) {
+    if (ev.trackOrder === undefined) continue;
+    const evStart = plan.rangeStartUs + ev.startUs;
+    const evEnd = plan.rangeStartUs + ev.endUs;
+    if (
+      visualTrackIntervals.some(
+        (v) => v.order > ev.trackOrder! && v.startUs < evEnd && v.endUs > evStart,
+      )
+    ) {
+      occluded.add(ev.id);
+    }
+  }
+  return occluded;
 }
 
 function formatAssTimestamp(us: number): string {
@@ -1420,9 +1813,55 @@ function formatAssTimestamp(us: number): string {
   return `${hr}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
+function formatAssEventText(ev: AssTextOverlayEvent): string {
+  if (ev.spanSegments !== undefined && ev.spanSegments.length > 0) {
+    const out: string[] = [];
+    let currentLineChunks: string[] = [];
+    let currentLineDir = ev.direction;
+    let lineIndex = 0;
+    const flushLine = () => {
+      const dir = ev.lineDirections?.[lineIndex] ?? currentLineDir;
+      lineIndex += 1;
+      const body = currentLineChunks.join('');
+      out.push(
+        dir === 'rtl' ? `\u202B\u200F${body}\u200F\u202C` : `\u202A\u200E${body}\u200E\u202C`,
+      );
+      currentLineChunks = [];
+      currentLineDir = ev.direction;
+    };
+    for (const seg of ev.spanSegments) {
+      const parts = seg.text.split(/\r\n|\n|\r/u);
+      const colorBgr = seg.colorHexBgr ?? ev.colorHexBgr;
+      const colorTag = colorBgr !== ev.colorHexBgr ? `{\\c&H00${colorBgr}&}` : '';
+      const resetTag = colorBgr !== ev.colorHexBgr ? `{\\c&H00${ev.colorHexBgr}&}` : '';
+      parts.forEach((part, idx) => {
+        if (idx > 0) flushLine();
+        if (part.length === 0) return;
+        if (currentLineChunks.length === 0 && seg.direction !== undefined) {
+          currentLineDir = seg.direction;
+        }
+        currentLineChunks.push(`${colorTag}${escapeAssLiteral(part)}${resetTag}`);
+      });
+    }
+    flushLine();
+    return out.join('\\N');
+  }
+  return ev.text
+    .split(/\r\n|\n|\r/u)
+    .map((line, index) => {
+      const lineDirection = ev.lineDirections?.[index] ?? ev.direction;
+      const escaped = escapeAssLiteral(line);
+      return lineDirection === 'rtl'
+        ? `\u202B\u200F${escaped}\u200F\u202C`
+        : `\u202A\u200E${escaped}\u200E\u202C`;
+    })
+    .join('\\N');
+}
+
 export function buildAssSubtitleScript(
   plan: PlannedFilmProgram,
   events: readonly AssTextOverlayEvent[],
+  options?: { readonly staticZeroBased?: boolean },
 ): string | undefined {
   if (events.length === 0) return undefined;
   const fontName = process.platform === 'win32' ? 'Tahoma' : 'Noto Sans Arabic';
@@ -1435,44 +1874,65 @@ export function buildAssSubtitleScript(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: JoyText,${fontName},28,&H00FFFFFF,&H00FFFFFF,&H00101012,&HB0121216,1,0,0,0,100,100,0,0,3,6,0,5,16,16,16,178`,
+    // BorderStyle=1 (no opaque plate box); transparent outline/back so transparent text templates match Mediabunny.
+    `Style: JoyText,${fontName},28,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,0,0,5,16,16,16,178`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
   ];
 
   for (const ev of events) {
-    const startStr = formatAssTimestamp(ev.startUs);
-    const endStr = formatAssTimestamp(Math.max(ev.startUs + 40_000, ev.endUs));
+    const startStr = options?.staticZeroBased ? '0:00:00.00' : formatAssTimestamp(ev.startUs);
+    const endStr = options?.staticZeroBased
+      ? '0:00:01.00'
+      : formatAssTimestamp(Math.max(ev.startUs + 40_000, ev.endUs));
     // Preserve literal UTF-8 & U+200C; wrap each line with explicit Unicode bidi
     // embedding (RLE+RLM...PDF for RTL, LRE+LRM...PDF for LTR) so libass/FriBidi
     // honors explicit per-region direction even for Latin-leading Persian sentences
     // ("JOY Media 1.2.2 را باز کن.") and English sentences quoting Persian.
-    const escapedText = ev.text
-      .split(/\r\n|\n|\r/u)
-      .map((line, index) => {
-        const lineDirection = ev.lineDirections?.[index] ?? ev.direction;
-        return lineDirection === 'rtl'
-          ? `\u202B\u200F${line}\u200F\u202C`
-          : `\u202A\u200E${line}\u200E\u202C`;
-      })
-      .join('\\N');
-    const hasOpacityAnimation = ev.opacitySegments !== undefined && ev.opacitySegments.length > 0;
+    const escapedText = formatAssEventText(ev);
     const alphaParts: string[] = [];
-    if (
-      hasOpacityAnimation ||
-      (ev.initialOpacity !== undefined && clamp01(ev.initialOpacity) < 1)
-    ) {
-      const initAlphaHex = opacityToAssAlphaHex(ev.initialOpacity ?? 1);
-      alphaParts.push(`\\alpha&H${initAlphaHex}&`);
-    }
-    if (hasOpacityAnimation) {
-      for (const seg of ev.opacitySegments) {
-        const targetAlphaHex = opacityToAssAlphaHex(seg.targetOpacity);
-        alphaParts.push(`\\t(${seg.startMs},${seg.endMs},\\alpha&H${targetAlphaHex}&)`);
+    if (!options?.staticZeroBased) {
+      const hasOpacityAnimation = ev.opacitySegments !== undefined && ev.opacitySegments.length > 0;
+      if (
+        hasOpacityAnimation ||
+        (ev.initialOpacity !== undefined && clamp01(ev.initialOpacity) < 1)
+      ) {
+        const initAlphaHex = opacityToAssAlphaHex(ev.initialOpacity ?? 1);
+        alphaParts.push(`\\alpha&H${initAlphaHex}&`);
+      }
+      if (hasOpacityAnimation) {
+        for (const seg of ev.opacitySegments) {
+          const targetAlphaHex = opacityToAssAlphaHex(seg.targetOpacity);
+          alphaParts.push(`\\t(${seg.startMs},${seg.endMs},\\alpha&H${targetAlphaHex}&)`);
+        }
       }
     }
-    const override = `{\\an5\\pos(${ev.xCenterPx},${ev.yCenterPx})\\fs${ev.fontSizePx}\\c&H00${ev.colorHexBgr}&${alphaParts.join('')}}`;
+    const styleParts: string[] = [];
+    if (ev.fontFamily !== undefined && ev.fontFamily.trim().length > 0) {
+      const safeFont = ev.fontFamily.replace(/[\\{},]/g, '').trim();
+      if (safeFont.length > 0) styleParts.push(`\\fn${safeFont}`);
+    }
+    if (ev.fontWeight !== undefined) {
+      styleParts.push(ev.fontWeight >= 600 ? '\\b1' : '\\b0');
+    }
+    if (ev.strokeWidthPx !== undefined && ev.strokeWidthPx > 0) {
+      styleParts.push(`\\bord${ev.strokeWidthPx}`);
+      styleParts.push(`\\3c&H00${ev.strokeColorHexBgr ?? '000000'}&`);
+    }
+    if (ev.shadowPx !== undefined && ev.shadowPx > 0) {
+      styleParts.push(`\\shad${ev.shadowPx}`);
+      styleParts.push('\\4c&H80000000&');
+    }
+    const assAlignment = ev.assAlignment ?? 5;
+    const isTopAnchored = ev.verticalAnchor === 'top';
+    const assFontSize = isTopAnchored
+      ? Math.max(12, Math.round(ev.fontSizePx * ASS_CSS_FONT_SCALE))
+      : ev.fontSizePx;
+    const assPosY = isTopAnchored
+      ? Math.round(ev.yCenterPx + ev.fontSizePx * ASS_TOP_ANCHOR_LEADING_RATIO)
+      : ev.yCenterPx;
+    const override = `{\\an${assAlignment}\\pos(${ev.xCenterPx},${assPosY})\\fs${assFontSize}\\c&H00${ev.colorHexBgr}&${styleParts.join('')}${alphaParts.join('')}}`;
     lines.push(`Dialogue: 10,${startStr},${endStr},JoyText,,0,0,0,,${override}${escapedText}`);
   }
   return `${lines.join('\n')}\n`;
@@ -1485,6 +1945,7 @@ export function composeFilmFrameAtIndex(
   textEvents: readonly AssTextOverlayEvent[],
   frameIndex: number,
   folderFrames?: FolderFrameSet,
+  textEventLayers?: ReadonlyMap<string, DecodedMediaAsset>,
 ): ComposedFrameOutput {
   if (predecoded.requiresFolderFrames && !folderFrames)
     throw new Error('MEDIA_FOLDER_FRAMES_REQUIRED');
@@ -1512,6 +1973,7 @@ export function composeFilmFrameAtIndex(
       Object.create(null);
     const activePlan = buildActiveTimelineRenderPlan(visual, frameTimeUs);
     const order = new Map<string, readonly number[]>();
+    const nodeTrackOrder = new Map<string, number>();
     const bindings = visual.pluginData['joy.clipObjects'];
     const byClip =
       bindings && typeof bindings === 'object' && !Array.isArray(bindings)
@@ -1543,12 +2005,16 @@ export function composeFilmFrameAtIndex(
       const media = folderFrames?.clips.get(item.id);
       const bound = byClip[item.id];
       let id = media?.objectId ?? item.objectId ?? (typeof bound === 'string' ? bound : undefined);
-      if (id) order.set(id, [rank]);
+      if (id) {
+        order.set(id, [rank]);
+        nodeTrackOrder.set(id, item.trackOrder);
+      }
       if (!media) continue;
       if (!id || !Object.hasOwn(objects, id)) {
         // A legacy asset-only clip still occupies its own slot in timeline draw order.
         id = fittedSurface('film-surface:' + item.id, media);
         order.set(id, [rank]);
+        nodeTrackOrder.set(id, item.trackOrder);
       }
       const object = objects[id];
       if (!object) continue;
@@ -1563,6 +2029,7 @@ export function composeFilmFrameAtIndex(
       const rootRank =
         rank >= 0 ? rank : (nextTrack >= 0 ? nextTrack : activePlan.items.length) - 0.5;
       order.set(id, [rootRank, ...child.path]);
+      nodeTrackOrder.set(id, activePlan.items[rank]?.trackOrder ?? child.path[0]!);
       byObject.set(id, child.frame);
     }
     for (const [id, media] of byObject) {
@@ -1626,7 +2093,11 @@ export function composeFilmFrameAtIndex(
         ),
       },
     );
-    // Reorder only timeline slots. Direct graphics retain their authored place in the IR.
+    // Reorder timeline slots in track-list order (higher track index draws on top),
+    // while keeping unbound direct graphics at their authored IR position.
+    const textEventById = new Map<string, AssTextOverlayEvent>();
+    for (const ev of textEvents) textEventById.set(ev.id, ev);
+    const trackOrderByObjectId = collectObjectTrackOrders(visual, timeline);
     const ranked = frameIr.nodes
       .filter((node) => order.has(node.id))
       .sort((a, b) => {
@@ -1641,8 +2112,66 @@ export function composeFilmFrameAtIndex(
     let slot = 0;
     const nodes = folderFrames
       ? frameIr.nodes.map((node) => (order.has(node.id) ? ranked[slot++]! : node))
-      : frameIr.nodes;
-    for (const node of nodes) {
+      : [...frameIr.nodes].sort((a, b) => {
+          const ta = nodeTrackOrder.get(a.id) ?? trackOrderByObjectId.get(a.id);
+          const tb = nodeTrackOrder.get(b.id) ?? trackOrderByObjectId.get(b.id);
+          if (ta !== undefined && tb !== undefined && ta !== tb) return ta - tb;
+          return 0;
+        });
+    const relUs = frameTimeUs - plan.rangeStartUs;
+    const compositedTextIds = new Set<string>();
+    const compositeTextEventLayer = (ev: AssTextOverlayEvent) => {
+      const layer = textEventLayers?.get(ev.id);
+      if (layer === undefined || relUs < ev.startUs || relUs >= ev.endUs) return;
+      const opacity = evaluateOverlayOpacityAtUs(ev, relUs);
+      if (ev.backgroundColor !== undefined) {
+        const x0 = Math.max(
+          0,
+          Math.round(
+            ev.assAlignment === 7
+              ? ev.xCenterPx
+              : ev.assAlignment === 9
+                ? ev.xCenterPx - ev.widthPx
+                : ev.xCenterPx - ev.widthPx / 2,
+          ),
+        );
+        const y0 = Math.max(
+          0,
+          Math.round(ev.verticalAnchor === 'top' ? ev.yCenterPx : ev.yCenterPx - ev.heightPx / 2),
+        );
+        const backingAlpha = Math.round(ev.backgroundColor.a * opacity);
+        if (backingAlpha > 0) {
+          drawFilledRect(pixels, targetW, targetH, x0, y0, ev.widthPx, ev.heightPx, {
+            r: ev.backgroundColor.r,
+            g: ev.backgroundColor.g,
+            b: ev.backgroundColor.b,
+            a: backingAlpha,
+          });
+        }
+      }
+      compositeRgbaOver(
+        pixels,
+        targetW,
+        targetH,
+        layer.rgba,
+        layer.width,
+        layer.height,
+        0,
+        0,
+        targetW,
+        targetH,
+        opacity,
+      );
+      compositedTextIds.add(ev.id);
+    };
+    const compositeMediaNode = (node: (typeof nodes)[number]) => {
+      if (node.kind === 'text') {
+        const ev = textEventById.get(node.id);
+        if (ev !== undefined && textEventLayers?.has(ev.id)) {
+          compositeTextEventLayer(ev);
+        }
+        return;
+      }
       if (node.kind === 'sprite' || node.kind === 'video-frame') {
         const obj = visual.visualObjects[node.id];
         const decoded =
@@ -1655,7 +2184,7 @@ export function composeFilmFrameAtIndex(
           visual.assets[obj.assetId]?.kind === 'image' &&
           !decoded
         )
-          continue;
+          return;
         const w = Math.max(2, node.width * scaleX * Math.abs(node.transform.scaleX));
         const h = Math.max(2, node.height * scaleY * Math.abs(node.transform.scaleY));
         const dx = node.transform.translateX * scaleX;
@@ -1698,30 +2227,87 @@ export function composeFilmFrameAtIndex(
           });
         }
       }
-    }
-
-    // Legacy non-folder media only. Folder surfaces were included in the ordered IR above.
-    const renderedIds = new Set(frameIr.nodes.map((n) => n.id));
-    for (const item of activePlan.items) {
-      if (folderFrames?.clips.has(item.id)) continue;
-      if (item.objectId !== undefined && renderedIds.has(item.objectId)) continue;
-      if (item.assetId === undefined) continue;
-      const decoded = predecoded.images.get(item.assetId);
-      if (decoded !== undefined) {
-        compositeRgbaOver(
-          pixels,
-          targetW,
-          targetH,
-          decoded.rgba,
-          decoded.width,
-          decoded.height,
-          0,
-          0,
-          targetW,
-          targetH,
-          1,
-        );
+    };
+    if (textEventLayers === undefined || textEventLayers.size === 0) {
+      for (const node of nodes) compositeMediaNode(node);
+      const renderedIds = new Set(frameIr.nodes.map((n) => n.id));
+      for (const item of activePlan.items) {
+        if (folderFrames?.clips.has(item.id)) continue;
+        if (item.objectId !== undefined && renderedIds.has(item.objectId)) continue;
+        if (item.assetId === undefined) continue;
+        const decoded = predecoded.images.get(item.assetId);
+        if (decoded !== undefined) {
+          compositeRgbaOver(
+            pixels,
+            targetW,
+            targetH,
+            decoded.rgba,
+            decoded.width,
+            decoded.height,
+            0,
+            0,
+            targetW,
+            targetH,
+            1,
+          );
+        }
       }
+    } else {
+      const drawOrderEntries: Array<{
+        readonly trackOrder: number;
+        readonly draw: () => void;
+        readonly seq: number;
+      }> = [];
+      let drawSeq = 0;
+      nodes.forEach((node) => {
+        const explicitTrackOrder = nodeTrackOrder.get(node.id) ?? trackOrderByObjectId.get(node.id);
+        drawOrderEntries.push({
+          trackOrder: explicitTrackOrder ?? Number.POSITIVE_INFINITY,
+          draw: () => compositeMediaNode(node),
+          seq: drawSeq++,
+        });
+      });
+      const renderedIds = new Set(frameIr.nodes.map((n) => n.id));
+      for (const item of activePlan.items) {
+        if (folderFrames?.clips.has(item.id)) continue;
+        if (item.objectId !== undefined && renderedIds.has(item.objectId)) continue;
+        if (item.assetId === undefined) continue;
+        const decoded = predecoded.images.get(item.assetId);
+        if (decoded !== undefined) {
+          drawOrderEntries.push({
+            trackOrder: item.trackOrder,
+            draw: () => {
+              compositeRgbaOver(
+                pixels,
+                targetW,
+                targetH,
+                decoded.rgba,
+                decoded.width,
+                decoded.height,
+                0,
+                0,
+                targetW,
+                targetH,
+                1,
+              );
+            },
+            seq: drawSeq++,
+          });
+        }
+      }
+      for (const ev of textEvents) {
+        if (!textEventLayers.has(ev.id)) continue;
+        if (nodes.some((n) => n.kind === 'text' && n.id === ev.id)) continue;
+        drawOrderEntries.push({
+          trackOrder: ev.trackOrder ?? Number.POSITIVE_INFINITY,
+          draw: () => {
+            if (!compositedTextIds.has(ev.id)) compositeTextEventLayer(ev);
+          },
+          seq: drawSeq++,
+        });
+      }
+      drawOrderEntries.sort((a, b) => a.trackOrder - b.trackOrder || a.seq - b.seq);
+      for (const entry of drawOrderEntries) entry.draw();
     }
   }
 
@@ -1765,23 +2351,37 @@ export function composeFilmFrameAtIndex(
   // 3. Render deterministic HTML/Canvas overlays.
   renderHtmlSceneOverlays(pixels, visual, frameTimeUs, targetW, targetH, scaleX, scaleY);
 
-  // 4. Draw subtle text backing plates and collect text crop candidates for this frame.
+  // 4. Draw text backing plates ONLY when explicitly authored, and collect text crop candidates for this frame.
   const relUs = frameTimeUs - plan.rangeStartUs;
   const activeTextBoxes: WorkprintTextCropCandidate[] = [];
   let smallestTextFontPx: number | undefined;
 
   for (const ev of textEvents) {
     if (relUs < ev.startUs || relUs >= ev.endUs) continue;
-    const x0 = Math.max(0, Math.round(ev.xCenterPx - ev.widthPx / 2));
-    const y0 = Math.max(0, Math.round(ev.yCenterPx - ev.heightPx / 2));
-    const backingAlpha = Math.round(200 * evaluateOverlayOpacityAtUs(ev, relUs));
-    if (backingAlpha > 0) {
-      drawFilledRect(pixels, targetW, targetH, x0, y0, ev.widthPx, ev.heightPx, {
-        r: 14,
-        g: 16,
-        b: 22,
-        a: backingAlpha,
-      });
+    const x0 = Math.max(
+      0,
+      Math.round(
+        ev.assAlignment === 7
+          ? ev.xCenterPx
+          : ev.assAlignment === 9
+            ? ev.xCenterPx - ev.widthPx
+            : ev.xCenterPx - ev.widthPx / 2,
+      ),
+    );
+    const y0 = Math.max(
+      0,
+      Math.round(ev.verticalAnchor === 'top' ? ev.yCenterPx : ev.yCenterPx - ev.heightPx / 2),
+    );
+    if (ev.backgroundColor !== undefined && !textEventLayers?.has(ev.id)) {
+      const backingAlpha = Math.round(ev.backgroundColor.a * evaluateOverlayOpacityAtUs(ev, relUs));
+      if (backingAlpha > 0) {
+        drawFilledRect(pixels, targetW, targetH, x0, y0, ev.widthPx, ev.heightPx, {
+          r: ev.backgroundColor.r,
+          g: ev.backgroundColor.g,
+          b: ev.backgroundColor.b,
+          a: backingAlpha,
+        });
+      }
     }
     if (smallestTextFontPx === undefined || ev.fontSizePx < smallestTextFontPx) {
       smallestTextFontPx = ev.fontSizePx;

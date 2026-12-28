@@ -2303,8 +2303,12 @@ describe('Task 7 Acceptance Suite — JoyCode Telegram Continuation & Rollback',
       unavailableCard?.querySelector('button[aria-label="Close remote control card"]'),
     ).not.toBeNull();
 
-    // Verify ZERO prompts were sent to ACP/model, ZERO messages appended to conversation, ZERO CAS receipts consumed!
-    expect(acpInvokeSpy).not.toHaveBeenCalled();
+    // Verify ZERO prompts were sent to ACP/model (only the initial BUG-P14-JC-02 auto-approve policy sync),
+    // ZERO messages appended to conversation, ZERO CAS receipts consumed!
+    expect(acpInvokeSpy).not.toHaveBeenCalledWith('desktop.acp.prompt', expect.anything());
+    expect(acpInvokeSpy.mock.calls).toEqual([
+      ['desktop.acp.set-auto-approve', { conversationId: 'session-rc-1', enabled: false }],
+    ]);
     expect(coordinator.getSnapshot().activeConversation.messages).toHaveLength(2);
     expect(sqlite.readPersisted().receiptCapacity.used).toBe(receiptsBefore);
 

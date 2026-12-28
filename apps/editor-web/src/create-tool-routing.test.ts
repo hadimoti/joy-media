@@ -23,8 +23,8 @@ function makeContext(overrides: Partial<DestinationContext> = {}): DestinationCo
 }
 
 describe('1A-01: Route Create tools and relocate legacy intents', () => {
-  it('defines the canonical four-tool Create map with Media default and never recreates obsolete standalone tabs', () => {
-    expect(canonicalCreateToolIds()).toEqual(['media', 'templates', 'text', 'voices']);
+  it('defines the canonical five-tool Create map with Media default and never recreates obsolete standalone tabs', () => {
+    expect(canonicalCreateToolIds()).toEqual(['media', 'templates', 'text', 'voices', 'generate']);
     expect(DEFAULT_CREATE_TOOL_ID).toBe('media');
     expect(normalizeCreateToolSelection(undefined)).toBe('media');
     expect(normalizeCreateToolSelection('captions')).toBe('media');
@@ -32,7 +32,7 @@ describe('1A-01: Route Create tools and relocate legacy intents', () => {
     expect(normalizeCreateToolSelection('stickers')).toBe('media');
     expect(normalizeCreateToolSelection('tts')).toBe('voices');
 
-    for (const tool of ['media', 'templates', 'text', 'voices'] as const) {
+    for (const tool of ['media', 'templates', 'text', 'voices', 'generate'] as const) {
       const outcome = resolveCreateToolRoute(
         { entry: tool, focus: 'first-control' },
         makeContext(),

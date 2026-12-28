@@ -2,12 +2,15 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import {
   CONTENT_FONT_CATALOG,
   DEFAULT_TEXT_STYLE_V1,
+  canonicalBindingKey,
   declaredProjectFontFamilies,
   textDocumentToString,
   type JoyProjectV1,
+  type PropertyAnimationV2,
   type TextAlignV1,
   type TextDirectionV1,
   type TextDocumentV1,
+  type TextFillV1,
   type TextRunStyleV1,
   type TextRunV1,
   type TextStyleV1,
@@ -15,6 +18,7 @@ import {
 } from '@joy-media/project-schema';
 import { SectionAccordion } from '../components/SectionAccordion.js';
 import { ColorSwatchPicker } from '../ColorPickerPopover.js';
+import { normalizeHex } from '../color-convert.js';
 import type { InspectorAccordionSectionId } from '../inspector-contextual-shell.js';
 import './inspector-receivers.css';
 
@@ -25,8 +29,52 @@ export interface InspectorTextReceiverProps {
   readonly isOpen: (section: InspectorAccordionSectionId) => boolean;
   readonly onToggleOpen: (section: InspectorAccordionSectionId, open: boolean) => void;
   readonly onCommitObject: (next: VisualObjectV1, label: string) => void;
+  readonly onCommitProject?: ((next: JoyProjectV1, label: string) => void) | undefined;
   readonly onImportProjectFont?: ((file: File, objectId: string) => Promise<void>) | undefined;
 }
+
+const INSPECTOR_SPAN_GRADIENT_PRESETS: readonly {
+  readonly id: string;
+  readonly label: string;
+  readonly stops: readonly { readonly offset: number; readonly color: string }[];
+}[] = [
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    stops: [
+      { offset: 0, color: '#059669' },
+      { offset: 0.5, color: '#34d399' },
+      { offset: 1, color: '#a7f3d0' },
+    ],
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson',
+    stops: [
+      { offset: 0, color: '#dc2626' },
+      { offset: 0.5, color: '#f87171' },
+      { offset: 1, color: '#fecaca' },
+    ],
+  },
+  {
+    id: 'cyan',
+    label: 'Cyan',
+    stops: [
+      { offset: 0, color: '#0284c7' },
+      { offset: 0.5, color: '#38bdf8' },
+      { offset: 1, color: '#bae6fd' },
+    ],
+  },
+  {
+    id: 'gold',
+    label: 'Gold',
+    stops: [
+      { offset: 0, color: '#d97706' },
+      { offset: 0.5, color: '#fbbf24' },
+      { offset: 1, color: '#fef08a' },
+    ],
+  },
+];
 
 const WEIGHT_OPTIONS: readonly { readonly value: number; readonly label: string }[] = [
   { value: 400, label: 'Regular (400)' },
@@ -46,7 +94,7 @@ function buildDocumentFromObject(object: VisualObjectV1): TextDocumentV1 {
 }
 
 /**
- * Replaces plain text while preserving existing block/run span styles where possible (`4D-01`, `4D-04`).
+ * Replaces plain text while preserving existing block/run span styles where possible (`4D-01`, `4D-04`, `BUG-P11-JC-22`).
  */
 export function applyDraftTextPreservingSpans(
   object: VisualObjectV1,
@@ -59,6 +107,10 @@ export function applyDraftTextPreservingSpans(
   const lines = draftText.split(/\r?\n/);
   const blocks = lines.map((line, blockIndex) => {
     const prevBlock = existing.blocks[blockIndex];
+    const prevBlockText = prevBlock?.runs.map((r) => r.text).join('');
+    if (prevBlock !== undefined && prevBlockText === line) {
+      return prevBlock;
+    }
     const firstStyle = prevBlock?.runs[0]?.style;
     const run: TextRunV1 =
       firstStyle === undefined ? { text: line } : { text: line, style: firstStyle };
@@ -77,6 +129,84 @@ export function applyDraftTextPreservingSpans(
   };
 }
 
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function extractUniqueTextWords(document: TextDocumentV1): readonly string[] {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const block of document.blocks) {
+    const line = block.runs.map((run) => run.text).join('');
+    const matches = line.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) ?? [];
+    for (const word of matches) {
+      const key = word.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        words.push(word);
+      }
+    }
+  }
+  return words;
+}
+
+/**
+ * Isolates a single word inside `document` into its own run and applies `highlightColor` (`BUG-P11-JC-22`).
+ * Preserves newlines, existing blocks, and every other run's overrides.
+ */
+function applyWordHighlightColor(
+  document: TextDocumentV1,
+  word: string,
+  color: string,
+): { readonly document: TextDocumentV1; readonly matchedKey: string | undefined } {
+  const trimmedWord = word.trim();
+  if (trimmedWord.length === 0) return { document, matchedKey: undefined };
+  const escaped = escapeRegExp(trimmedWord);
+  const boundaryRe = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu');
+
+  let matchedKey: string | undefined;
+  const blocks = document.blocks.map((block, blockIndex) => {
+    if (matchedKey !== undefined) return block;
+    const nextRuns: TextRunV1[] = [];
+    for (const run of block.runs) {
+      if (matchedKey !== undefined) {
+        nextRuns.push(run);
+        continue;
+      }
+      const match = boundaryRe.exec(run.text);
+      if (match === null) {
+        nextRuns.push(run);
+        continue;
+      }
+      const start = match.index;
+      const end = start + match[0].length;
+      const before = run.text.slice(0, start);
+      const target = run.text.slice(start, end);
+      const after = run.text.slice(end);
+      if (before.length > 0) {
+        nextRuns.push(
+          run.style === undefined ? { text: before } : { text: before, style: run.style },
+        );
+      }
+      const targetRunIndex = nextRuns.length;
+      nextRuns.push({
+        text: target,
+        style: { ...(run.style ?? {}), highlightColor: color },
+      });
+      matchedKey = `${blockIndex}:${targetRunIndex}`;
+      if (after.length > 0) {
+        nextRuns.push(
+          run.style === undefined ? { text: after } : { text: after, style: run.style },
+        );
+      }
+    }
+    return matchedKey === undefined ? block : { ...block, runs: nextRuns };
+  });
+
+  if (matchedKey === undefined) return { document, matchedKey: undefined };
+  return { document: { ...document, blocks }, matchedKey };
+}
+
 /**
  * Contextual Text Receiver inside Inspector (`4D-01`, `4D-02`, `4D-03`, `4D-04`):
  * - All 4 accordions start closed by default (`0af4b1cb`).
@@ -91,6 +221,7 @@ export function InspectorTextReceiver({
   isOpen,
   onToggleOpen,
   onCommitObject,
+  onCommitProject,
   onImportProjectFont,
 }: InspectorTextReceiverProps) {
   const idPrefix = useId();
@@ -103,6 +234,8 @@ export function InspectorTextReceiver({
 
   const [draftText, setDraftText] = useState(canonicalText);
   const [selectedRunKey, setSelectedRunKey] = useState('0:0');
+  const [selectedAccentWord, setSelectedAccentWord] = useState('');
+  const [spanColorHexDraft, setSpanColorHexDraft] = useState('#ea3943');
   const [fontStatus, setFontStatus] = useState<string | undefined>(undefined);
   const latestDraftRef = useRef({ object, draftText, disabled, onCommitObject });
   if (latestDraftRef.current.object.id === object.id) {
@@ -191,6 +324,25 @@ export function InspectorTextReceiver({
     [document],
   );
   const selectedRun = textRuns.find((entry) => entry.key === selectedRunKey) ?? textRuns[0];
+  const uniqueWords = useMemo(() => extractUniqueTextWords(document), [document]);
+  const effectiveAccentWord =
+    selectedAccentWord.length > 0 && uniqueWords.includes(selectedAccentWord)
+      ? selectedAccentWord
+      : (uniqueWords[0] ?? '');
+  const selectedRunAccentHex =
+    selectedRun?.run.style?.highlightColor ??
+    (selectedRun?.run.style?.fill?.kind === 'solid'
+      ? selectedRun.run.style.fill.color
+      : undefined) ??
+    normalizeHex(spanColorHexDraft) ??
+    '#ea3943';
+
+  useEffect(() => {
+    const runColor = selectedRun?.run.style?.highlightColor;
+    if (runColor !== undefined) {
+      setSpanColorHexDraft(runColor);
+    }
+  }, [selectedRun?.key, selectedRun?.run.style?.highlightColor]);
 
   const updateSelectedRun = (mapper: (run: TextRunV1) => TextRunV1, label: string) => {
     if (selectedRun === undefined) return;
@@ -251,6 +403,69 @@ export function InspectorTextReceiver({
   };
 
   const selectedRunOverrideCount = Object.keys(selectedRun?.run.style ?? {}).length;
+  const hasAnyGradientFill =
+    fill.kind === 'linear-gradient' ||
+    textRuns.some((entry) => entry.run.style?.fill?.kind === 'linear-gradient');
+  const gradientPhaseBinding = useMemo(
+    () => ({
+      ownerKind: 'visual-object' as const,
+      ownerId: object.id,
+      propertyId: 'text.gradientPhase',
+      timeDomain: 'composition' as const,
+    }),
+    [object.id],
+  );
+  const gradientPhaseKey = canonicalBindingKey(gradientPhaseBinding);
+  const hasLivingGradientShimmer = project?.propertyAnimations?.[gradientPhaseKey] !== undefined;
+
+  const toggleLivingGradientShimmer = () => {
+    if (disabled || project === undefined || onCommitProject === undefined) return;
+    const currentAnimations = project.propertyAnimations ?? {};
+    if (hasLivingGradientShimmer) {
+      const nextAnimations: Record<string, PropertyAnimationV2> = { ...currentAnimations };
+      delete nextAnimations[gradientPhaseKey];
+      const nextProject: JoyProjectV1 = { ...project };
+      if (Object.keys(nextAnimations).length === 0) {
+        delete (nextProject as { propertyAnimations?: unknown }).propertyAnimations;
+      } else {
+        (
+          nextProject as { propertyAnimations?: Readonly<Record<string, PropertyAnimationV2>> }
+        ).propertyAnimations = nextAnimations;
+      }
+      onCommitProject(nextProject, 'Disable living text gradient shimmer');
+      return;
+    }
+    const boundItem = (project.universalTimeline?.items ?? []).find(
+      (item) => item.source.kind === 'object' && item.source.id === object.id,
+    );
+    const startUs = boundItem?.startUs ?? 0;
+    const endUs =
+      boundItem !== undefined && boundItem.durationUs > 0
+        ? boundItem.startUs + boundItem.durationUs
+        : 4_000_000;
+    const shimmerAnimation: PropertyAnimationV2 = {
+      binding: gradientPhaseBinding,
+      value: {
+        kind: 'scalar',
+        curve: {
+          keyframes: [
+            { timeUs: startUs, value: 0, interpolation: 'linear' },
+            { timeUs: endUs, value: 1, interpolation: 'linear' },
+          ],
+        },
+      },
+    };
+    onCommitProject(
+      {
+        ...project,
+        propertyAnimations: {
+          ...currentAnimations,
+          [gradientPhaseKey]: shimmerAnimation,
+        },
+      },
+      'Enable living text gradient shimmer',
+    );
+  };
 
   return (
     <div
@@ -270,6 +485,8 @@ export function InspectorTextReceiver({
             className="inspector-receiver-textarea"
             data-testid="inspector-text-content-input"
             aria-label="Inspector text content"
+            rows={3}
+            wrap="soft"
             dir={style.direction}
             disabled={disabled}
             value={draftText}
@@ -281,6 +498,11 @@ export function InspectorTextReceiver({
               const nextValue = event.currentTarget.value;
               setDraftText(nextValue);
               commitDraftText(nextValue);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.stopPropagation();
+              }
             }}
             onChange={(event) => {
               const nextValue = event.currentTarget.value;
@@ -536,7 +758,9 @@ export function InspectorTextReceiver({
           </div>
 
           <div className="inspector-receiver-row">
-            <span className="inspector-receiver-label">Fill color</span>
+            <span className="inspector-receiver-label">
+              {fill.kind === 'linear-gradient' ? 'Gradient start' : 'Fill color'}
+            </span>
             <ColorSwatchPicker
               label="Text fill color"
               value={solidColor}
@@ -556,6 +780,74 @@ export function InspectorTextReceiver({
               }
             />
           </div>
+
+          {fill.kind === 'linear-gradient' && (
+            <>
+              <div className="inspector-receiver-row">
+                <span className="inspector-receiver-label">Gradient end</span>
+                <ColorSwatchPicker
+                  label="Text gradient end color"
+                  value={gradientEndColor}
+                  onChange={(hex) =>
+                    commitStylePatch(
+                      {
+                        fill: {
+                          ...fill,
+                          stops: [
+                            ...fill.stops.slice(0, Math.max(1, fill.stops.length - 1)),
+                            { offset: 1, color: hex },
+                          ],
+                        },
+                      },
+                      'Set text gradient end color',
+                    )
+                  }
+                />
+              </div>
+              <div className="inspector-receiver-field">
+                <label htmlFor={`${idPrefix}-grad-angle`}>Gradient angle (°)</label>
+                <input
+                  id={`${idPrefix}-grad-angle`}
+                  type="number"
+                  data-testid="inspector-text-gradient-angle"
+                  min={0}
+                  max={360}
+                  step={5}
+                  disabled={disabled}
+                  value={Math.round(fill.angleDeg)}
+                  onChange={(event) => {
+                    const angleDeg = event.currentTarget.valueAsNumber;
+                    if (!Number.isFinite(angleDeg)) return;
+                    commitStylePatch(
+                      {
+                        fill: {
+                          ...fill,
+                          angleDeg,
+                        },
+                      },
+                      'Set text gradient angle',
+                    );
+                  }}
+                />
+              </div>
+            </>
+          )}
+
+          {hasAnyGradientFill && project !== undefined && onCommitProject !== undefined && (
+            <div className="inspector-receiver-row">
+              <span className="inspector-receiver-label">Shimmer</span>
+              <button
+                type="button"
+                className="inspector-receiver-chip"
+                data-testid="inspector-text-gradient-shimmer"
+                aria-pressed={hasLivingGradientShimmer}
+                disabled={disabled}
+                onClick={toggleLivingGradientShimmer}
+              >
+                {hasLivingGradientShimmer ? 'Living Shimmer On' : 'Animate Gradient'}
+              </button>
+            </div>
+          )}
 
           <div className="inspector-receiver-two-up">
             <div className="inspector-receiver-field">
@@ -639,7 +931,7 @@ export function InspectorTextReceiver({
                 disabled={disabled}
                 onClick={() =>
                   setPlateForAllRuns(
-                    plateColor === undefined ? '#18181b' : undefined,
+                    plateColor === undefined ? '#191919' : undefined,
                     plateColor === undefined ? 'Enable text plate' : 'Disable text plate',
                   )
                 }
@@ -704,6 +996,126 @@ export function InspectorTextReceiver({
               ))}
             </select>
           </div>
+          <div className="inspector-receiver-row">
+            <span className="inspector-receiver-label">Span color</span>
+            <div className="inspector-receiver-chip-group">
+              <ColorSwatchPicker
+                label="Span accent color"
+                value={selectedRunAccentHex}
+                disabled={disabled || selectedRun === undefined}
+                onChange={(hex) => {
+                  setSpanColorHexDraft(hex);
+                  updateSelectedRunStyle({ highlightColor: hex }, 'Set span accent color');
+                }}
+              />
+              <input
+                type="text"
+                className="inspector-receiver-hex-input"
+                data-testid="inspector-span-color-hex"
+                aria-label="Span accent hex color"
+                placeholder="#EA3943"
+                disabled={disabled}
+                value={spanColorHexDraft}
+                onChange={(event) => {
+                  const raw = event.currentTarget.value;
+                  setSpanColorHexDraft(raw);
+                }}
+                onBlur={() => {
+                  const normalized = normalizeHex(spanColorHexDraft);
+                  if (normalized !== undefined) {
+                    setSpanColorHexDraft(normalized);
+                  }
+                }}
+              />
+            </div>
+          </div>
+          {uniqueWords.length > 0 && (
+            <div className="inspector-receiver-two-up">
+              <div className="inspector-receiver-field">
+                <label htmlFor={`${idPrefix}-span-word`}>Accent word</label>
+                <select
+                  id={`${idPrefix}-span-word`}
+                  data-testid="inspector-span-word-select"
+                  aria-label="Accent word"
+                  disabled={disabled}
+                  value={effectiveAccentWord}
+                  onChange={(event) => setSelectedAccentWord(event.currentTarget.value)}
+                >
+                  {uniqueWords.map((word) => (
+                    <option key={word} value={word}>
+                      {word}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="inspector-receiver-field">
+                <label htmlFor={`${idPrefix}-span-apply-word`}>Word color</label>
+                <button
+                  id={`${idPrefix}-span-apply-word`}
+                  type="button"
+                  className="inspector-receiver-btn"
+                  data-testid="inspector-span-apply-word-color"
+                  disabled={disabled || effectiveAccentWord.length === 0}
+                  onClick={() => {
+                    const normalized = normalizeHex(spanColorHexDraft);
+                    if (normalized === undefined) return;
+                    const applied = applyWordHighlightColor(
+                      document,
+                      effectiveAccentWord,
+                      normalized,
+                    );
+                    if (applied.matchedKey === undefined) return;
+                    setSpanColorHexDraft(normalized);
+                    setSelectedRunKey(applied.matchedKey);
+                    commitObject(
+                      {
+                        ...object,
+                        text: textDocumentToString(applied.document),
+                        textDocument: applied.document,
+                      },
+                      `Color word "${effectiveAccentWord}"`,
+                    );
+                  }}
+                >
+                  Color word
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="inspector-receiver-field">
+            <label htmlFor={`${idPrefix}-span-font`}>Span font</label>
+            <select
+              id={`${idPrefix}-span-font`}
+              data-testid="inspector-span-font-select"
+              aria-label="Selected span font"
+              disabled={disabled || selectedRun === undefined}
+              value={selectedRun?.run.style?.fontFamily ?? ''}
+              onChange={(event) => {
+                const nextFamily = event.currentTarget.value;
+                if (nextFamily === '') {
+                  updateSelectedRun((run) => {
+                    if (run.style === undefined) return run;
+                    const nextStyle = { ...run.style };
+                    delete nextStyle.fontFamily;
+                    if (Object.keys(nextStyle).length === 0) {
+                      const { style: _removed, ...clean } = run;
+                      return clean;
+                    }
+                    return { ...run, style: nextStyle };
+                  }, 'Clear span font override');
+                } else {
+                  updateSelectedRunStyle({ fontFamily: nextFamily }, 'Set span font override');
+                }
+              }}
+            >
+              <option value="">Use title font</option>
+              {fontChoices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="inspector-receiver-chip-group">
             <button
               type="button"
@@ -722,6 +1134,19 @@ export function InspectorTextReceiver({
               }
             >
               Bold override
+            </button>
+            <button
+              type="button"
+              className="inspector-receiver-chip"
+              data-testid="inspector-span-italic-toggle"
+              aria-pressed={Boolean(selectedRun?.run.style?.italic ?? style.italic)}
+              disabled={disabled || selectedRun === undefined}
+              onClick={() => {
+                const nextItalic = !(selectedRun?.run.style?.italic ?? style.italic);
+                updateSelectedRunStyle({ italic: nextItalic }, 'Toggle span italic override');
+              }}
+            >
+              Italic
             </button>
             <button
               type="button"
@@ -760,6 +1185,69 @@ export function InspectorTextReceiver({
             >
               Clear override
             </button>
+          </div>
+          <div className="inspector-receiver-row">
+            <span className="inspector-receiver-label">Span gradient</span>
+            <div
+              className="inspector-receiver-chip-group"
+              role="group"
+              aria-label="Span gradient presets"
+            >
+              {INSPECTOR_SPAN_GRADIENT_PRESETS.map((preset) => {
+                const spanFill = selectedRun?.run.style?.fill;
+                const isActive =
+                  spanFill?.kind === 'linear-gradient' &&
+                  spanFill.stops[0]?.color === preset.stops[0]?.color;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="inspector-receiver-chip"
+                    data-testid={`inspector-span-gradient-preset-${preset.id}`}
+                    aria-pressed={isActive}
+                    disabled={disabled || selectedRun === undefined}
+                    onClick={() => {
+                      const gradientFill: TextFillV1 = {
+                        kind: 'linear-gradient',
+                        angleDeg: 90,
+                        stops: preset.stops.map((stop) => ({ ...stop })),
+                      };
+                      updateSelectedRunStyle(
+                        {
+                          highlightColor: preset.stops[0]?.color ?? '#34d399',
+                          fill: gradientFill,
+                        },
+                        `Set ${preset.label} span gradient`,
+                      );
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {selectedRun?.run.style?.fill?.kind === 'linear-gradient' && (
+                <button
+                  type="button"
+                  className="inspector-receiver-btn"
+                  data-testid="inspector-span-gradient-clear"
+                  disabled={disabled}
+                  onClick={() =>
+                    updateSelectedRun((run) => {
+                      if (run.style === undefined) return run;
+                      const nextStyle = { ...run.style };
+                      delete nextStyle.fill;
+                      if (Object.keys(nextStyle).length === 0) {
+                        const { style: _removed, ...clean } = run;
+                        return clean;
+                      }
+                      return { ...run, style: nextStyle };
+                    }, 'Clear span gradient')
+                  }
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </SectionAccordion>

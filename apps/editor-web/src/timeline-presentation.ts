@@ -731,7 +731,15 @@ export function prepareTimelinePresentation(
   }
   if (
     preparedProject !== project ||
-    transaction.commands.some((command) => command.type === 'timeline.insertClip')
+    transaction.commands.some(
+      (command) =>
+        command.type === 'timeline.insertClip' ||
+        command.type === 'timeline.splitClip' ||
+        command.type === 'timeline.duplicateClip' ||
+        command.type === 'timeline.freezeFrame' ||
+        command.type === 'timeline.restoreCompound' ||
+        command.type === 'timeline.restoreTrackClips',
+    )
   ) {
     // Keep newly inserted root audio/video/overlay clips (e.g. rational freeze hold clips)
     // in the same compound snapshot so App's ensureClipAudio effect does not call

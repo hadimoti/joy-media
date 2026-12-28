@@ -65,6 +65,9 @@ interface InternalWindowBinding {
   active: boolean;
   readonly browserWindow: DesktopBrowserWindowLike;
   readonly registry: AgentRequestRegistry;
+  readonly abortController: AbortController;
+  pendingWrites: number;
+  writeChain: Promise<void>;
   readonly retire: () => void;
 }
 
@@ -134,6 +137,7 @@ export function createDesktopSkillCoordinator() {
     }
 
     const registry = new AgentRequestRegistry();
+    const abortController = new AbortController();
     let retired = false;
     let detachPageListeners = (): void => {};
 
@@ -147,6 +151,9 @@ export function createDesktopSkillCoordinator() {
       if (retired) return;
       markRetired();
       detachPageListeners();
+      if (!abortController.signal.aborted) {
+        abortController.abort();
+      }
       registry.cancelAll();
     };
 
@@ -159,6 +166,9 @@ export function createDesktopSkillCoordinator() {
       active: true,
       browserWindow: input.browserWindow,
       registry,
+      abortController,
+      pendingWrites: 0,
+      writeChain: Promise.resolve(),
       retire,
     };
 
@@ -166,6 +176,9 @@ export function createDesktopSkillCoordinator() {
       once: true,
       onBeforeCancel: () => {
         markRetired();
+        if (!abortController.signal.aborted) {
+          abortController.abort();
+        }
       },
     });
 
@@ -206,6 +219,26 @@ export function createDesktopSkillCoordinator() {
     }
     binding.workspaceState = state;
     return snapshotOf(binding);
+  };
+
+  /**
+   * Atomically transitions a window from `'Conflict'` back to `'Writable'` after a successful
+   * inspection. Never promotes `'Observed'` (read-only) or `'Unavailable'` windows, and rejects
+   * stale project ids or inactive/destroyed bindings.
+   */
+  const recoverConflictToWritable = (windowId: number, expectedProjectId: string): boolean => {
+    const binding = bindings.get(windowId);
+    if (
+      binding === undefined ||
+      !binding.active ||
+      binding.browserWindow.isDestroyed?.() === true ||
+      binding.projectId !== expectedProjectId ||
+      binding.workspaceState !== 'Conflict'
+    ) {
+      return false;
+    }
+    binding.workspaceState = 'Writable';
+    return true;
   };
 
   const verifyTargetWindow = (opts: {
@@ -255,6 +288,72 @@ export function createDesktopSkillCoordinator() {
     return binding;
   };
 
+  const assertBoundWritableAfterQueue = (
+    binding: InternalWindowBinding,
+    controller: AbortController,
+    abortCode: 'REQUEST_ABORTED' | 'PROJECT_SESSION_CLOSED',
+    abortMessage: string,
+  ): void => {
+    if (
+      controller.signal.aborted ||
+      !binding.active ||
+      binding.browserWindow.isDestroyed?.() === true
+    ) {
+      throw new DesktopSkillSessionError(abortCode, abortMessage);
+    }
+    if (binding.workspaceState === 'Unavailable') {
+      throw new DesktopSkillSessionError(
+        abortCode === 'PROJECT_SESSION_CLOSED' ? 'PROJECT_SESSION_CLOSED' : 'WORKSPACE_UNAVAILABLE',
+        `Desktop workspace for window ${binding.windowId} is Unavailable.`,
+      );
+    }
+    if (binding.workspaceState === 'Conflict') {
+      throw new DesktopSkillSessionError(
+        'WORKSPACE_CONFLICT',
+        `Desktop workspace for window ${binding.windowId} is in Conflict state; re-inspect before writing.`,
+      );
+    }
+    if (binding.workspaceState !== 'Writable') {
+      throw new DesktopSkillSessionError(
+        'WORKSPACE_READ_ONLY',
+        `Desktop workspace state "${binding.workspaceState}" does not permit writes.`,
+      );
+    }
+  };
+
+  const runWithOptionalWriteLock = async <T>(
+    binding: InternalWindowBinding,
+    requireWritable: boolean,
+    fn: (waitedForLock: boolean) => Promise<T>,
+  ): Promise<T> => {
+    if (!requireWritable) return fn(false);
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    if (binding.pendingWrites === 0) {
+      binding.pendingWrites = 1;
+      binding.writeChain = gate;
+      try {
+        return await fn(false);
+      } finally {
+        binding.pendingWrites -= 1;
+        release();
+      }
+    }
+    binding.pendingWrites += 1;
+    const previous = binding.writeChain;
+    const nextChain = previous.catch(() => undefined).then(() => gate);
+    binding.writeChain = nextChain;
+    try {
+      await previous.catch(() => undefined);
+      return await fn(true);
+    } finally {
+      binding.pendingWrites -= 1;
+      release();
+    }
+  };
+
   const runWindowBoundMcpCall = async <T extends Record<string, unknown>>(opts: {
     readonly windowId: number;
     readonly projectId: string;
@@ -277,14 +376,26 @@ export function createDesktopSkillCoordinator() {
       );
     }
     try {
-      return await opts.client.callTool<T>(opts.toolName, opts.arguments, {
-        signal: controller.signal,
+      return await runWithOptionalWriteLock(binding, opts.requireWritable, async (waited) => {
+        if (waited && opts.requireWritable) {
+          assertBoundWritableAfterQueue(
+            binding,
+            controller,
+            'REQUEST_ABORTED',
+            'Aborted by window lifecycle.',
+          );
+        }
+        try {
+          return await opts.client.callTool<T>(opts.toolName, opts.arguments, {
+            signal: controller.signal,
+          });
+        } catch (error) {
+          if (error instanceof DesktopSkillSessionError && error.code === 'REVISION_CONFLICT') {
+            binding.workspaceState = 'Conflict';
+          }
+          throw error;
+        }
       });
-    } catch (error) {
-      if (error instanceof DesktopSkillSessionError && error.code === 'REVISION_CONFLICT') {
-        binding.workspaceState = 'Conflict';
-      }
-      throw error;
     } finally {
       binding.registry.finish(opts.requestId, controller);
     }
@@ -305,6 +416,9 @@ export function createDesktopSkillCoordinator() {
     return active === undefined ? undefined : snapshotOf(active);
   };
 
+  const getWindowAbortSignal = (windowId: number): AbortSignal | undefined =>
+    bindings.get(windowId)?.abortController.signal;
+
   const runWindowBoundOperation = async <T>(opts: {
     readonly windowId: number;
     readonly projectId: string;
@@ -312,29 +426,31 @@ export function createDesktopSkillCoordinator() {
     readonly requireWritable: boolean;
     readonly run: (signal: AbortSignal) => Promise<T>;
   }): Promise<T> => {
-    let binding: InternalWindowBinding;
-    try {
-      binding = verifyTargetWindow({
-        windowId: opts.windowId,
-        projectId: opts.projectId,
-        requireWritable: opts.requireWritable,
-      });
-    } catch (error) {
-      if (
-        error instanceof DesktopSkillSessionError &&
-        (error.code === 'WINDOW_MISMATCH' ||
-          error.code === 'WINDOW_NOT_IDENTIFIED' ||
-          error.code === 'WORKSPACE_UNAVAILABLE')
-      ) {
-        throw new DesktopSkillSessionError(
-          'PROJECT_SESSION_CLOSED',
-          `Live editor session for window ${opts.windowId} is closed or unavailable.`,
-          { originalCode: error.code },
-        );
+    const verifyOrSessionClosed = (): InternalWindowBinding => {
+      try {
+        return verifyTargetWindow({
+          windowId: opts.windowId,
+          projectId: opts.projectId,
+          requireWritable: opts.requireWritable,
+        });
+      } catch (error) {
+        if (
+          error instanceof DesktopSkillSessionError &&
+          (error.code === 'WINDOW_MISMATCH' ||
+            error.code === 'WINDOW_NOT_IDENTIFIED' ||
+            error.code === 'WORKSPACE_UNAVAILABLE')
+        ) {
+          throw new DesktopSkillSessionError(
+            'PROJECT_SESSION_CLOSED',
+            `Live editor session for window ${opts.windowId} is closed or unavailable.`,
+            { originalCode: error.code },
+          );
+        }
+        throw error;
       }
-      throw error;
-    }
+    };
 
+    const binding = verifyOrSessionClosed();
     const controller = binding.registry.begin(opts.requestId);
     if (controller === undefined) {
       throw new DesktopSkillSessionError(
@@ -342,45 +458,56 @@ export function createDesktopSkillCoordinator() {
         `Request "${opts.requestId}" is already in progress on window ${opts.windowId}.`,
       );
     }
-
     try {
-      const result = await new Promise<T>((resolveOp, rejectOp) => {
-        const onAbort = (): void => {
-          rejectOp(
-            new DesktopSkillSessionError(
+      return await runWithOptionalWriteLock(binding, opts.requireWritable, async (waited) => {
+        if (waited && opts.requireWritable) {
+          assertBoundWritableAfterQueue(
+            binding,
+            controller,
+            'PROJECT_SESSION_CLOSED',
+            `Live editor window ${opts.windowId} closed or reloaded mid-request.`,
+          );
+        }
+        try {
+          const result = await new Promise<T>((resolveOp, rejectOp) => {
+            const onAbort = (): void => {
+              rejectOp(
+                new DesktopSkillSessionError(
+                  'PROJECT_SESSION_CLOSED',
+                  `Live editor window ${opts.windowId} closed or reloaded mid-request.`,
+                ),
+              );
+            };
+            if (controller.signal.aborted) {
+              onAbort();
+              return;
+            }
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            opts.run(controller.signal).then(
+              (val) => {
+                controller.signal.removeEventListener('abort', onAbort);
+                resolveOp(val);
+              },
+              (err: unknown) => {
+                controller.signal.removeEventListener('abort', onAbort);
+                rejectOp(err);
+              },
+            );
+          });
+          return result;
+        } catch (error) {
+          if (error instanceof DesktopSkillSessionError && error.code === 'REVISION_CONFLICT') {
+            binding.workspaceState = 'Conflict';
+          }
+          if (controller.signal.aborted && !(error instanceof DesktopSkillSessionError)) {
+            throw new DesktopSkillSessionError(
               'PROJECT_SESSION_CLOSED',
               `Live editor window ${opts.windowId} closed or reloaded mid-request.`,
-            ),
-          );
-        };
-        if (controller.signal.aborted) {
-          onAbort();
-          return;
+            );
+          }
+          throw error;
         }
-        controller.signal.addEventListener('abort', onAbort, { once: true });
-        opts.run(controller.signal).then(
-          (val) => {
-            controller.signal.removeEventListener('abort', onAbort);
-            resolveOp(val);
-          },
-          (err: unknown) => {
-            controller.signal.removeEventListener('abort', onAbort);
-            rejectOp(err);
-          },
-        );
       });
-      return result;
-    } catch (error) {
-      if (error instanceof DesktopSkillSessionError && error.code === 'REVISION_CONFLICT') {
-        binding.workspaceState = 'Conflict';
-      }
-      if (controller.signal.aborted && !(error instanceof DesktopSkillSessionError)) {
-        throw new DesktopSkillSessionError(
-          'PROJECT_SESSION_CLOSED',
-          `Live editor window ${opts.windowId} closed or reloaded mid-request.`,
-        );
-      }
-      throw error;
     } finally {
       binding.registry.finish(opts.requestId, controller);
     }
@@ -391,11 +518,13 @@ export function createDesktopSkillCoordinator() {
     unbindWindow,
     dispose,
     setWorkspaceState,
+    recoverConflictToWritable,
     verifyTargetWindow,
     runWindowBoundMcpCall,
     runWindowBoundOperation,
     getWindowBinding,
     getActiveWindowBinding,
+    getWindowAbortSignal,
   };
 }
 

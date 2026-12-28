@@ -102,6 +102,8 @@ export interface VerifyAcpBindingLookupInput {
   readonly expectedEffort?: string | undefined;
   readonly expectedConfigGeneration?: number | undefined;
   readonly expectedBindingRevision?: number | undefined;
+  /** Optional alternate transport adapter kinds compatible with this agent's upstream session handles (e.g. Qwen `acp-stdio` <-> `cli-stream-json`). */
+  readonly acceptAlternateAdapterKinds?: readonly AcpAdapterKind[] | undefined;
 }
 
 export type AcpBindingValidationErrorCode =
@@ -859,7 +861,10 @@ export class SqliteAcpBindingStore implements AcpBindingStore {
         binding: summary,
       };
     }
-    if (binding.adapterKind !== input.adapterKind) {
+    const adaptersCompatible =
+      binding.adapterKind === input.adapterKind ||
+      (input.acceptAlternateAdapterKinds?.includes(binding.adapterKind) ?? false);
+    if (!adaptersCompatible) {
       return {
         ok: false,
         code: 'ADAPTER_MISMATCH',

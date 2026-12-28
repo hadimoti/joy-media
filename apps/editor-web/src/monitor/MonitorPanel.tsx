@@ -7,6 +7,8 @@ import { isSyntheticScene3dAssetRecord } from '../export-media-readiness.js';
 import { useScene3DWorkspace } from '../scene3d-workspace.js';
 import { seedSceneVariables } from '../seed-scene-text.js';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -21,9 +23,10 @@ import { createPortal } from 'react-dom';
 import {
   EditorPanelContext,
   MonitorHeaderContext,
+  type DecodedPreviewFrame,
   type EditorPanelContextValue,
 } from '../editor-panel-context.js';
-import { withVideoFrameNode } from '@joy-media/playback-engine';
+import { withVideoFrameNodes } from '@joy-media/playback-engine';
 import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
   declaredProjectFontFamilies,
@@ -40,7 +43,7 @@ import { buildRenderFrameIR, type ResolvedObject } from '@joy-media/visual-objec
 import { effectRegistry } from '@joy-media/visual-effects';
 import { createMonitorBackend, type MonitorBackend } from './monitor-pixi-backend.js';
 import type { PreviewFrame } from './monitor-pixi-protocol.js';
-import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
+import { HtmlSceneSurfaceCache, resolveHtmlSceneObjectTimesUs } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { setMonitorPixelReader, setMonitorUngradedPixelReader } from '../monitor-readback.js';
 import { TIMELINE_OBJECT_IDS } from '../editor-project.js';
@@ -263,6 +266,7 @@ import type { LibraryPlacementSurfaceGuard } from '../owned-library-import.js';
 
 /** How long the project stays unchanged before its library card is refreshed. */
 const PROJECT_CARD_SAVE_DELAY_MS = 3000;
+const LazyMonitorAgentStage = lazy(() => import('./MonitorAgentStage.js'));
 let idleProgramSurface: HTMLDivElement | undefined;
 /** The Monitor draws nothing behind the clips, so an empty frame shows the transparency grid. */
 export const MONITOR_EMPTY_FRAME_BACKGROUND = Object.freeze({ r: 0, g: 0, b: 0, a: 0 });
@@ -430,6 +434,7 @@ function MonitorPanelContent({
   const {
     state,
     previewVideoFrame,
+    previewVideoFrames,
     clipFrameCache,
     clipFrameTick,
     visualProject,
@@ -513,11 +518,12 @@ function MonitorPanelContent({
     stagedDocumentPreviewKey !== undefined &&
     documentPreviewAcknowledgement !== stagedDocumentPreviewKey;
   const previewVisualProject =
-    !agentPreviewBefore &&
+    context.transientVisualPreview ??
+    (!agentPreviewBefore &&
     agentPreviewState.document !== undefined &&
     agentPreviewState.document.baseRevision === session.projectRevisionId
       ? agentPreviewState.document.preview
-      : visualProject;
+      : visualProject);
   const [projectFontTick, setProjectFontTick] = useState(0);
   useEffect(() => {
     const changed = () => setProjectFontTick((value) => value + 1);
@@ -704,7 +710,7 @@ function MonitorPanelContent({
   useEffect(() => {
     const timer = window.setTimeout(() => cardSnapshotRef.current(), PROJECT_CARD_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [visualProject, timelineProject, previewVideoFrame]);
+  }, [visualProject, timelineProject]);
   useEffect(() => {
     const flush = cardSnapshotRef;
     return () => flush.current();
@@ -734,8 +740,17 @@ function MonitorPanelContent({
   };
   const selectedIdsRef = useRef(state.selectedIds);
   selectedIdsRef.current = state.selectedIds;
+  const lastSelectionCountRef = useRef(state.selectedIds.length);
   const refreshSelectionOutlineRef = useRef<() => void>(() => {});
   refreshSelectionOutlineRef.current = () => {
+    if (
+      state.playing &&
+      selectedIdsRef.current.length === 0 &&
+      lastSelectionCountRef.current === 0
+    ) {
+      return;
+    }
+    lastSelectionCountRef.current = selectedIdsRef.current.length;
     const elements = readMonitorElementsRef.current();
     monitorElementsRef.current = elements;
     const targets = readTransformTargetsRef.current();
@@ -1307,53 +1322,54 @@ function MonitorPanelContent({
       composition.width,
       composition.height,
     );
-    const decodedFrame =
-      previewVideoFrame !== undefined &&
+    const candidateDecodedFrames: readonly DecodedPreviewFrame[] =
+      previewVideoFrames !== undefined && previewVideoFrames.length > 0
+        ? previewVideoFrames
+        : previewVideoFrame !== undefined
+          ? [previewVideoFrame]
+          : [];
+    const visibleDecodedFrames = candidateDecodedFrames.filter((candidate) =>
       isDecodedPreviewClipVisible(
-        previewVideoFrame.node.id,
+        candidate.node.id,
         occurrences.visibleClipIds,
         offlineClipIds,
         transition,
-      )
-        ? previewVideoFrame
-        : undefined;
-    const decodedClip =
-      decodedFrame === undefined
-        ? undefined
-        : findVideoClipById(timelineProject, decodedFrame.node.id);
-    const committedDecodedGrade =
-      decodedFrame === undefined || withoutGrade || decodedClip === undefined
-        ? undefined
-        : colorGradeForClipAtTime(gradedProject, decodedClip, state.playheadUs);
-    const baseDecodedNode =
-      decodedFrame === undefined
-        ? undefined
-        : committedDecodedGrade === undefined
-          ? withoutVideoNodeGrade(decodedFrame.node)
-          : { ...decodedFrame.node, colorGrade: committedDecodedGrade };
+      ),
+    );
+    const resolvedVideoNodes = visibleDecodedFrames
+      .map((decodedFrame) => {
+        const decodedClip = findVideoClipById(timelineProject, decodedFrame.node.id);
+        const committedDecodedGrade =
+          withoutGrade || decodedClip === undefined
+            ? undefined
+            : colorGradeForClipAtTime(gradedProject, decodedClip, state.playheadUs);
+        const baseDecodedNode =
+          committedDecodedGrade === undefined
+            ? withoutVideoNodeGrade(decodedFrame.node)
+            : { ...decodedFrame.node, colorGrade: committedDecodedGrade };
+        return withPreviewVideoNode(
+          withColorGradePreviewNode(
+            baseDecodedNode,
+            drawnGrade,
+            gradedProject,
+            state.playheadUs,
+            gradedClip === undefined
+              ? undefined
+              : { startUs: gradedClip.startUs, durationUs: gradedClip.durationUs },
+          ),
+          drawnProject,
+          patches,
+          state.playheadUs,
+        );
+      })
+      .sort((left, right) => left.zIndex - right.zIndex);
     const frame =
-      decodedFrame === undefined || baseDecodedNode === undefined
+      resolvedVideoNodes.length === 0
         ? visualFrame
-        : withVideoFrameNode(
-            visualFrame,
-            withPreviewVideoNode(
-              withColorGradePreviewNode(
-                baseDecodedNode,
-                drawnGrade,
-                gradedProject,
-                state.playheadUs,
-                gradedClip === undefined
-                  ? undefined
-                  : { startUs: gradedClip.startUs, durationUs: gradedClip.durationUs },
-              ),
-              drawnProject,
-              patches,
-              state.playheadUs,
-            ),
-          );
+        : withVideoFrameNodes(visualFrame, resolvedVideoNodes);
     const videoBitmaps = new Map(clipFrameCache);
     for (const id of offlineClipIds) videoBitmaps.delete(id);
-    if (decodedFrame !== undefined) {
+    for (const decodedFrame of visibleDecodedFrames) {
       videoBitmaps.set(decodedFrame.node.id, decodedFrame.bitmap);
     }
     const resolvedObjectIds = new Set(resolved.map((entry) => entry.object.id));
@@ -1581,10 +1597,16 @@ function MonitorPanelContent({
     // during play and pause; Auto resolves to its current adaptive quality here.
     const pixelScale =
       monitorPixelScale(activePreviewQuality, devicePixelRatio) * monitorView.view.zoom;
+    const objectTimesUs = resolveHtmlSceneObjectTimesUs(
+      previewVisualProject,
+      timelineProject,
+      state.playheadUs,
+    );
     void sceneCache
       .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
         pixelScale,
         variables: seedSceneVariables(previewVisualProject),
+        objectTimesUs,
         agentHtmlScenes: (
           previewVisualProject as { readonly agentHtmlScenes?: JoyProjectV3['agentHtmlScenes'] }
         ).agentHtmlScenes,
@@ -1629,6 +1651,7 @@ function MonitorPanelContent({
     clipFrameCache,
     clipFrameTick,
     previewVideoFrame,
+    previewVideoFrames,
     state.playing,
     state.playheadUs,
     timelineProject,
@@ -1999,6 +2022,20 @@ function MonitorPanelContent({
           className="monitor-canvas"
           style={missingFonts.length > 0 ? { visibility: 'hidden' } : undefined}
         />
+        {programActive &&
+          agentPreviewSurfaceVisible &&
+          !agentPreviewOnScreen &&
+          !gradeBypassed &&
+          collectLiveTimelineClipIds(timelineProject).size === 0 && (
+            <Suspense fallback={null}>
+              <LazyMonitorAgentStage
+                frameRect={frameRect}
+                frameSize={frameSize}
+                frameRate={previewFrameRate}
+                context={context}
+              />
+            </Suspense>
+          )}
         <MonitorFeedback
           fontUnavailable={missingFonts.length > 0}
           name={mediaOfflineName}

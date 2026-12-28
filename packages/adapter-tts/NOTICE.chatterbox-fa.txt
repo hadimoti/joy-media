@@ -37,5 +37,6 @@ checkpoint bytes matching size 2143989752 and SHA-256
 Older/unrecognized checkpoints remain under historical CC-BY-NC-4.0 terms.
 Companion files (persian_tts_engine.py, tokenizer JSON, English Chatterbox
 base weights ve.safetensors/s3gen.safetensors, Python dependencies) require
-separate license review. JOY Media product-level voice cloning consent and
-personal non-commercial usage gates remain enforced independently.
+separate license review. The pinned MIT checkpoint is eligible for general
+and commercial use in JOY Media; voice cloning consent gates remain enforced
+independently.

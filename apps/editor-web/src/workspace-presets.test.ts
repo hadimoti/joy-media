@@ -139,8 +139,9 @@ describe('workspace presets', () => {
     const tokens = cssRuleBody(stylesheet, ':root');
 
     expect(tokens).toMatch(/--joy-bg-app:\s*#000000;/);
-    expect(tokens).toMatch(/--joy-bg-panel:\s*#151517;/);
-    expect(tokens).toMatch(/--joy-bg-chrome:\s*#18181b;/);
+    expect(tokens).toMatch(/--joy-bg-panel:\s*#262626;/);
+    expect(tokens).toMatch(/--joy-bg-chrome:\s*#262626;/);
+    expect(tokens).toMatch(/--joy-bg-inset:\s*#191919;/);
     expect(tokens).toMatch(/--space-1:\s*4px;/);
     expect(tokens).toMatch(/--space-2:\s*8px;/);
     expect(tokens).toMatch(/--space-3:\s*12px;/);

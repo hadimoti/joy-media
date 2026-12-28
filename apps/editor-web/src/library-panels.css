@@ -44,7 +44,7 @@
 .library-also-link:hover,
 .library-also-link:focus-visible:not([data-joy-pointer-focus]) {
   border-color: var(--joy-accent);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-hover);
 }
 
 .library-panel {
@@ -214,7 +214,7 @@
 .joy-panel-root .library-card:hover,
 .joy-panel-root .library-card:focus-within {
   border-color: var(--joy-accent);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-surface);
 }
 
 .joy-panel-root .library-card:focus-visible:not([data-joy-pointer-focus]) {
@@ -292,7 +292,7 @@
   padding: 0.08rem 0.28rem;
   border: 1px solid var(--joy-border-soft);
   border-radius: 999px;
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-panel);
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   line-height: 1.25;
@@ -486,8 +486,8 @@
 }
 
 .library-card-actions > .template-card-delete:hover {
-  border-color: var(--joy-error, var(--joy-border));
-  color: var(--joy-error, var(--joy-text));
+  border-color: var(--joy-danger);
+  color: var(--joy-danger);
 }
 
 .library-card-preview .effect-preview-media,
@@ -688,7 +688,7 @@
   gap: 0.42rem;
   padding: 0.5rem 0.62rem;
   border-bottom: 1px solid var(--joy-border);
-  background: color-mix(in srgb, var(--joy-bg-raised) 88%, var(--joy-bg-deep));
+  background: var(--joy-bg-elevated);
 }
 
 .asset-cloud-stock-input-row {
@@ -704,7 +704,7 @@
   padding: 0 0.55rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-inset);
+  background: var(--joy-bg-input);
   color: var(--joy-text);
   font: inherit;
   font-size: var(--joy-type-xs);
@@ -835,8 +835,8 @@
   inset: 0;
   display: grid;
   place-items: center;
-  background: #333a39;
-  color: #e0e5e3;
+  background: var(--joy-bg-elevated);
+  color: var(--joy-text-secondary);
   font-size: 0.75rem;
 }
 .asset-stock-thumbnail-observer {
@@ -927,7 +927,7 @@
   width: 1.65rem;
   height: 1.65rem;
   background: transparent;
-  color: #f5f5f5;
+  color: var(--joy-text);
 }
 .asset-card-audition .asset-card-audition-toggle::before {
   content: '';
@@ -946,7 +946,7 @@
   color: #fff;
 }
 .asset-card-audition .asset-card-audition-toggle:hover:not(:disabled)::before {
-  background: rgb(22 22 24 / 94%);
+  background: rgba(50, 50, 50, 0.94);
 }
 .asset-card-audition-time {
   position: absolute;
@@ -1044,8 +1044,8 @@
 }
 .templates-panel .template-card:hover,
 .templates-panel .template-card:focus-visible:not([data-joy-pointer-focus]) {
-  border-color: color-mix(in srgb, var(--joy-accent) 60%, var(--joy-border));
-  background: var(--joy-bg-raised);
+  border-color: var(--joy-accent);
+  background: var(--joy-bg-surface);
 }
 .templates-panel .library-card-preview .template-card-preview {
   padding: 0;
@@ -1233,8 +1233,8 @@
   overflow: hidden;
   border-radius: var(--radius-sm);
   background:
-    radial-gradient(circle at 50% 42%, rgb(255 255 255 / 7%), transparent 72%), var(--joy-bg-canvas);
-  color: #38c97a;
+    radial-gradient(circle at 50% 42%, rgb(255 255 255 / 7%), transparent 72%), var(--joy-bg-deep);
+  color: var(--joy-ok);
 }
 .asset-3d-preview {
   width: 100%;

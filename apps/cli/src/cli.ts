@@ -1,32 +1,10 @@
-import { handleCaptionCommand } from './commands/caption-cmd.js';
-import { handleCatalogCommand } from './commands/catalog.js';
 /* global console, process */
-import { handleAgentCommand } from './commands/agent-cmd.js';
-import { handleAssetsCommand } from './commands/assets-cmd.js';
-import { handleStockCommand } from './commands/stock-cmd.js';
 import {
-  handleCapabilityCommand,
-  handleMachineSchemaCommand,
-  handleOperationsCommand,
-} from './commands/operations-cmd.js';
-import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
-import { handleDoctorCommand } from './commands/doctor-cmd.js';
-import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
-import { handleFolderAwareEdit } from './commands/edit-cmd.js';
-import { isSpeedEditKind, SPEED_EDIT_OPTIONS } from './commands/speed-curve-edit.js';
-import { isTransitionOperationKind } from './commands/transition-edit.js';
-import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
-import { handleProjectCommand } from './commands/project-cmd.js';
-import { handleQcCommand } from './commands/qc-cmd.js';
+  isSpeedEditKind,
+  isTransitionOperationKind,
+  SPEED_EDIT_OPTIONS,
+} from './commands/edit-kinds.js';
 import { handleRenderCommand, handleRenderHeadlessProjectCommand } from './commands/render-cmd.js';
-import { handleRenderJobCommand } from './commands/render-jobs.js';
-import { handleTimelineCommand } from './commands/timeline-cmd.js';
-import { handleFolderAwareTimelineQuery } from './commands/saved-timeline-query.js';
-import { handleSavedGraphCommand } from './commands/saved-graph-cmd.js';
-import { handleSceneCommand } from './commands/scene-cmd.js';
-import { handleWorkerCommand } from './commands/worker-cmd.js';
-import { handleWorkflowCommand } from './commands/workflow-cmd.js';
-import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
 import {
   type CliOptionSpec,
   type ParsedCommandLine,
@@ -52,23 +30,6 @@ import {
 } from './machine-command.js';
 import { CLI_VERSION } from './version.js';
 export { CLI_VERSION } from './version.js';
-
-import {
-  handleRenderBusCommand,
-  handleRenderEncodeCommand,
-  handleRenderGifCommand,
-  handleRenderSequenceCommand,
-} from './commands/render-encode.js';
-import {
-  handleRenderMasterCommand,
-  handleRenderStatusCommand,
-  handleRenderWorkprintCommand,
-  runFilmWorkerSubcommand,
-} from './commands/film-render.js';
-import { handleRenderStoryboardCommand } from './commands/storyboard-export.js';
-import { handleStudioCommand } from './commands/studio.js';
-import { handleProfileCommand } from './commands/profile-command.js';
-import { handleMonitorFrameCommand, handleRenderCoverCommand } from './commands/monitor-frame.js';
 
 export interface CliFlags {
   bundle?: string | undefined;
@@ -130,6 +91,15 @@ export interface CliFlags {
   mute?: boolean | undefined;
   unmute?: boolean | undefined;
   fontSize?: number | undefined;
+  fontFamily?: string | undefined;
+  fontWeight?: number | undefined;
+  textShadow?: string | undefined;
+  maxWidth?: number | undefined;
+  accentWord?: string | undefined;
+  accentColor?: string | undefined;
+  highlightSpans?: string | undefined;
+  xPx?: number | undefined;
+  yPx?: number | undefined;
   color?: string | undefined;
   lift?: number | undefined;
   gamma?: number | undefined;
@@ -156,6 +126,8 @@ export interface CliFlags {
   restoreDb?: string | undefined;
   expectedBackupDigest?: string | undefined;
   preset: string | undefined;
+  bitrate?: string | undefined;
+  crf?: number | undefined;
   points?: string | undefined;
   targetDuration?: string | undefined;
   targetTime?: string | undefined;
@@ -208,6 +180,9 @@ export interface CliFlags {
   loopDurationUs?: string | undefined;
   sceneId?: string | undefined;
   withCapabilities?: boolean | undefined;
+  compact?: boolean | undefined;
+  budget?: string | undefined;
+  noPlace?: boolean | undefined;
   job?: string | undefined;
   deliver?: boolean | undefined;
   cancel?: boolean | undefined;
@@ -223,6 +198,23 @@ export interface CliFlags {
   presetFallback?: string | undefined;
   scultaBin?: string | undefined;
   scultaSource?: string | undefined;
+  probe?: boolean | undefined;
+  allowLan?: boolean | undefined;
+  noAllowLan?: boolean | undefined;
+  coexistence?: string | undefined;
+  effort?: string | undefined;
+  timeoutMs?: number | undefined;
+  auth?: string | undefined;
+  enable?: boolean | undefined;
+  disable?: boolean | undefined;
+  prompt?: string | undefined;
+  template?: string | undefined;
+  aspect?: string | undefined;
+  resolution?: string | undefined;
+  seed?: number | undefined;
+  steps?: number | undefined;
+  negativePrompt?: string | undefined;
+  startImage?: string | undefined;
 }
 
 /**
@@ -294,6 +286,15 @@ export const CLI_OPTIONS = {
   mute: { type: 'boolean' },
   unmute: { type: 'boolean' },
   'font-size': { type: 'string', numeric: true },
+  'font-family': { type: 'string' },
+  'font-weight': { type: 'string', numeric: true },
+  'text-shadow': { type: 'string' },
+  'max-width': { type: 'string', numeric: true },
+  'accent-word': { type: 'string' },
+  'accent-color': { type: 'string' },
+  'highlight-spans': { type: 'string' },
+  'x-px': { type: 'string', numeric: true },
+  'y-px': { type: 'string', numeric: true },
   color: { type: 'string' },
   lift: { type: 'string', numeric: true },
   gamma: { type: 'string', numeric: true },
@@ -324,6 +325,8 @@ export const CLI_OPTIONS = {
   'expected-profile-revision': { type: 'string' },
   'frame-extent': { type: 'string', numeric: true },
   preset: { type: 'string' },
+  bitrate: { type: 'string' },
+  crf: { type: 'string', numeric: true },
   points: { type: 'string' },
   'target-duration': { type: 'string' },
   'target-time': { type: 'string' },
@@ -367,6 +370,9 @@ export const CLI_OPTIONS = {
   'loop-duration-us': { type: 'string' },
   'scene-id': { type: 'string' },
   'with-capabilities': { type: 'boolean' },
+  compact: { type: 'boolean' },
+  budget: { type: 'string' },
+  'no-place': { type: 'boolean' },
   job: { type: 'string' },
   deliver: { type: 'boolean' },
   cancel: { type: 'boolean' },
@@ -382,6 +388,22 @@ export const CLI_OPTIONS = {
   'preset-fallback': { type: 'string' },
   'sculta-bin': { type: 'string' },
   'sculta-source': { type: 'string' },
+  probe: { type: 'boolean' },
+  'allow-lan': { type: 'boolean' },
+  'no-allow-lan': { type: 'boolean' },
+  coexistence: { type: 'string' },
+  effort: { type: 'string' },
+  auth: { type: 'string' },
+  enable: { type: 'boolean' },
+  disable: { type: 'boolean' },
+  prompt: { type: 'string' },
+  template: { type: 'string' },
+  aspect: { type: 'string' },
+  resolution: { type: 'string' },
+  seed: { type: 'string', numeric: true },
+  steps: { type: 'string', numeric: true },
+  'negative-prompt': { type: 'string' },
+  'start-image': { type: 'string' },
 } as const satisfies Record<string, CliOptionSpec>;
 
 interface CommandHelp {
@@ -410,7 +432,7 @@ const SPEECH_HELP_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ],
   [
     '--purpose general|personal-noncommercial',
-    'Persian requires explicit personal-noncommercial purpose',
+    'Intended synthesis purpose (defaults to general; MIT Persian allows commercial use)',
   ],
   ['--output <new.json|new.wav>', 'Verified speech output; existing files are never overwritten'],
   ['--start <seconds> --end <seconds>', 'Optional transcription range; supply both'],
@@ -464,9 +486,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   studio: {
     summary: 'Interactive local project editor and explicit local speech',
     usage:
-      'joy-media studio [--project <catalog-id>] | joy-media studio --desktop-profile <directory> | joy-media studio speech <status|transcribe|synthesize> [options]',
+      'joy-media studio [--project <catalog-id>] | joy-media studio --desktop-profile <directory> | joy-media studio speech <status|presets|transcribe|synthesize> [options]',
     subcommands: [
       ['speech status', 'Report local speech capability status; never dispatches a job'],
+      ['speech presets', 'List installed MIT voice presets without exposing host paths'],
       ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
       ['speech synthesize', 'Generate a new local WAV with explicit consent'],
       ['title', 'Prepare, review, and explicitly apply a clean title'],
@@ -532,6 +555,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['list', 'List local projects (default)'],
       ['create <title...>', 'Create a project'],
       ['show <id|file.json>', 'Show tracks and clips'],
+      [
+        'inspect <id|file.json> [--compact [--budget 4k|standard]]',
+        'Inspect tracks, clips, capabilities, project summary, or bounded compact grounding',
+      ],
       ['open <catalog-id>', 'Read the saved Desktop project revision and summary'],
       [
         'rename <catalog-id> <title...>',
@@ -666,6 +693,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Required before versioned project create; identifies approved project requests',
       ],
       ['--apply', 'Approve a supported project mutation'],
+      ['--compact', 'Emit bounded compact timeline grounding (project inspect / show)'],
+      ['--budget <4k|standard>', 'Compact grounding byte budget tier (requires --compact)'],
       [
         '--sqlite-path <path>',
         'Project database (default %APPDATA%\\@joy-media\\desktop\\joy-media.sqlite3; with JOY_MEDIA_HOME set, <JOY_MEDIA_HOME>\\desktop\\joy-media.sqlite3)',
@@ -691,10 +720,19 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   scene: {
     summary:
-      'Inspect saved 3D scene, generate/import GLB / stage presets onto timeline tracks, and inspect preview limits',
-    usage: 'joy-media scene inspect --project <catalog-id> [scene-id]',
+      'Inspect saved 3D/HTML scenes, validate or write openfilm-0.1 HTML scenes, generate/import GLB, and stage presets onto timeline tracks',
+    usage:
+      'joy-media scene <inspect|validate|write-html|import-glb|place-preset|generate-prop|export-glb|inspect-glb|check-resources> [options]',
     subcommands: [
       ['inspect [id]', 'Inspect one saved scene, camera and project render layers'],
+      [
+        'validate <file-or-dir-or-payload.json> [--json]',
+        'Offline pre-flight validation of openfilm-0.1 HTML scenes, directories, or MCP payloads',
+      ],
+      [
+        'write-html --project <id> --source <index.html|scene-dir> [--scene-id <id>] [--name <title>] [--track <trackId>] [--start-us <n>] [--duration-us <n>] [--no-place] --expected-revision <rev> --idempotency-key <key>',
+        'Validate, stage sidecars, and commit an openfilm-0.1 HTML scene under CAS',
+      ],
       [
         'generate-prop (--source <file> | --inline-source <text>) [--out <file.glb>] [--preset-fallback <id>]',
         'Run optional external sculta sidecar in supervised confinement with MIT preset fallback',
@@ -727,7 +765,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         '--project-folder <directory>',
         'Confine GLB/scene resource resolution to this project folder',
       ],
-      ['--source <file>', 'Confined sculta scene source file for scene generate-prop'],
+      [
+        '--source <file>',
+        'Confined sculta source file (generate-prop) or HTML file/dir (write-html)',
+      ],
+      [
+        '--no-place',
+        'Register HTML scene in visual.agentHtmlScenes without placing a timeline clip (write-html)',
+      ],
       ['--sculta-source <file>', 'Confined sculta scene source file for fused scene import-glb'],
       ['--inline-source <text>', 'Inline sculta scene source text (<= 256 KiB)'],
       [
@@ -805,10 +850,32 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   track: {
-    summary: 'Inspect the active rows of a saved Desktop project',
+    summary: 'Inspect or create rows in a saved Desktop project',
     usage:
-      'joy-media track list --project <catalog-id> [--composition <id>] [--limit <1-200>] [--cursor <token>]',
-    subcommands: [['list', 'List row family, order, mute, visibility and lock state']],
+      'joy-media track <list|create> [args] --project <catalog-id> [--composition <id>] [--track <new-track-id>]',
+    subcommands: [
+      ['list', 'List row family, order, mute, visibility and lock state'],
+      ['create <visual|audio> <name>', 'Add a new enabled visual or audio track row'],
+    ],
+  },
+  speech: {
+    summary: 'Local offline speech status, MIT voice presets, transcription, and synthesis',
+    usage: 'joy-media speech <status|presets|transcribe|synthesize|captions|evaluate> [options]',
+    subcommands: [
+      ['status', 'Report local speech capability status; never dispatches a job'],
+      [
+        'presets [--language en-US|fa-IR]',
+        'List installed MIT voice presets without leaking host paths',
+      ],
+      ['transcribe', 'Transcribe a registered project original to a new JSON file'],
+      ['synthesize', 'Generate a new local WAV with explicit consent'],
+      ['captions', 'Build or import bilingual speech captions'],
+      ['evaluate', 'Run local speech transcription evaluation'],
+    ],
+    options: [...SPEECH_HELP_OPTIONS, ['--json', 'One JSON document on stdout']],
+    notes: [
+      'Direct alias for local speech routes shared with joy-media worker speech and joy-media studio speech. No runtime or model is installed automatically.',
+    ],
   },
   worker: {
     summary: 'Local AI worker & GPU inference',
@@ -816,6 +883,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     subcommands: [
       ['status', 'GPU, AI environments and model weights (default)'],
       ['speech status', 'Versioned local speech engine preflight; does not dispatch jobs'],
+      ['speech presets', 'List installed MIT voice presets without leaking host paths'],
       ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
       ['speech synthesize', 'Generate a new local WAV with explicit consent'],
       ['upscale <input-image>', 'RealESRGAN upscale (--scale 1-16, default 4)'],
@@ -911,8 +979,13 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       [
         '--preset <id>',
-        'Plan: mp4, webm, prores. Headless: png, rgba, mp4, prores. Encode: mp4, a fixed MP4 preset, or prores (.mov, alpha).',
+        'Plan: mp4, webm, prores. Headless: png, rgba, mp4, prores. Encode: mp4, custom, social-h264-aac, reels-1080, shorts-1080, youtube-1080, high-bitrate, tiktok-1080, instagram-feed-4x5, square-1080, landscape-4k, or prores (.mov, alpha).',
       ],
+      [
+        '--bitrate <bps|15M|15Mbps>',
+        'Encode only (H.264 MP4): override target video bitrate (100000..300000000 bps)',
+      ],
+      ['--crf <0-51>', 'Encode only (H.264 MP4): constant rate factor quality override'],
       [
         '--out <dir|file>',
         'Plan/fixture: manifest directory (default ./renders). Headless: output file path.',
@@ -1041,7 +1114,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media assets <list|show|path|import|inspect> [options]',
     subcommands: [
       [
-        'relink <id> <file.wav|file.png|file.mp4> --project <catalog-id>',
+        'relink <id> <file.wav|file.png|file.mp4|file.cube> --project <catalog-id>',
         'Restore an attached original from matching bytes',
       ],
       ['inspect <id> --project <catalog-id>', 'Check the saved asset and its bound original bytes'],
@@ -1049,12 +1122,12 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['show <id>', 'Show an asset record'],
       ['path <id>', 'Print an asset path'],
       [
-        'import <local.wav|local.png|local.mp4>',
-        'Import PCM WAV, supported PNG, or verified H.264 MP4 into a saved Desktop project',
+        'import <local.wav|local.png|local.mp4|local.cube>',
+        'Import PCM WAV, supported PNG, verified H.264 MP4, or 3D .cube LUT into a saved Desktop project',
       ],
     ],
     options: [
-      ['--kind <image|audio|video>', 'Filter assets by media kind'],
+      ['--kind <image|audio|video|lut>', 'Filter assets by media kind'],
       ['--limit <1-200>', 'Return a bounded asset page'],
       ['--cursor <cursor>', 'Continue an unchanged asset listing'],
       ['--search <text>', 'Filter asset names and IDs'],
@@ -1290,8 +1363,16 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a scoped clip removal',
       ],
       [
-        'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
-        'Prepare bounded title font size and/or solid color',
+        'prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--x-px <px>] [--y-px <px>] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>]',
+        'Insert a styled title object from a catalog template with optional typography, numeric placement, and word highlights',
+      ],
+      [
+        'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] [--x-px <px>] [--y-px <px>]',
+        'Update title typography, color, shadow, wrap width, numeric placement, and per-word/span highlights',
+      ],
+      [
+        'prepare timeline.insertExistingAsset --track <id> --asset <id> --start <seconds> --duration <seconds>',
+        'Place a registered project asset on a compatible timeline track',
       ],
       ['prepare caption.setBurnIn <true|false>', 'Prepare a project-wide caption burn-in change'],
       [
@@ -1421,6 +1502,54 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--json', 'Emit machine-readable JSON output'],
     ],
   },
+  bridges: {
+    summary: 'Inspect or configure local open-weight model bridges (Strata LLM + WanGP visuals)',
+    usage: 'joy-media bridges <status|set strata|set wangp> [options]',
+    subcommands: [
+      ['status [--probe]', 'Read ~/.joy-media/local-bridges.json and optionally probe health'],
+      [
+        'set strata --url <url>',
+        'Update Strata endpoint, LAN opt-in, coexistence mode, effort, and timeout',
+      ],
+      ['set wangp --url <url>', 'Update WanGP MCP v2.1 endpoint, LAN opt-in, and auth mode'],
+    ],
+    options: [
+      ['--probe', 'Probe Strata and WanGP endpoints during status'],
+      ['--url <url>', 'Bridge endpoint URL (normalizes /v1 or /mcp)'],
+      ['--allow-lan / --no-allow-lan', 'Opt in or disable RFC1918 LAN bridge addresses'],
+      [
+        '--coexistence <unload-during-visual|elastic-vram|keep-loaded>',
+        'Single-GPU Strata/WanGP VRAM handoff mode',
+      ],
+      ['--effort <off|low|medium|high>', 'Default Strata reasoning effort'],
+      ['--timeout-ms <ms>', 'Strata request timeout in milliseconds'],
+      ['--auth <none|bearer-token|mcp-oauth>', 'WanGP MCP authentication mode'],
+      ['--enable / --disable', 'Enable or disable the selected bridge'],
+      ['--json', 'Emit machine-readable JSON output'],
+    ],
+  },
+  generate: {
+    summary: 'Generate local 0-credit video or image assets via WanGP MCP v2.1',
+    usage: 'joy-media generate --provider wangp --kind <video|image> --prompt "..." [options]',
+    options: [
+      ['--provider <wangp>', 'Generation bridge provider (default: wangp)'],
+      ['--kind <video|image>', 'Media kind to generate (required)'],
+      ['--prompt "..."', 'Generation prompt (required)'],
+      ['--model <id>', 'WanGP model ID'],
+      ['--template <id>', 'WanGP template ID'],
+      ['--project <dir>', 'Project directory for default output staging'],
+      ['--aspect <ratio>', 'Aspect ratio preset (16:9, 9:16, 1:1, 4:5, 4:3)'],
+      ['--resolution <WxH>', 'Explicit pixel resolution'],
+      ['--duration <s>', 'Video duration in seconds'],
+      ['--fps <n>', 'Video frame rate'],
+      ['--seed <n>', 'Deterministic seed integer'],
+      ['--steps <n>', 'Diffusion step count'],
+      ['--negative-prompt "..."', 'Optional negative prompt'],
+      ['--start-image <path>', 'Local image file for I2V / edit conditioning'],
+      ['--output <path>', 'Explicit output file path'],
+      ['--json', 'Emit machine-readable JSON output'],
+    ],
+  },
 };
 
 const COMMANDS = Object.keys(COMMAND_HELP);
@@ -1431,25 +1560,35 @@ export function printHelp(): void {
   console.log(`  ${c('Commands:', 'bold')}`);
   console.log(
     `    ${c('studio', 'cyan')} --project <catalog-id>              Model-free interactive local editor`,
+  );
+  console.log(
     `    ${c('graph', 'cyan')} inspect --project <catalog-id>       Inspect saved workflow topology`,
-    `    ${c('scene', 'cyan')} inspect --project <catalog-id>      Inspect a saved 3D scene`,
+  );
+  console.log(
+    `    ${c('scene', 'cyan')} <inspect|validate|write-html|import-glb|place-preset> Inspect, validate, or place 3D & HTML scenes`,
+  );
+  console.log(
     `    ${c('workflow', 'cyan')} list | inspect <workflow-id>       Inspect bundled first-party workflows`,
   );
   console.log(
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
   );
   console.log(
-    `    ${c('project', 'cyan')} [list|create|show|open|rename|duplicate|trash|restore|status|export|package|import] Local projects and saved Desktop revisions`,
+    `    ${c('project', 'cyan')} [list|create|show|inspect|open|rename|duplicate|trash|restore|status|export|package|import] Local projects and saved Desktop revisions`,
   );
   console.log(
-    `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,
+    `    ${c('assets', 'cyan')} [list|show|path|import|relink|inspect] Read and import local assets (.wav, .png, .mp4, .cube)`,
   );
   console.log(
     `    ${c('stock', 'cyan')} [auth|providers|search|pull]   Search and pull stock photos & videos`,
   );
   console.log(
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
+  );
+  console.log(
     `    ${c('capabilities', 'cyan')} list | show <id>                Discover command scope and availability`,
+  );
+  console.log(
     `    ${c('schema', 'cyan')} [--format json]                        Print the machine response schema`,
   );
   console.log(
@@ -1462,7 +1601,10 @@ export function printHelp(): void {
     `    ${c('track', 'cyan')} list --project <catalog-id>        Inspect saved timeline rows`,
   );
   console.log(
-    `    ${c('worker', 'cyan')} [status|upscale|denoise]            Local AI worker & GPU inference`,
+    `    ${c('speech', 'cyan')} <status|presets|transcribe|synthesize> Local speech readiness, MIT presets, STT & TTS`,
+  );
+  console.log(
+    `    ${c('worker', 'cyan')} [status|speech|upscale|denoise]     Local AI worker & GPU inference`,
   );
   console.log(
     `    ${c('render', 'cyan')} [plan|headless|encode|cover|gif|sequence|storyboard|bus] [options] Render saved-project artifacts, video, cover, stills, storyboard, or bus audio`,
@@ -1534,27 +1676,38 @@ export function printHelp(): void {
 export function printCommandHelp(command: string): boolean {
   const help = Object.hasOwn(COMMAND_HELP, command) ? COMMAND_HELP[command] : undefined;
   if (!help) return false;
-  const pad = (rows: ReadonlyArray<readonly [string, string]>): number =>
-    Math.max(...rows.map(([left]) => left.length)) + 2;
+  const maxInlineWidth = 48;
+  const pad = (rows: ReadonlyArray<readonly [string, string]>): number => {
+    const inlineMax = rows.reduce(
+      (max, [left]) => (left.length + 2 <= maxInlineWidth ? Math.max(max, left.length) : max),
+      0,
+    );
+    return Math.min(maxInlineWidth, Math.max(inlineMax + 2, 16));
+  };
+  const printRows = (rows: ReadonlyArray<readonly [string, string]>, colorLeft: boolean): void => {
+    const width = pad(rows);
+    for (const [left, right] of rows) {
+      if (left.length + 2 > width) {
+        console.log(`  ${colorLeft ? c(left, 'cyan') : left}`);
+        console.log(`      ${right}`);
+      } else {
+        console.log(`  ${colorLeft ? c(left.padEnd(width), 'cyan') : left.padEnd(width)}${right}`);
+      }
+    }
+  };
   console.log(`${c('Usage:', 'bold')} ${help.usage}\n`);
   console.log(`${help.summary}\n`);
   if (help.subcommands?.length) {
-    const width = pad(help.subcommands);
     console.log(c('Subcommands:', 'bold'));
-    for (const [left, right] of help.subcommands) {
-      console.log(`  ${c(left.padEnd(width), 'cyan')}${right}`);
-    }
+    printRows(help.subcommands, true);
     console.log();
   }
   const options: ReadonlyArray<readonly [string, string]> = [
     ...(help.options ?? []),
     ['--help, -h', 'Show this help'],
   ];
-  const width = pad(options);
   console.log(c('Options:', 'bold'));
-  for (const [left, right] of options) {
-    console.log(`  ${left.padEnd(width)}${right}`);
-  }
+  printRows(options, false);
   for (const note of help.notes ?? []) console.log(`\n${note}`);
   console.log();
   return true;
@@ -1619,6 +1772,15 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     mute: v.mute === true,
     unmute: v.unmute === true,
     fontSize: parseIntFlag('font-size', v['font-size'], { min: 8, max: 512 }),
+    fontFamily: str('font-family'),
+    fontWeight: parseIntFlag('font-weight', v['font-weight'], { min: 100, max: 900 }),
+    textShadow: str('text-shadow'),
+    maxWidth: parseFloatFlag('max-width', v['max-width'], { min: 16, max: 8192 }),
+    accentWord: str('accent-word'),
+    accentColor: str('accent-color'),
+    highlightSpans: str('highlight-spans'),
+    xPx: parseFloatFlag('x-px', v['x-px'], { min: -100_000, max: 100_000 }),
+    yPx: parseFloatFlag('y-px', v['y-px'], { min: -100_000, max: 100_000 }),
     color: str('color'),
     lift: parseFloatFlag('lift', v.lift, { min: -1, max: 1 }),
     gamma: parseFloatFlag('gamma', v.gamma, { min: 0.1, max: 4 }),
@@ -1650,6 +1812,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     expectedProfileRevision: str('expected-profile-revision'),
     frameExtent: parseFloatFlag('frame-extent', v['frame-extent']),
     preset: str('preset'),
+    bitrate: str('bitrate'),
+    crf: parseIntFlag('crf', v.crf, { min: 0, max: 51 }),
     points: str('points'),
     targetDuration: str('target-duration'),
     targetTime: str('target-time'),
@@ -1698,6 +1862,9 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     loopDurationUs: str('loop-duration-us'),
     sceneId: str('scene-id'),
     withCapabilities: v['with-capabilities'] === true,
+    compact: v.compact === true,
+    budget: str('budget'),
+    noPlace: v['no-place'] === true,
     job: str('job'),
     deliver: v.deliver === true,
     cancel: v.cancel === true,
@@ -1713,6 +1880,23 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     presetFallback: str('preset-fallback'),
     scultaBin: str('sculta-bin'),
     scultaSource: str('sculta-source'),
+    probe: v.probe === true,
+    allowLan: v['allow-lan'] === true,
+    noAllowLan: v['no-allow-lan'] === true,
+    coexistence: str('coexistence'),
+    effort: str('effort'),
+    timeoutMs: parseIntFlag('timeout-ms', v['timeout-ms'], { min: 1, max: 1_800_000 }),
+    auth: str('auth'),
+    enable: v.enable === true,
+    disable: v.disable === true,
+    prompt: str('prompt'),
+    template: str('template'),
+    aspect: str('aspect'),
+    resolution: str('resolution'),
+    seed: parseIntFlag('seed', v.seed, { min: -1, max: 4_294_967_295 }),
+    steps: parseIntFlag('steps', v.steps, { min: 1, max: 200 }),
+    negativePrompt: str('negative-prompt'),
+    startImage: str('start-image'),
   };
 }
 
@@ -1974,6 +2158,21 @@ async function dispatchParsed(
       return 2;
     }
     if (
+      (flags.compact === true || flags.budget !== undefined) &&
+      !(command === 'project' && (subArgs[0] === 'inspect' || subArgs[0] === 'show'))
+    ) {
+      reportUsageError(
+        command,
+        '--compact and --budget are supported only by project inspect and project show.',
+        flags.json,
+      );
+      return 2;
+    }
+    if (flags.noPlace === true && !(command === 'scene' && subArgs[0] === 'write-html')) {
+      reportUsageError(command, '--no-place is supported only by scene write-html.', flags.json);
+      return 2;
+    }
+    if (
       command === 'edit' &&
       (subArgs[0] === 'apply' || subArgs[0] === 'undo') &&
       parsed.repeatedOptions !== undefined
@@ -2039,11 +2238,13 @@ async function dispatchParsed(
       command === 'scene' &&
       (subArgs[0] === 'import-glb' ||
         subArgs[0] === 'place-preset' ||
-        subArgs[0] === 'generate-prop')
+        subArgs[0] === 'generate-prop' ||
+        subArgs[0] === 'write-html')
     ) &&
     !(
       command === 'project' &&
-      (subArgs[0] === 'create' ||
+      (subArgs[0] === 'list' ||
+        subArgs[0] === 'create' ||
         subArgs[0] === 'duplicate' ||
         subArgs[0] === 'migrate' ||
         subArgs[0] === 'show' ||
@@ -2056,7 +2257,7 @@ async function dispatchParsed(
   ) {
     reportUsageError(
       command,
-      '--projects-root is only valid for project create, duplicate, migrate, package unpack, archive-pack, archive-unpack or interchange import.',
+      '--projects-root is only valid for project list, create, duplicate, migrate, package unpack, archive-pack, archive-unpack or interchange import.',
       flags.json,
     );
     return 2;
@@ -2151,13 +2352,14 @@ async function dispatchParsed(
       (command === 'monitor' && subArgs[0] === 'frame') ||
       command === 'edit' ||
       (command === 'timeline' && subArgs[0] === 'query') ||
-      (command === 'track' && subArgs[0] === 'list') ||
+      (command === 'track' && (subArgs[0] === 'list' || subArgs[0] === 'create')) ||
       (command === 'scene' &&
         (subArgs[0] === 'inspect-glb' ||
           subArgs[0] === 'check-resources' ||
           subArgs[0] === 'import-glb' ||
           subArgs[0] === 'place-preset' ||
-          subArgs[0] === 'generate-prop'))
+          subArgs[0] === 'generate-prop' ||
+          subArgs[0] === 'write-html'))
     )
   ) {
     reportUsageError(command, '--project-folder is not supported for this command.', flags.json);
@@ -2165,91 +2367,192 @@ async function dispatchParsed(
   }
   try {
     switch (command) {
-      case 'agent':
+      case 'agent': {
+        const [{ ConfigFileError, migrateLegacyProviders }, { handleAgentCommand }] =
+          await Promise.all([import('./utils/config.js'), import('./commands/agent-cmd.js')]);
         try {
           migrateLegacyProviders();
         } catch (err) {
           if (!(err instanceof ConfigFileError)) throw err;
         }
         return await handleAgentCommand(subArgs, flags);
-      case 'assets':
+      }
+      case 'assets': {
+        const { handleAssetsCommand } = await import('./commands/assets-cmd.js');
         return await handleAssetsCommand(subArgs, flags);
-      case 'stock':
+      }
+      case 'bridges': {
+        const { handleBridgesCommand } = await import('./commands/bridges-cmd.js');
+        return await handleBridgesCommand(subArgs, flags);
+      }
+      case 'generate': {
+        const { handleGenerateCommand } = await import('./commands/generate-cmd.js');
+        return await handleGenerateCommand(subArgs, flags);
+      }
+      case 'stock': {
+        const { handleStockCommand } = await import('./commands/stock-cmd.js');
         return await handleStockCommand(subArgs, flags);
-      case 'operations':
+      }
+      case 'operations': {
+        const { handleOperationsCommand } = await import('./commands/operations-cmd.js');
         return await handleOperationsCommand(subArgs, flags);
-      case 'caption':
+      }
+      case 'caption': {
+        const { handleCaptionCommand } = await import('./commands/caption-cmd.js');
         return await handleCaptionCommand(subArgs, flags);
-      case 'catalog':
+      }
+      case 'catalog': {
+        const { handleCatalogCommand } = await import('./commands/catalog.js');
         return handleCatalogCommand(subArgs, flags);
-      case 'capabilities':
+      }
+      case 'capabilities': {
+        const { handleCapabilityCommand } = await import('./commands/operations-cmd.js');
         return handleCapabilityCommand(subArgs, flags);
-      case 'schema':
+      }
+      case 'schema': {
+        const { handleMachineSchemaCommand } = await import('./commands/operations-cmd.js');
         return handleMachineSchemaCommand(subArgs, flags);
-      case 'edit':
+      }
+      case 'edit': {
+        const { handleFolderAwareEdit } = await import('./commands/edit-cmd.js');
         return await handleFolderAwareEdit(subArgs, flags);
+      }
       case 'settings':
       case 'guide':
       case 'workspace':
       case 'plugin':
-      case 'profile':
+      case 'profile': {
+        const { handleProfileCommand } = await import('./commands/profile-command.js');
         return handleProfileCommand(command, subArgs, flags);
-      case 'studio':
+      }
+      case 'studio': {
+        const { handleStudioCommand } = await import('./commands/studio.js');
         return await handleStudioCommand(subArgs, flags, parseStudioEditArguments);
-      case 'project':
+      }
+      case 'project': {
+        const { handleProjectCommand } = await import('./commands/project-cmd.js');
         return await handleProjectCommand(subArgs, flags);
-      case 'graph':
+      }
+      case 'graph': {
+        const { handleSavedGraphCommand } = await import('./commands/saved-graph-cmd.js');
         return handleSavedGraphCommand(subArgs, flags);
-      case 'scene':
+      }
+      case 'scene': {
+        const { handleSceneCommand } = await import('./commands/scene-cmd.js');
         return await handleSceneCommand(subArgs, flags);
-      case 'workflow':
+      }
+      case 'workflow': {
+        const { handleWorkflowCommand } = await import('./commands/workflow-cmd.js');
         return handleWorkflowCommand(subArgs, flags);
-      case 'timeline':
-        if (subArgs[0] === 'query')
+      }
+      case 'timeline': {
+        if (subArgs[0] === 'query') {
+          const { handleFolderAwareTimelineQuery } =
+            await import('./commands/saved-timeline-query.js');
           return await handleFolderAwareTimelineQuery('timeline', subArgs.slice(1), flags);
+        }
+        const { handleTimelineCommand } = await import('./commands/timeline-cmd.js');
         return await handleTimelineCommand(subArgs, flags);
-      case 'track':
-        if (subArgs[0] === 'list')
+      }
+      case 'track': {
+        if (subArgs[0] === 'list') {
+          const { handleFolderAwareTimelineQuery } =
+            await import('./commands/saved-timeline-query.js');
           return await handleFolderAwareTimelineQuery('track', subArgs.slice(1), flags);
-        reportUsageError('track', 'Use track list --project <catalog-id>', flags.json);
+        }
+        if (subArgs[0] === 'create') {
+          const { handleTrackCreateCommand } = await import('./commands/edit-cmd.js');
+          return await handleTrackCreateCommand(subArgs.slice(1), flags);
+        }
+        reportUsageError(
+          'track',
+          'Use track list --project <catalog-id> or track create <visual|audio> <name> --project <catalog-id> [--track <id>]',
+          flags.json,
+        );
         return 2;
-      case 'worker':
+      }
+      case 'speech': {
+        const { handleSpeechCommand } = await import('./commands/speech-command.js');
+        return await handleSpeechCommand(subArgs, flags);
+      }
+      case 'worker': {
+        const { handleWorkerCommand } = await import('./commands/worker-cmd.js');
         return await handleWorkerCommand(subArgs, flags);
-      case 'render':
-        if (subArgs[0] === '_film-worker')
+      }
+      case 'render': {
+        if (subArgs[0] === '_film-worker') {
+          const { runFilmWorkerSubcommand } = await import('./commands/film-render.js');
           return await runFilmWorkerSubcommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'workprint')
+        }
+        if (subArgs[0] === 'workprint') {
+          const { handleRenderWorkprintCommand } = await import('./commands/film-render.js');
           return await handleRenderWorkprintCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'master')
+        }
+        if (subArgs[0] === 'master') {
+          const { handleRenderMasterCommand } = await import('./commands/film-render.js');
           return await handleRenderMasterCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'status')
+        }
+        if (subArgs[0] === 'status') {
+          const { handleRenderStatusCommand } = await import('./commands/film-render.js');
           return await handleRenderStatusCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'headless')
+        }
+        if (subArgs[0] === 'headless') {
           return await handleRenderHeadlessProjectCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'encode')
+        }
+        if (subArgs[0] === 'encode') {
+          const { handleRenderEncodeCommand } = await import('./commands/render-encode.js');
           return await handleRenderEncodeCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'cover') return await handleRenderCoverCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'gif') return await handleRenderGifCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'sequence')
+        }
+        if (subArgs[0] === 'cover') {
+          const { handleRenderCoverCommand } = await import('./commands/monitor-frame.js');
+          return await handleRenderCoverCommand(subArgs.slice(1), flags);
+        }
+        if (subArgs[0] === 'gif') {
+          const { handleRenderGifCommand } = await import('./commands/render-encode.js');
+          return await handleRenderGifCommand(subArgs.slice(1), flags);
+        }
+        if (subArgs[0] === 'sequence') {
+          const { handleRenderSequenceCommand } = await import('./commands/render-encode.js');
           return await handleRenderSequenceCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'bus') return await handleRenderBusCommand(subArgs.slice(1), flags);
-        if (subArgs[0] === 'storyboard')
+        }
+        if (subArgs[0] === 'bus') {
+          const { handleRenderBusCommand } = await import('./commands/render-encode.js');
+          return await handleRenderBusCommand(subArgs.slice(1), flags);
+        }
+        if (subArgs[0] === 'storyboard') {
+          const { handleRenderStoryboardCommand } = await import('./commands/storyboard-export.js');
           return await handleRenderStoryboardCommand(subArgs.slice(1), flags);
+        }
         return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);
-      case 'monitor':
+      }
+      case 'monitor': {
+        const { handleMonitorFrameCommand } = await import('./commands/monitor-frame.js');
         return await handleMonitorFrameCommand(subArgs, flags);
-      case 'verify':
+      }
+      case 'verify': {
+        const { handleVerifyExportCommand } = await import('./commands/verify-export-cmd.js');
         return await handleVerifyExportCommand(subArgs, flags);
-      case 'job':
+      }
+      case 'job': {
+        const { handleRenderJobCommand } = await import('./commands/render-jobs.js');
         return await handleRenderJobCommand(subArgs, flags);
-      case 'qc':
+      }
+      case 'qc': {
+        const { handleQcCommand } = await import('./commands/qc-cmd.js');
         return await handleQcCommand(subArgs, flags);
-      case 'benchmark':
+      }
+      case 'benchmark': {
+        const { handleBenchmarkCommand } = await import('./commands/benchmark-cmd.js');
         return await handleBenchmarkCommand(subArgs, flags);
-      case 'doctor':
+      }
+      case 'doctor': {
+        const { handleDoctorCommand } = await import('./commands/doctor-cmd.js');
         return await handleDoctorCommand(subArgs, flags);
-      case 'doctor-local':
+      }
+      case 'doctor-local': {
+        const { handleDoctorLocalCommand } = await import('./commands/doctor-local-cmd.js');
         return await handleDoctorLocalCommand(flags);
+      }
       case 'skills': {
         const { handleSkillsCommand } = await import('./commands/skills-cmd.js');
         return await handleSkillsCommand(subArgs, {

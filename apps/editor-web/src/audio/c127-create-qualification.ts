@@ -197,13 +197,14 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 export async function runC127CreateQualificationMatrix(): Promise<C127CreateQualificationResult> {
   // ---------------------------------------------------------------------------
-  // 1) 1A-01, 1A-03, 1A-04: Canonical 4-tool Create Hub + Typed Resolver + Retired Buckets
+  // 1) 1A-01, 1A-03, 1A-04: Canonical 5-tool Create Hub + Typed Resolver + Retired Buckets
   // ---------------------------------------------------------------------------
   const canonicalToolIds = CANONICAL_CREATE_TOOLS.map((t) => t.id);
   const defaultToolIsMedia =
     DEFAULT_CREATE_TOOL_ID === 'media' &&
-    canonicalToolIds.join(',') === 'media,templates,text,voices' &&
+    canonicalToolIds.join(',') === 'media,templates,text,voices,generate' &&
     isCanonicalCreateToolId('voices') &&
+    isCanonicalCreateToolId('generate') &&
     !isCanonicalCreateToolId('captions') &&
     !isCanonicalCreateToolId('audio');
 

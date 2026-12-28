@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -262,5 +270,309 @@ describe('local speech dispatch with owned runner processes', () => {
     expect(probe).not.toHaveBeenCalled();
     expect(existsSync(join(root, 'voice.wav'))).toBe(false);
     expectPrivateCleanup();
+  });
+
+  it('forwards safe local Chatterbox preset --name slugs without --asset and fails closed on missing or invalid presets', async () => {
+    const chatterboxScript = [
+      "const fs=require('node:fs');const a=process.argv;",
+      "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));",
+      "const o=a[a.indexOf('--output-dir')+1];",
+      "if(r.type!=='speech.synthesize'||r.sourcePath||r.referencePath||!r.voiceId)process.exit(7);",
+      `fs.writeFileSync(${JSON.stringify(join(root, 'runner-request.json'))},JSON.stringify(r));`,
+      `fs.writeFileSync(o+'/voice.wav',Buffer.from(${JSON.stringify(wav().toString('base64'))},'base64'));`,
+      "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'unavailable',words:[]}));",
+    ].join('');
+    const chatterboxAvailability: SpeechAvailability = {
+      synthesis: {
+        'chatterbox-fa': {
+          runner: {
+            command: process.execPath,
+            prefixArgs: ['-e', chatterboxScript, '--'],
+            ...(testPython ? { supervisorPython: testPython } : {}),
+          },
+          modelPath: join(root, 'chatterbox-fa'),
+          scriptPath: 'synthesize_chatterbox.py',
+        },
+        'chatterbox-en': {
+          runner: {
+            command: process.execPath,
+            prefixArgs: ['-e', chatterboxScript, '--'],
+            ...(testPython ? { supervisorPython: testPython } : {}),
+          },
+          modelPath: join(root, 'chatterbox-en'),
+          scriptPath: 'synthesize_chatterbox.py',
+        },
+      },
+    };
+
+    // Valid Persian preset without --asset succeeds and forwards voiceId
+    writeFileSync(join(root, 'fa.txt'), 'سلام دنیا');
+    const faPreset = await invoke(
+      {
+        language: 'fa-IR',
+        speechModel: 'chatterbox-fa',
+        name: 'hadi-persian',
+        textFile: join(root, 'fa.txt'),
+        output: join(root, 'fa-preset.wav'),
+      },
+      chatterboxAvailability,
+    );
+    expect(faPreset.exitCode).toBe(0);
+    expect(faPreset.records).toEqual([
+      expect.objectContaining({
+        operation: 'synthesize',
+        route: 'local-process',
+        language: 'fa-IR',
+        modelId: 'chatterbox-fa',
+        voiceId: 'hadi-persian',
+        output: join(root, 'fa-preset.wav'),
+      }),
+    ]);
+    expect(JSON.parse(readFileSync(join(root, 'runner-request.json'), 'utf8'))).toMatchObject({
+      modelId: 'chatterbox-fa',
+      language: 'fa-IR',
+      voiceId: 'hadi-persian',
+    });
+
+    // Valid English preset without --asset succeeds and forwards voiceId
+    const enPreset = await invoke(
+      {
+        language: 'en-US',
+        speechModel: 'chatterbox-en',
+        name: 'hadi-english',
+        output: join(root, 'en-preset.wav'),
+      },
+      chatterboxAvailability,
+    );
+    expect(enPreset.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(root, 'runner-request.json'), 'utf8'))).toMatchObject({
+      modelId: 'chatterbox-en',
+      language: 'en-US',
+      voiceId: 'hadi-english',
+    });
+
+    // Neither --asset nor --name still throws SOURCE_UNAVAILABLE for chatterbox-fa
+    const probe = vi.fn(() => chatterboxAvailability);
+    const noSource = await invoke(
+      {
+        language: 'fa-IR',
+        speechModel: 'chatterbox-fa',
+        textFile: join(root, 'fa.txt'),
+        output: join(root, 'missing-source.wav'),
+      },
+      chatterboxAvailability,
+      probe,
+    );
+    expect(noSource.exitCode).toBe(1);
+    expect(noSource.records).toEqual([
+      expect.objectContaining({ error: expect.objectContaining({ code: 'SOURCE_UNAVAILABLE' }) }),
+    ]);
+    expect(probe).not.toHaveBeenCalled();
+
+    // Invalid/traversal preset slugs fail closed before probing
+    for (const badName of [
+      '../escape',
+      '..',
+      'Hadi-Persian',
+      'hadi_persian',
+      '-bad',
+      'a'.repeat(65),
+    ]) {
+      const bad = await invoke(
+        {
+          language: 'fa-IR',
+          speechModel: 'chatterbox-fa',
+          name: badName,
+          textFile: join(root, 'fa.txt'),
+          output: join(root, 'bad-preset.wav'),
+        },
+        chatterboxAvailability,
+        probe,
+      );
+      expect(bad.exitCode).toBe(2);
+      expect(bad.records).toEqual([
+        expect.objectContaining({ error: expect.objectContaining({ code: 'USAGE' }) }),
+      ]);
+    }
+
+    // Combining --asset with --name fails closed
+    const combo = await invoke(
+      {
+        language: 'fa-IR',
+        speechModel: 'chatterbox-fa',
+        project: 'proj-1',
+        asset: 'asset-1',
+        name: 'hadi-persian',
+        textFile: join(root, 'fa.txt'),
+        output: join(root, 'combo.wav'),
+      },
+      chatterboxAvailability,
+      probe,
+    );
+    expect(combo.exitCode).toBe(2);
+    expect(combo.records).toEqual([
+      expect.objectContaining({ error: expect.objectContaining({ code: 'USAGE' }) }),
+    ]);
+
+    // Kokoro rejects preset --name
+    const kokoroPreset = await invoke(
+      {
+        language: 'en-US',
+        speechModel: 'kokoro-82m',
+        name: 'hadi-english',
+        output: join(root, 'kokoro-preset.wav'),
+      },
+      available(),
+      probe,
+    );
+    expect(kokoroPreset.exitCode).toBe(2);
+    expect(kokoroPreset.records).toEqual([
+      expect.objectContaining({ error: expect.objectContaining({ code: 'USAGE' }) }),
+    ]);
+    expect(probe).not.toHaveBeenCalled();
+    expectPrivateCleanup();
+  });
+
+  it('lists installed MIT voice presets with optional --language filter and rejects unsupported flags', async () => {
+    const presetsDir = join(root, 'presets');
+    mkdirSync(join(presetsDir, 'chatterbox-fa', 'hadi-persian'), { recursive: true });
+    mkdirSync(join(presetsDir, 'chatterbox-en', 'hadi-english'), { recursive: true });
+    writeFileSync(
+      join(presetsDir, 'chatterbox-fa', 'hadi-persian', 'reference_24k.wav'),
+      'fa-ref-wav',
+    );
+    writeFileSync(
+      join(presetsDir, 'chatterbox-en', 'hadi-english', 'reference_24k.wav'),
+      'en-ref-wav',
+    );
+    writeFileSync(
+      join(presetsDir, 'preset_manifest.json'),
+      JSON.stringify({
+        version: '1.0',
+        voices: [
+          {
+            id: 'hadi-persian',
+            label: 'Hadi Persian (Signature)',
+            modelId: 'chatterbox-fa',
+            language: 'fa-IR',
+            license: 'MIT',
+            commercialAllowed: true,
+            requiresReferenceAudio: false,
+            defaultExaggeration: 0.52,
+          },
+          {
+            id: 'hadi-english',
+            label: 'Hadi English (Signature)',
+            modelId: 'chatterbox-en',
+            language: 'en-US',
+            license: 'MIT',
+            commercialAllowed: true,
+            requiresReferenceAudio: false,
+            defaultExaggeration: 0.5,
+          },
+        ],
+      }),
+    );
+    vi.stubEnv('JOY_MEDIA_SPEECH_PRESETS_DIR', presetsDir);
+
+    const runPresets = async (
+      args: readonly string[],
+      extraFlags: Record<string, unknown> = {},
+    ) => {
+      const records: unknown[] = [];
+      const flags = {
+        ...parseStudioEditArguments([], []).flags,
+        json: true,
+        ...extraFlags,
+      };
+      const exitCode = await withStructuredCliOutput(
+        { diagnostics: false, emit: (record) => records.push(record) },
+        () => handleSpeechCommand(args, flags),
+      );
+      return { exitCode, records };
+    };
+
+    const all = await runPresets(['presets']);
+    expect(all.exitCode).toBe(0);
+    expect(all.records).toEqual([
+      {
+        schemaVersion: 1,
+        kind: 'speech-presets-list',
+        total: 2,
+        ready: 2,
+        voices: [
+          expect.objectContaining({
+            id: 'hadi-persian',
+            modelId: 'chatterbox-fa',
+            language: 'fa-IR',
+            license: 'MIT',
+            ready: true,
+          }),
+          expect.objectContaining({
+            id: 'hadi-english',
+            modelId: 'chatterbox-en',
+            language: 'en-US',
+            license: 'MIT',
+            ready: true,
+          }),
+        ],
+      },
+    ]);
+    expect(JSON.stringify(all.records)).not.toContain(presetsDir);
+
+    const faOnly = await runPresets(['presets'], { language: 'fa-IR' });
+    expect(faOnly.exitCode).toBe(0);
+    expect(faOnly.records).toEqual([
+      expect.objectContaining({
+        schemaVersion: 1,
+        kind: 'speech-presets-list',
+        total: 1,
+        ready: 1,
+        voices: [expect.objectContaining({ id: 'hadi-persian', language: 'fa-IR' })],
+      }),
+    ]);
+
+    const enOnly = await runPresets(['presets'], { language: 'en-US' });
+    expect(enOnly.exitCode).toBe(0);
+    expect(enOnly.records).toEqual([
+      expect.objectContaining({
+        schemaVersion: 1,
+        kind: 'speech-presets-list',
+        total: 1,
+        ready: 1,
+        voices: [expect.objectContaining({ id: 'hadi-english', language: 'en-US' })],
+      }),
+    ]);
+
+    const status = await runPresets(['status']);
+    expect(status.exitCode).toBe(0);
+    expect(status.records).toEqual([
+      expect.objectContaining({
+        schemaVersion: 1,
+        kind: 'speech-capability-status',
+        presets: expect.objectContaining({ total: 2, ready: 2 }),
+      }),
+    ]);
+    expect(JSON.stringify(status.records)).not.toContain(presetsDir);
+
+    // Reject invalid language, extra positional args, and mutation flags with exit code 2
+    for (const [args, extraFlags] of [
+      [['presets'], { language: 'fr-FR' }],
+      [['presets', 'extra'], {}],
+      [['presets'], { output: join(root, 'out.wav') }],
+      [['presets'], { project: 'proj-1' }],
+      [['presets'], { consent: true }],
+      [['presets'], { name: 'hadi-persian' }],
+    ] as const) {
+      const bad = await runPresets(args, extraFlags);
+      expect(bad.exitCode).toBe(2);
+      expect(bad.records).toEqual([
+        expect.objectContaining({
+          schemaVersion: 1,
+          kind: 'speech-presets-list-error',
+          error: expect.objectContaining({ code: 'USAGE' }),
+        }),
+      ]);
+    }
   });
 });

@@ -159,7 +159,7 @@ function makeAdapter(
 }
 
 function makeMcp(): PersonalMcpService {
-  const accounts: Record<PersonalMcpProviderId, BoundPersonalAccountRecord> = {
+  const accounts: Partial<Record<PersonalMcpProviderId, BoundPersonalAccountRecord>> = {
     runway: {
       accountRefId: 'pa_runway_acct1',
       providerId: 'runway',
@@ -240,6 +240,7 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
         durationSeconds: 5,
         quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
         estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+        blocksCharge: false,
         approvalDigest: quoted.approvalDigest,
       }),
     ).rejects.toThrow(/Approval digest mismatch/i);
@@ -258,6 +259,7 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
         durationSeconds: 5,
         quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
         estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+        blocksCharge: false,
         approvalDigest: quoted.approvalDigest,
       },
       { awaitCompletion: true },
@@ -284,6 +286,7 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
       durationSeconds: 5,
       quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
       estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+      blocksCharge: false,
       approvalDigest: quoted.approvalDigest,
     });
     expect(dup.durableJobId).toBe(finished.durableJobId);
@@ -344,6 +347,7 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
       prompt: rq.prompt,
       quoteId: rq.quote.known ? rq.quote.quoteId : undefined,
       estimatedCredits: rq.quote.known ? rq.quote.estimatedCredits : undefined,
+      blocksCharge: false,
       approvalDigest: rq.approvalDigest,
     });
     expect(uncertain.phase).toBe('uncertain-send');
@@ -374,10 +378,459 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
       prompt: kq.prompt,
       quoteId: kq.quote.known ? kq.quote.quoteId : undefined,
       estimatedCredits: kq.quote.known ? kq.quote.estimatedCredits : undefined,
+      blocksCharge: false,
       approvalDigest: kq.approvalDigest,
     });
     const stopped = await orch.cancelOrStop(kJob.durableJobId, 'cancel');
     expect(stopped.lifecycle.cancellationState).toBe('stop-tracking');
     expect(stopped.lifecycle.impliesRefund).toBe(false);
+  });
+
+  it('runs 0-credit local WanGP jobs without OAuth, bypasses paid-credit block, coordinates GPU handoff restore once, and imports via probeMedia', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-wgp-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    const runway = makeAdapter('runway');
+    const kling = makeAdapter('kling');
+    const wangp = makeAdapter('wangp', {
+      quote: vi.fn(async (req) => ({
+        status: 'succeeded' as const,
+        data: {
+          known: true as const,
+          quoteId: 'q_wangp_local',
+          accountRefId: req.accountRefId,
+          connectionGeneration: req.connectionGeneration,
+          estimatedCredits: 0,
+          upperBoundCredits: 0,
+          unitLabel: 'local GPU (0 credits)',
+          quotedAt: '2026-12-28T00:00:00.000Z',
+          blocksCharge: false as const,
+          pricingSource: 'free-local' as const,
+        },
+      })),
+    });
+
+    const events: string[] = [];
+    const restoreFn = vi.fn(async () => {
+      events.push('gpu-restore');
+    });
+    const prepareFn = vi.fn(async () => {
+      events.push('gpu-prepare');
+      return restoreFn;
+    });
+
+    const origSubmit = wangp.submit;
+    const wrappedWangp: PersonalMcpGenerationAdapter = {
+      ...wangp,
+      submit: vi.fn(async (req) => {
+        events.push('wangp-submit');
+        return origSubmit(req);
+      }),
+    };
+
+    const probeMedia = vi.fn(async () => ({
+      ok: true as const,
+      width: 720,
+      height: 1280,
+      durationSec: 4,
+    }));
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling, wangp: wrappedWangp },
+      probeMedia,
+      localGpuHandoff: { prepareForVisualGeneration: prepareFn },
+      defaultLibraryRoot: () => rootDir,
+      pollIntervalMsOverride: 1,
+    });
+
+    const quoted = await orch.quote({
+      projectId: 'proj-local',
+      approvedRootId: rootDir,
+      providerId: 'wangp',
+      modelId: 'wan22_i2v_14b',
+      mediaKind: 'video',
+      prompt: 'Rain on neon glass',
+      aspectRatio: '9:16',
+      seed: 7,
+      startImageRef: 'opaque_start_ref_1',
+    });
+    expect(quoted.accountRefId).toBe('local_wangp');
+    expect(quoted.quote.known && quoted.quote.estimatedCredits).toBe(0);
+
+    const finished = await orch.submitApproved(
+      {
+        durableJobId: quoted.durableJobId,
+        projectId: 'proj-local',
+        approvedRootId: rootDir,
+        providerId: 'wangp',
+        accountRefId: quoted.accountRefId,
+        connectionGeneration: quoted.connectionGeneration,
+        modelId: quoted.modelId,
+        mediaKind: quoted.mediaKind,
+        prompt: quoted.prompt,
+        aspectRatio: quoted.aspectRatio,
+        seed: quoted.seed,
+        startImageRef: quoted.startImageRef,
+        quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+        estimatedCredits: 0,
+        pricingSource: 'free-local',
+        blocksCharge: false,
+        approvalDigest: quoted.approvalDigest,
+      },
+      { awaitCompletion: true },
+    );
+
+    expect(finished.phase).toBe('completed');
+    expect(finished.unitLabel).toBe('local GPU (0 credits)');
+    expect(finished.importedOutputs).toHaveLength(1);
+    expect(probeMedia).toHaveBeenCalledTimes(1);
+    expect(prepareFn).toHaveBeenCalledTimes(1);
+    expect(restoreFn).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['gpu-prepare', 'wangp-submit', 'gpu-restore']);
+
+    // Paid Runway submission with blocksCharge: true MUST still be refused fail-closed!
+    await expect(
+      orch.submitApproved({
+        durableJobId: 'pajob_paid_blocked',
+        projectId: 'proj-1',
+        approvedRootId: rootDir,
+        providerId: 'runway',
+        accountRefId: 'pa_runway_acct1',
+        connectionGeneration: 1,
+        modelId: 'gen4_turbo',
+        mediaKind: 'video',
+        prompt: 'Paid clip',
+        blocksCharge: true,
+        approvalDigest: 'a'.repeat(64),
+      }),
+    ).rejects.toThrow(/blocksCharge|blocks charge/i);
+  });
+
+  it('PA-Q fail-closed: rejects unquoted, unknown-price, omitted/spoofed blocksCharge, tampered extended params, and expired quotes for Runway/Kling', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-paq-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    let clockMs = Date.parse('2026-12-28T00:00:00.000Z');
+    const runway = makeAdapter('runway');
+    const kling = makeAdapter('kling', {
+      quote: vi.fn(async (req) => ({
+        status: 'succeeded' as const,
+        data: {
+          known: false as const,
+          accountRefId: req.accountRefId,
+          connectionGeneration: req.connectionGeneration,
+          reason: 'Price unavailable',
+          blocksCharge: true as const,
+        },
+      })),
+    });
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+      pollIntervalMsOverride: 1,
+      now: () => clockMs,
+    });
+
+    const { computeGenerationApprovalDigest } = await import('./durable-job-queue.js');
+
+    // 1. Unquoted Runway submission (even with a valid self-computed digest) MUST be rejected!
+    const forgedDigest = computeGenerationApprovalDigest({
+      durableJobId: 'pajob_unquoted',
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      accountRefId: 'pa_runway_acct1',
+      connectionGeneration: 1,
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Forged unquoted call',
+      opaqueInputAssetRefs: [],
+      quantity: 1,
+      quoteId: 'q_fake',
+      estimatedCredits: 0,
+    });
+    await expect(
+      orch.submitApproved({
+        durableJobId: 'pajob_unquoted',
+        projectId: 'proj-1',
+        approvedRootId: rootDir,
+        providerId: 'runway',
+        accountRefId: 'pa_runway_acct1',
+        connectionGeneration: 1,
+        modelId: 'gen4_turbo',
+        mediaKind: 'video',
+        prompt: 'Forged unquoted call',
+        quoteId: 'q_fake',
+        estimatedCredits: 0,
+        blocksCharge: false,
+        approvalDigest: forgedDigest,
+      }),
+    ).rejects.toThrow(/missing or expired Main-issued quote/i);
+
+    // 2. Unknown-price Kling quote MUST be rejected even with matching approvalDigest!
+    const unknownKling = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'kling',
+      modelId: 'kling-v2-1',
+      mediaKind: 'video',
+      prompt: 'Unknown price Kling',
+    });
+    await expect(
+      orch.submitApproved({
+        durableJobId: unknownKling.durableJobId,
+        projectId: 'proj-1',
+        approvedRootId: unknownKling.approvedRootId,
+        providerId: 'kling',
+        accountRefId: unknownKling.accountRefId,
+        connectionGeneration: unknownKling.connectionGeneration,
+        modelId: unknownKling.modelId,
+        mediaKind: unknownKling.mediaKind,
+        prompt: unknownKling.prompt,
+        blocksCharge: false,
+        approvalDigest: unknownKling.approvalDigest,
+      }),
+    ).rejects.toThrow(/does not authorize charge/i);
+
+    // 3. Omitted blocksCharge on a valid Runway quote MUST be rejected!
+    const rq = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: rootDir,
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Valid quote',
+      resolution: '1280x720',
+      fps: 24,
+      seed: 42,
+      steps: 20,
+      templateId: 'tpl_a',
+      negativePrompt: 'blur',
+      loraPreset: 'cinematic:0.5',
+    });
+    await expect(
+      orch.submitApproved({
+        durableJobId: rq.durableJobId,
+        projectId: 'proj-1',
+        approvedRootId: rq.approvedRootId,
+        providerId: 'runway',
+        accountRefId: rq.accountRefId,
+        connectionGeneration: rq.connectionGeneration,
+        modelId: rq.modelId,
+        mediaKind: rq.mediaKind,
+        prompt: rq.prompt,
+        resolution: '1280x720',
+        fps: 24,
+        seed: 42,
+        steps: 20,
+        templateId: 'tpl_a',
+        negativePrompt: 'blur',
+        loraPreset: 'cinematic:0.5',
+        quoteId: rq.quote.known ? rq.quote.quoteId : undefined,
+        estimatedCredits: rq.quote.known ? rq.quote.estimatedCredits : undefined,
+        approvalDigest: rq.approvalDigest,
+      }),
+    ).rejects.toThrow(/blocksCharge=false/i);
+
+    // 4. Tampering with extended params (e.g. seed) MUST fail digest verification!
+    await expect(
+      orch.submitApproved({
+        durableJobId: rq.durableJobId,
+        projectId: 'proj-1',
+        approvedRootId: rq.approvedRootId,
+        providerId: 'runway',
+        accountRefId: rq.accountRefId,
+        connectionGeneration: rq.connectionGeneration,
+        modelId: rq.modelId,
+        mediaKind: rq.mediaKind,
+        prompt: rq.prompt,
+        resolution: '1280x720',
+        fps: 24,
+        seed: 99,
+        steps: 20,
+        templateId: 'tpl_a',
+        negativePrompt: 'blur',
+        loraPreset: 'cinematic:0.5',
+        quoteId: rq.quote.known ? rq.quote.quoteId : undefined,
+        estimatedCredits: rq.quote.known ? rq.quote.estimatedCredits : undefined,
+        blocksCharge: false,
+        approvalDigest: rq.approvalDigest,
+      }),
+    ).rejects.toThrow(/Approval digest mismatch/i);
+
+    // 5. Expired quote (> 15 min) MUST be rejected!
+    clockMs += 16 * 60 * 1000;
+    await expect(
+      orch.submitApproved({
+        durableJobId: rq.durableJobId,
+        projectId: 'proj-1',
+        approvedRootId: rq.approvedRootId,
+        providerId: 'runway',
+        accountRefId: rq.accountRefId,
+        connectionGeneration: rq.connectionGeneration,
+        modelId: rq.modelId,
+        mediaKind: rq.mediaKind,
+        prompt: rq.prompt,
+        resolution: '1280x720',
+        fps: 24,
+        seed: 42,
+        steps: 20,
+        templateId: 'tpl_a',
+        negativePrompt: 'blur',
+        loraPreset: 'cinematic:0.5',
+        quoteId: rq.quote.known ? rq.quote.quoteId : undefined,
+        estimatedCredits: rq.quote.known ? rq.quote.estimatedCredits : undefined,
+        blocksCharge: false,
+        approvalDigest: rq.approvalDigest,
+      }),
+    ).rejects.toThrow(/missing or expired Main-issued quote/i);
+  });
+
+  it('enforces local-only privacy mode: blocks remote Runway/Kling and LAN WanGP, allows loopback WanGP', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-local-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    let wanGpUrl = 'http://192.168.1.50:7866/mcp';
+    let allowLan = true;
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: {
+        runway: makeAdapter('runway'),
+        kling: makeAdapter('kling'),
+        wangp: makeAdapter('wangp'),
+      },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+      isLocalOnly: () => true,
+      getWanGpEndpoint: () => ({ mcpUrl: wanGpUrl, allowLan }),
+    });
+
+    await expect(orch.discover('runway')).rejects.toThrow(/Local-only privacy mode/i);
+    await expect(orch.discover('kling')).rejects.toThrow(/Local-only privacy mode/i);
+    await expect(orch.discover('wangp')).rejects.toThrow(/loopback WanGP/i);
+
+    wanGpUrl = 'http://127.0.0.1:7866/mcp';
+    allowLan = false;
+    const snap = await orch.discover('wangp');
+    expect(snap.providerId).toBe('wangp');
+  });
+
+  it('rejects UNC, arbitrary absolute, and .joyproj approvedRootId values without creating directories', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-root-'));
+    const unapprovedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-unapproved-'));
+    tempDirs.push(rootDir, unapprovedDir);
+    const db = createMemorySettingsDb(rootDir);
+    const runway = makeAdapter('runway');
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling: makeAdapter('kling') },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+    });
+
+    const badRoots = [
+      '\\\\attacker\\share\\evil',
+      '//attacker/share/evil',
+      unapprovedDir,
+      path.join(rootDir, 'demo.joyproj'),
+    ];
+    for (const badRoot of badRoots) {
+      await expect(
+        orch.quote({
+          projectId: 'proj-1',
+          approvedRootId: badRoot,
+          providerId: 'runway',
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'Should be refused',
+        }),
+      ).rejects.toThrow(/unapproved generation output root/i);
+    }
+    expect(runway.quote).not.toHaveBeenCalled();
+    await expect(fs.stat(path.join(unapprovedDir, 'generated'))).rejects.toThrow();
+
+    // Omitted or 'default' approvedRootId resolves to defaultLibraryRoot()
+    const okQuote = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: 'default',
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Allowed default root',
+    });
+    expect(okQuote.approvedRootId).toBe(rootDir);
+  });
+
+  it('enforces local-only privacy mode inside cancelOrStop before remote cancel calls', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-cancel-local-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    let localOnly = false;
+    const runway = makeAdapter('runway', {
+      poll: vi.fn(async (req) => ({
+        status: 'succeeded' as const,
+        data: {
+          durableJobId: req.durableJobId,
+          providerTaskRef: req.providerTaskRef,
+          remoteState: 'running' as const,
+          progressPercent: 10,
+        },
+      })),
+    });
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling: makeAdapter('kling') },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+      isLocalOnly: () => localOnly,
+      pollIntervalMsOverride: 5_000,
+    });
+
+    const quoted = await orch.quote({
+      projectId: 'proj-1',
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Running remote job',
+    });
+    const job = await orch.submitApproved({
+      durableJobId: quoted.durableJobId,
+      projectId: 'proj-1',
+      approvedRootId: quoted.approvedRootId,
+      providerId: 'runway',
+      accountRefId: quoted.accountRefId,
+      connectionGeneration: quoted.connectionGeneration,
+      modelId: quoted.modelId,
+      mediaKind: quoted.mediaKind,
+      prompt: quoted.prompt,
+      quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+      estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+      blocksCharge: false,
+      approvalDigest: quoted.approvalDigest,
+    });
+    expect(job.providerTaskRef).toBeTruthy();
+
+    localOnly = true;
+    await expect(orch.cancelOrStop(job.durableJobId, 'cancel')).rejects.toThrow(
+      /Local-only privacy mode/i,
+    );
+    expect(runway.cancel).not.toHaveBeenCalled();
+
+    // Local stop-tracking remains permitted without contacting the remote provider
+    const stopped = await orch.cancelOrStop(job.durableJobId, 'stop-tracking');
+    expect(stopped.lifecycle.cancellationState).toBe('stop-tracking');
+    expect(runway.cancel).not.toHaveBeenCalled();
   });
 });

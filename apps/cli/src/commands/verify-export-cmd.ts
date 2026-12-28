@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
@@ -13,7 +14,8 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { basename, extname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, delimiter, extname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { CliFlags } from '../cli.js';
 import {
@@ -24,6 +26,7 @@ import { emitStructuredCliValue, logError, logSuccess, printJson } from '../util
 
 const MAX_RESULT_BYTES = 128 * 1024;
 const VERIFY_DIR_PREFIX = 'joy-verify-export-';
+const execFileAsync = promisify(execFile);
 
 interface InputDigest {
   readonly bytes: number;
@@ -93,7 +96,7 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
         `The ${containerName} file could not be opened.`,
       );
     const before = await digestInput(inputPath, signal, true);
-    const runtime = resolveRuntime();
+    const runtime = resolveWindowsRenderRuntime(import.meta.url);
     const directory = await mkdtemp(join(tmpdir(), VERIFY_DIR_PREFIX));
     try {
       // Decode a private snapshot so a same-size file replacement during range reads
@@ -113,15 +116,28 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
           'input_changed',
           `The ${containerName} file changed before verification.`,
         );
-      const requestPath = join(directory, 'request.json');
-      await writeFile(
-        requestPath,
-        JSON.stringify({ version: 1, kind: 'verify-export', inputPath: snapshotPath }),
-        { flag: 'wx' },
-      );
       emitStructuredCliValue({ type: 'verifying' });
-      const exit = await runRenderer(runtime, requestPath, signal);
-      const result = await readResult(join(directory, 'result.json'), exit);
+      let result: Record<string, unknown>;
+      if (runtime !== undefined) {
+        const requestPath = join(directory, 'request.json');
+        await writeFile(
+          requestPath,
+          JSON.stringify({ version: 1, kind: 'verify-export', inputPath: snapshotPath }),
+          { flag: 'wx' },
+        );
+        const exit = await runRenderer(runtime, requestPath, signal);
+        result = await readResult(join(directory, 'result.json'), exit);
+      } else {
+        // BUG-P13-JC-15: Allow standalone CLI invocations (`node joy-media-bundle.mjs verify export`)
+        // to verify MP4/MOV exports independently via ffprobe + full ffmpeg decode without
+        // requiring the packaged Electron renderer binary.
+        const fallbackVerification = await verifyExportWithFfprobeFfmpeg(
+          snapshotPath,
+          inputExtension === '.mov' ? 'mov' : 'mp4',
+          signal,
+        );
+        result = { version: 1, kind: 'verified-export', verification: fallbackVerification };
+      }
       const after = await digestInput(inputPath, signal);
       const snapshotAfter = await digestInput(snapshotPath, signal);
       if (!sameInput(before, after) || !sameInput(snapshot, snapshotAfter))
@@ -567,14 +583,177 @@ function isPositiveNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-function resolveRuntime(): WindowsRenderRuntime {
-  const runtime = resolveWindowsRenderRuntime(import.meta.url);
-  if (runtime === undefined)
+function parseFraction(raw: unknown): number {
+  if (typeof raw !== 'string') return 0;
+  const [numStr, denStr] = raw.split('/');
+  const num = Number(numStr);
+  const den = denStr === undefined ? 1 : Number(denStr);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den <= 0) return 0;
+  return num / den;
+}
+
+function resolveExecutableOnPath(command: 'ffmpeg' | 'ffprobe'): string | undefined {
+  const pathEnv = process.env['PATH'] ?? process.env['Path'] ?? '';
+  const suffixes = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const rawDir of pathEnv.split(delimiter)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/gu, '');
+    if (!dir || dir === '.' || dir === '.\\') continue;
+    for (const suffix of suffixes) {
+      const candidate = join(dir, `${command}${suffix}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+async function verifyExportWithFfprobeFfmpeg(
+  snapshotPath: string,
+  container: 'mp4' | 'mov',
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  signal?.throwIfAborted();
+  const ffprobeBin = resolveExecutableOnPath('ffprobe');
+  const ffmpegBin = resolveExecutableOnPath('ffmpeg');
+  if (ffprobeBin === undefined || ffmpegBin === undefined) {
     throw new VerifyExportError(
       'renderer_unavailable',
-      'The renderer is unavailable. Run export verification from a supported JOY Media package.',
+      'The renderer is unavailable and ffmpeg/ffprobe were not found on PATH. Run export verification from a supported JOY Media package or install ffmpeg/ffprobe.',
     );
-  return runtime;
+  }
+  let probeStdout: string;
+  try {
+    const res = await execFileAsync(
+      ffprobeBin,
+      [
+        '-v',
+        'error',
+        '-print_format',
+        'json',
+        '-show_format',
+        '-show_streams',
+        '-count_frames',
+        snapshotPath,
+      ],
+      {
+        encoding: 'utf8',
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: 120_000,
+        windowsHide: true,
+        ...(signal !== undefined ? { signal } : {}),
+      },
+    );
+    probeStdout = res.stdout;
+  } catch {
+    throw new VerifyExportError('decode_failed', 'ffprobe could not inspect the exported media.');
+  }
+
+  // Full software decode check via ffmpeg -v error -f null -
+  try {
+    const decodeRes = await execFileAsync(
+      ffmpegBin,
+      ['-v', 'error', '-i', snapshotPath, '-f', 'null', '-'],
+      {
+        encoding: 'utf8',
+        maxBuffer: 2 * 1024 * 1024,
+        timeout: 180_000,
+        windowsHide: true,
+        ...(signal !== undefined ? { signal } : {}),
+      },
+    );
+    if (decodeRes.stderr.trim().length > 0) {
+      throw new VerifyExportError(
+        'decode_failed',
+        `Export decode errors detected: ${cleanMessage(decodeRes.stderr.trim())}`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof VerifyExportError) throw error;
+    throw new VerifyExportError('decode_failed', 'The exported media could not be fully decoded.');
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(probeStdout) as Record<string, unknown>;
+  } catch {
+    throw new VerifyExportError('invalid_report', 'ffprobe returned unreadable JSON.');
+  }
+
+  const format = isRecord(parsed['format']) ? parsed['format'] : {};
+  const streams = Array.isArray(parsed['streams'])
+    ? (parsed['streams'].filter(isRecord) as Record<string, unknown>[])
+    : [];
+
+  const durationSec = Number(format['duration'] ?? 0);
+  const durationUs = Math.max(1, Math.round(durationSec * 1_000_000));
+  const videoTracks: Record<string, unknown>[] = [];
+  const audioTracks: Record<string, unknown>[] = [];
+  let decodedVideoFrames = 0;
+  let decodedAudioFrames = 0;
+
+  for (const stream of streams) {
+    if (stream['codec_type'] === 'video') {
+      const width = Number(stream['width'] ?? 0);
+      const height = Number(stream['height'] ?? 0);
+      const frames = Number(stream['nb_read_frames'] ?? stream['nb_frames'] ?? 0);
+      const fps =
+        parseFraction(stream['avg_frame_rate']) || parseFraction(stream['r_frame_rate']) || 30;
+      const pixFmt = String(stream['pix_fmt'] ?? '');
+      const codecTag = String(stream['codec_tag_string'] ?? '');
+      if (width > 0 && height > 0 && frames > 0) {
+        decodedVideoFrames += frames;
+        videoTracks.push({
+          codec: String(stream['codec_name'] ?? 'unknown'),
+          width,
+          height,
+          decodedFrames: frames,
+          frameRate: fps,
+          firstDecodedFrame: { width, height },
+          ...(container === 'mov'
+            ? {
+                codecTag,
+                pixelFormat: pixFmt,
+                alphaDecoded: /(?:yuva|rgba|bgra|argb)/iu.test(pixFmt),
+              }
+            : {}),
+        });
+      }
+    } else if (stream['codec_type'] === 'audio') {
+      const sampleRate = Number(stream['sample_rate'] ?? 0);
+      const channels = Number(stream['channels'] ?? 0);
+      const frames = Number(stream['nb_read_frames'] ?? stream['nb_frames'] ?? 0);
+      if (!Number.isSafeInteger(frames) || frames <= 0) {
+        throw new VerifyExportError(
+          'decode_failed',
+          'Audio stream decoded 0 frames and failed verification.',
+        );
+      }
+      if (sampleRate > 0 && channels > 0) {
+        decodedAudioFrames += frames;
+        audioTracks.push({
+          codec: String(stream['codec_name'] ?? 'unknown'),
+          sampleRate,
+          channels,
+          decodedFrames: frames,
+        });
+      }
+    }
+  }
+
+  if (videoTracks.length === 0 || decodedVideoFrames <= 0) {
+    throw new VerifyExportError('decode_failed', 'No decodable video stream found in export.');
+  }
+
+  return {
+    backend: 'ffprobe-ffmpeg',
+    container,
+    durationUs,
+    videoTrackCount: videoTracks.length,
+    decodedVideoFrames,
+    videoTracks,
+    audioTrackCount: audioTracks.length,
+    decodedAudioFrames,
+    audioTracks,
+  };
 }
 
 async function runRenderer(

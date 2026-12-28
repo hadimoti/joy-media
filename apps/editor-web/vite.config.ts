@@ -48,7 +48,13 @@ function editorChunk(id: string): string | undefined {
   // The timeline is a self-contained Dockview panel with its own interaction
   // and editing-command surface. Keeping it independently cacheable avoids
   // making every editor-shell release invalidate the main entry chunk.
-  if (moduleId.includes('/apps/editor-web/src/TimelinePanel')) return 'joy-timeline';
+  if (
+    moduleId.includes('/apps/editor-web/src/TimelinePanel') ||
+    /\/apps\/editor-web\/src\/(TimelineRuler\.(?:tsx|css)|TimelineCanvas\.tsx|timeline-ruler-scale\.ts)(?:\?|$)/.test(
+      moduleId,
+    )
+  )
+    return 'joy-timeline';
   // The shell and lazy overlay share presence state and geometry. Keep this
   // dependency one-way so the registry never pulls panel code into the entry.
   if (
@@ -60,6 +66,13 @@ function editorChunk(id: string): string | undefined {
     return 'joy-presence';
   // Keep the worker bridge and shared geometry independent of panel modules
   // that consume Monitor utilities (Color, Audio and Inspector).
+  if (
+    /\/apps\/editor-web\/src\/(monitor\/MonitorAgentStage|joy-agent\/acp-monitor-stage-model)\.[jt]sx?$/.test(
+      moduleId,
+    ) ||
+    moduleId.endsWith('/apps/editor-web/src/monitor/MonitorAgentStage.css')
+  )
+    return 'joy-monitor-stage';
   if (
     /\/apps\/editor-web\/src\/monitor\/(monitor-pixi-[^/]+|monitor-transform-maths|monitor-view-state)\.ts$/.test(
       moduleId,
@@ -80,9 +93,11 @@ function editorChunk(id: string): string | undefined {
   if (
     moduleId.endsWith('/apps/editor-web/src/icon-assets.ts') ||
     moduleId.endsWith('/apps/editor-web/src/focus-modality.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/overlay-scrollbars.ts') ||
     moduleId.endsWith('/apps/editor-web/src/destination-routing.ts') ||
     moduleId.endsWith('/apps/editor-web/src/feature-architecture.ts') ||
-    moduleId.endsWith('/apps/editor-web/src/workspace.ts')
+    moduleId.endsWith('/apps/editor-web/src/workspace.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/custom-endpoint-acknowledgement.ts')
   )
     return 'joy-platform';
 
@@ -97,16 +112,46 @@ function editorChunk(id: string): string | undefined {
   if (/\/apps\/editor-web\/src\/export-(history|final-verification)\.ts$/.test(moduleId)) {
     return 'joy-export-history';
   }
+  // Project head client, lifecycle, paired-title client, and saved-project font
+  // loaders are pure persistence/platform leaves with no React or panel deps;
+  // keep them out of the entry chunk to protect the 640 KiB budget.
+  if (
+    /\/apps\/editor-web\/src\/(project-head-(client|lifecycle)|paired-title-client|saved-project-fonts|folder-project-font|project-font-registration)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-project-head';
+  }
   if (
     moduleId.endsWith('/apps/editor-web/src/icons.tsx') ||
     moduleId.endsWith('/apps/editor-web/src/AppDialogs.tsx') ||
     moduleId.endsWith('/apps/editor-web/src/components/AccessibleSelect.tsx') ||
-    moduleId.endsWith('/apps/editor-web/src/SlidingTabFrame.tsx')
+    moduleId.endsWith('/apps/editor-web/src/SlidingTabFrame.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/local-runtime-registry.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/settings-routes.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/settings-labels.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/provider-labels.ts')
   ) {
     return 'joy-ui-primitives';
   }
   if (moduleId.endsWith('/apps/editor-web/src/ExportDialog.tsx')) {
     return 'joy-export-dialog';
+  }
+  // Keep settings, sign-in, runtime, and local generation dialogs out of the
+  // main entry chunk so editor-*.js stays comfortably below the 640 KiB cap.
+  if (
+    /\/apps\/editor-web\/src\/(?:settings\/)?(?:UnifiedSettingsDialog|JoyAgentSettingsDialog|LocalBridgesSection|LocalRuntimesSection|PersonalGenerationStudio|PersonalProviderAccountPanel|ProviderSignInPanel(?:\.hub)?|AgentSlotsSection|GenerationApprovalDialog)\.(?:[jt]sx?|css)(?:\?|$)/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-settings';
+  }
+  if (
+    /\/apps\/editor-web\/src\/(preview-video-decoder-pool|preview-media-seek|preview-video-sync)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-preview-media';
   }
 
   // Keep the large Dockview panel implementations out of the application
@@ -125,11 +170,23 @@ function editorChunk(id: string): string | undefined {
   ) {
     return 'joy-agent-ui';
   }
+  // Shared non-UI agent/compiler/staging leaves keep joy-agent-session,
+  // joy-panels-agent, and joy-agent-looks acyclic (no Rollup circular chunks).
+  if (
+    /\/apps\/editor-web\/src\/(?:agent-policy-settings|joy-code-compound-runner|joy-code-compound-compiler|joy-code-timeline-compiler)\.ts$/.test(
+      moduleId,
+    ) ||
+    /\/apps\/editor-web\/src\/joy-agent\/(?:prepared-change-store|prepared-apply-outcome|tool-bridge|look-tool-bridge|bounded-tool-loop|host-rpc|context-snapshot|resume-context|scene-facts|conversation-entity-references|observation-transfer-port-protocol)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-agent-core';
+  }
   if (/\/apps\/editor-web\/src\/joy-agent\/(look-|living-look-)/.test(moduleId)) {
     return 'joy-agent-looks';
   }
   if (
-    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|resume-context|conversation-turn|channel-bridge)\.ts$/.test(
+    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|conversation-turn|channel-bridge|live-head-refresh|engine-client)\.ts$/.test(
       moduleId,
     )
   ) {
@@ -148,7 +205,6 @@ function editorChunk(id: string): string | undefined {
       'AssetLibraryPanel',
       'AudioPanel',
       'MotionPanel',
-      'ColorPanel',
       'EffectsPanel',
       'TransitionsPanel',
     ].some((panel) => moduleId.includes(`/apps/editor-web/src/${panel}`)) ||
@@ -163,6 +219,10 @@ function editorChunk(id: string): string | undefined {
       'MaskInspector',
       'TextPanel',
       'ProjectLibrary',
+      'StoryboardEditor',
+      'Scene3DPanel',
+      'CameraPanel',
+      'TemplatesPanel',
     ].some((panel) => moduleId.includes(`/apps/editor-web/src/${panel}`))
   )
     return 'joy-panels-media';

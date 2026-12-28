@@ -91,6 +91,7 @@ const ADJUST_RANGES = [
 
 interface ColorPanelProps {
   readonly title?: string;
+  readonly embedded?: boolean;
   readonly project: JoyProjectV1;
   readonly onChange: (next: JoyProjectV1) => void;
   readonly onDispatch?: (transaction: VisualObjectTransaction) => void;
@@ -142,6 +143,7 @@ function scopesWindowViewport(): ViewportSize | undefined {
 
 export function ColorPanel({
   title = 'Color',
+  embedded = false,
   project,
   onChange,
   onDispatch,
@@ -158,6 +160,16 @@ export function ColorPanel({
   // composition graph, so validating against it would disable Clip mode.
   const clipAvailable = selectedClipId !== undefined;
   const [target, setTarget] = useState<'clip' | 'output'>(clipAvailable ? 'clip' : 'output');
+  const prevClipAvailableRef = useRef(clipAvailable);
+  useEffect(() => {
+    const wasAvailable = prevClipAvailableRef.current;
+    prevClipAvailableRef.current = clipAvailable;
+    if (!wasAvailable && clipAvailable) {
+      setTarget('clip');
+    } else if (embedded && !clipAvailable) {
+      setTarget('output');
+    }
+  }, [clipAvailable, embedded]);
   const [tab, setTab] = useState<TabId>('adjust');
   const editorContext = useContext(EditorPanelContext);
   const showToast = editorContext?.showToast;
@@ -575,8 +587,9 @@ export function ColorPanel({
   return (
     <PanelShell
       title={title}
+      panelId="color"
       iconUrl={panelTabIconUrl('color')}
-      className="color-panel"
+      className={embedded ? 'color-panel color-panel--embedded' : 'color-panel'}
       tabs={TABS}
       activeTab={tab}
       onTabChange={(id) => setTab(id as TabId)}
@@ -1074,14 +1087,14 @@ function ScopeTypeButtons({
   );
 }
 
-const SCOPE_BACKGROUND = '#17181c';
-const SCOPE_GRID = '#45464c';
+const SCOPE_BACKGROUND = '#191919';
+const SCOPE_GRID = '#323232';
 const SCOPE_WAVEFORM = '#e9b529';
 const SCOPE_RED = '#e66b70';
 const SCOPE_GREEN = '#65c988';
 const SCOPE_BLUE = '#6e9fe8';
 const SCOPE_VECTOR = '#63d39b';
-const SCOPE_LABEL = 'rgba(224, 226, 232, 0.72)';
+const SCOPE_LABEL = 'rgba(230, 230, 230, 0.72)';
 const SCOPE_AXIS_FONT = '10px Inter, system-ui, sans-serif';
 
 interface ScopePlot {
@@ -1323,14 +1336,29 @@ export function ScopeCanvas({
   scope?: ScopeKind;
   className?: string;
 }) {
+  const editorContext = useContext(EditorPanelContext);
+  const playing = editorContext?.state?.playing;
+  const frameKey =
+    editorContext?.state === undefined
+      ? undefined
+      : `${editorContext.state.playheadUs}|${editorContext.session?.projectRevisionId ?? ''}|${editorContext.previewVideoFrame?.node.sourceTimeUs ?? ''}|${editorContext.clipFrameTick ?? ''}|${scope}`;
   const ref = useRef<HTMLCanvasElement>(null);
+  const lastReadKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     let active = true;
     let reading = false;
-    const draw = () => {
+    const draw = (force: boolean) => {
       if (reading) return;
+      if (
+        !force &&
+        playing === false &&
+        frameKey !== undefined &&
+        lastReadKeyRef.current === frameKey
+      ) {
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.round(rect.height);
@@ -1348,7 +1376,10 @@ export function ScopeCanvas({
         reading = true;
         void pixels
           .then((result) => {
-            if (active) drawScope(ctx, width, height, scope, result);
+            if (active) {
+              drawScope(ctx, width, height, scope, result);
+              lastReadKeyRef.current = frameKey;
+            }
           })
           .catch(() => undefined)
           .finally(() => {
@@ -1356,15 +1387,22 @@ export function ScopeCanvas({
           });
       } else {
         drawScope(ctx, width, height, scope, pixels);
+        lastReadKeyRef.current = frameKey;
       }
     };
-    draw();
-    const timer = window.setInterval(draw, 84);
+    const needsDraw = frameKey === undefined || lastReadKeyRef.current !== frameKey;
+    if (needsDraw) draw(true);
+    if (playing === false) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(() => draw(false), 84);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [readMonitorPixels, scope]);
+  }, [readMonitorPixels, scope, playing, frameKey]);
   const axis = scopeAxisLabels(scope);
   return (
     <div className="scope-frame">

@@ -1960,3 +1960,88 @@ it('rewrites all canonical projectId positions on duplicateProjectFromSource so 
     rmSync(dir, { recursive: true, force: true });
   }
 }, 20_000);
+
+it('prunes project_head_command_history to 32 rows so snapshot carry and undo/redo stay healthy after 35 commands', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'joy-history-prune-'));
+  try {
+    const dbPath = join(dir, 'heads.sqlite');
+    const store = new SqliteProjectHeadStore(dbPath);
+    const projectId = 'proj-history-prune';
+    try {
+      const initialBundle = bundle();
+      let revision = store.commit({
+        projectId,
+        requestKey: 'seed-history-prune',
+        expectedRevision: null,
+        policyDigest: 'seed',
+        operationDigest: 'seed',
+        bundle: initialBundle,
+      }).resultingRevision;
+
+      for (let i = 1; i <= 35; i += 1) {
+        const result = executeSqliteProjectCommand(store, {
+          projectId,
+          expectedRevision: revision,
+          requestId: `rename-track-${i}`,
+          actor: { type: 'human', id: 'tester' },
+          command: {
+            type: 'timeline.renameTrack',
+            payload: { compositionId: 'root', trackId: 'track-0', newName: `Track ${i}` },
+          },
+        });
+        revision = result.resultingRevision;
+      }
+
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const row = db
+          .prepare(
+            'SELECT COUNT(*) AS count FROM project_head_command_history WHERE project_id = ?',
+          )
+          .get(projectId) as { readonly count: number };
+        expect(row.count).toBe(32);
+      } finally {
+        db.close();
+      }
+
+      // Snapshot edit changing only visual title should still carry history after 35 commands.
+      const headAfter35 = store.readHead(projectId)!;
+      const snapshotRev = store.commit({
+        projectId,
+        requestKey: 'snapshot-carry-after-35',
+        expectedRevision: headAfter35.revision,
+        policyDigest: 'desktop-editor-authority-v1',
+        operationDigest: 'desktop-editor-snapshot-v1',
+        bundle: {
+          ...headAfter35.bundle,
+          visual: { ...headAfter35.bundle.visual, title: 'Renamed via Snapshot' },
+        },
+      }).resultingRevision;
+
+      const undone = undoSqliteProjectCommand(store, {
+        projectId,
+        expectedRevision: snapshotRev,
+        requestId: 'undo-after-35-and-snapshot',
+        actor: { type: 'human', id: 'tester' },
+      });
+      const afterUndo = store.readHead(projectId)!;
+      expect(afterUndo.bundle.timeline.compositions.root!.tracks[0]!.name).toBe('Track 34');
+      expect(afterUndo.bundle.visual.title).toBe('Renamed via Snapshot');
+
+      const redone = redoSqliteProjectCommand(store, {
+        projectId,
+        expectedRevision: undone.resultingRevision,
+        requestId: 'redo-after-35-and-snapshot',
+        actor: { type: 'human', id: 'tester' },
+      });
+      expect(redone.resultingRevision).toBeTruthy();
+      expect(store.readHead(projectId)!.bundle.timeline.compositions.root!.tracks[0]!.name).toBe(
+        'Track 35',
+      );
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

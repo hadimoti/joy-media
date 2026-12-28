@@ -222,8 +222,8 @@ test.describe('WP-32 real-project workflow acceptance', () => {
         await importFixture(page, 'video.mp4', names.video);
         await importFixture(page, 'image.png', names.image);
         await importFixture(page, 'audio.wav', names.audio);
-        await page.getByRole('tab', { name: /^All/ }).click();
         for (const displayName of Object.values(names)) {
+          await selectAssetCategory(page, displayName);
           await expect(page.locator('.asset-card', { hasText: displayName }).first()).toBeVisible();
         }
       });

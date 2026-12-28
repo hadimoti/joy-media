@@ -40,7 +40,7 @@
   box-sizing: border-box;
   border-color: var(--joy-border-strong);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-input);
   color: var(--joy-text);
 }
 
@@ -88,7 +88,7 @@
 .project-library-card:hover,
 .project-library-card:focus-visible:not([data-joy-pointer-focus]) {
   border-color: color-mix(in srgb, var(--joy-accent) 72%, var(--joy-border));
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-panel);
 }
 
 .project-library-card-thumb {
@@ -151,15 +151,15 @@
 /* Workspace, dock panel, and category are separate levels of navigation. */
 .workspace-switcher-trigger {
   min-height: 2.1rem;
-  border-color: color-mix(in srgb, var(--joy-accent) 42%, var(--joy-border));
-  background: color-mix(in srgb, var(--joy-accent) 7%, var(--joy-bg-panel));
+  border-color: var(--joy-border-input);
+  background: var(--joy-bg-input);
   color: var(--joy-text);
 }
 
 .workspace-switcher-trigger:hover,
 .workspace-switcher-trigger[aria-expanded='true'] {
   border-color: var(--joy-accent);
-  background: color-mix(in srgb, var(--joy-accent) 13%, var(--joy-bg-panel));
+  background: var(--joy-bg-input);
 }
 
 .workspace-switcher-menu > button[aria-checked='true'] {
@@ -197,11 +197,6 @@
 }
 
 /* Panel header colors; the duplicate tab-list chevron stays hidden by app.css. */
-#root .workspace .dv-tabs-overflow-dropdown-default {
-  border-inline-start: 1px solid var(--joy-border);
-  color: var(--joy-text-secondary);
-}
-
 #root .workspace .dv-tabs-overflow-dropdown-default:focus-visible:not([data-joy-pointer-focus]) {
   outline: 2px solid var(--joy-accent);
   outline-offset: -2px;
@@ -216,9 +211,9 @@
 /* Inspector: reinforce a single selected-layer heading and state cues. */
 .inspector-panel .inspector-clip-header {
   padding: 9px 10px;
-  border: 1px solid var(--joy-border-strong);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--joy-bg-inset) 82%, transparent);
+  background: var(--joy-bg-inset);
 }
 
 .inspector-panel .inspector-selection-summary {
@@ -288,7 +283,7 @@
   padding: 0.2rem 0.45rem;
   border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   color: var(--joy-text);
 }
 

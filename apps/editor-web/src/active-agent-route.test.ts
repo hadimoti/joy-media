@@ -63,6 +63,14 @@ it('distinguishes xAI credentials on the shared endpoint and classifies custom l
     category: 'api-key',
     routeKind: 'api-key',
   });
+  expect(routeForDesktopProfile(profile('strata', 'http://127.0.0.1:8080/v1'))).toMatchObject({
+    category: 'local-endpoint',
+    routeKind: 'local-loopback',
+  });
+  expect(routeForDesktopProfile(profile('strata', 'http://192.168.1.50:8080/v1'))).toMatchObject({
+    category: 'api-key',
+    routeKind: 'api-key',
+  });
   const sanitized = routeForDesktopProfile({
     ...xai,
     xaiAuthorizationExpiresAt: 123456789,

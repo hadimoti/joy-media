@@ -49,14 +49,7 @@ async function openInspectorColor(page: Parameters<typeof openPanel>[0]): Promis
     .getByRole('tablist', { name: 'Inspector mode' })
     .getByRole('tab', { name: 'Color', exact: true })
     .click();
-  const colorToggle = page
-    .locator('.inspector-panel button[aria-expanded]')
-    .filter({ hasText: /Output Color|Clip Color/ })
-    .first();
-  await expect(colorToggle).toBeVisible();
-  if ((await colorToggle.getAttribute('aria-expanded')) !== 'true') {
-    await colorToggle.click();
-  }
+  await expect(page.getByRole('tablist', { name: 'Color sections' })).toBeVisible();
 }
 
 test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector', () => {
@@ -157,26 +150,31 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
   }, testInfo) => {
     await openReferenceWorkspace(page);
     await openInspectorColor(page);
-    await expandInspectorSection(page, 'Primary');
+    await page
+      .getByRole('tablist', { name: 'Color sections' })
+      .getByRole('tab', { name: 'Adjust', exact: true })
+      .click();
     const exposure = page.getByRole('slider', { name: 'Exposure', exact: true });
     await expect(exposure).toHaveValue('0');
     await exposure.focus();
     await page.keyboard.press('ArrowRight');
     await expect(exposure).not.toHaveValue('0');
     const saturation = page.getByRole('slider', { name: 'Saturation', exact: true });
+    await expect(saturation).toHaveValue('1');
     await saturation.focus();
     await page.keyboard.press('ArrowLeft');
-    const reset = page.getByRole('button', { name: 'Reset color grade' });
+    await expect(saturation).not.toHaveValue('1');
+    const reset = page.getByRole('button', { name: 'Reset all color controls' });
     await expect(reset).toBeEnabled();
     await reset.click();
     await expect(exposure).toHaveValue('0');
-    await expect(saturation).toHaveValue('0');
+    await expect(saturation).toHaveValue('1');
     await recordEvidence(testInfo, {
       caseId: 75,
       functional: 'PASS',
       uiA11y: 'PASS',
       expected: 'Manual grade values update and reset to exact defaults in Inspector Color mode.',
-      actual: 'Keyboard changes updated Exposure/Saturation and Reset restored defaults.',
+      actual: 'Keyboard changes updated Exposure/Saturation and Reset all restored defaults.',
     });
   });
 
@@ -185,18 +183,25 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
   }, testInfo) => {
     await openReferenceWorkspace(page);
     await openInspectorColor(page);
-    await expandInspectorSection(page, 'HSL Qualifiers');
-    await page.getByLabel('HSL color band').selectOption('red');
-    for (const label of ['HSL red Hue', 'HSL red Sat', 'HSL red Lum']) {
-      await expect(page.getByLabel(label, { exact: true })).toBeVisible();
+    const colorTabs = page.getByRole('tablist', { name: 'Color sections' });
+    await colorTabs.getByRole('tab', { name: 'HSL', exact: true }).click();
+    const redBand = page.locator('details[data-hsl-band="red"]');
+    await expect(redBand).toBeVisible();
+    if ((await redBand.getAttribute('open')) === null) {
+      await redBand.locator('summary').click();
     }
-    await expandInspectorSection(page, 'Look & LUT');
-    const lutSelect = page.getByLabel('Look LUT', { exact: true });
-    await lutSelect.selectOption('rec709-clean');
-    await expect(lutSelect).toHaveValue('rec709-clean');
-    await expect(page.getByLabel('LUT intensity', { exact: true })).toBeEnabled();
-    const scopesBtn = page.getByRole('button', { name: 'Toggle video scopes' });
-    await expect(scopesBtn).toBeVisible();
+    for (const label of ['Red Hue shift', 'Red Saturation', 'Red Luminance']) {
+      await expect(page.getByRole('slider', { name: label, exact: true })).toBeVisible();
+    }
+    await colorTabs.getByRole('tab', { name: 'Looks', exact: true }).click();
+    const cleanContrast = page
+      .locator('.looks-grid .look-card')
+      .filter({ hasText: 'Clean Contrast' })
+      .first();
+    await cleanContrast.click();
+    await expect(cleanContrast).toHaveClass(/is-active/);
+    await expect(page.getByRole('slider', { name: 'LUT intensity', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: /Scopes/ })).toBeVisible();
     await recordEvidence(testInfo, {
       caseId: 76,
       functional: 'PASS',

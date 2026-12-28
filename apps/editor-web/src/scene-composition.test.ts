@@ -1205,7 +1205,12 @@ describe('S3 occurrence-aware 3D composition with HTML scenes, bilingual RTL tit
                 kind: 'video',
                 order: 2,
                 enabled: true,
-                clips: [makeVideoClip('clip-html', 0, 2_000_000, { assetId: 'html-badge' })],
+                clips: [
+                  makeVideoClip('clip-html', 0, 2_000_000, {
+                    assetId: 'html-badge',
+                    sourceInUs: 0,
+                  }),
+                ],
               },
               {
                 id: 'track-text',

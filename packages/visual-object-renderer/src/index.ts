@@ -24,6 +24,7 @@ import type {
 } from '@joy-media/project-schema';
 import {
   DEFAULT_TRANSFORM_ANCHOR,
+  canonicalBindingKey,
   declaredProjectFontFamilies,
   resolveContentFontFamily,
 } from '@joy-media/project-schema';
@@ -162,12 +163,19 @@ export function buildRenderFrameIRFromProject(
  * The transform is already resolved through parenting and camera projection by
  * the evaluator; this function only maps the kind to node type + content.
  */
+export interface TextGradientAnimationOverrides {
+  readonly gradientPhase?: number;
+  readonly gradientAngleDeg?: number;
+}
+
 export function visualObjectToRenderNode(
   resolved: ResolvedObject,
   effects?: readonly EffectInstanceIR[],
   imageSize?: { readonly width: number; readonly height: number },
   imageGrade?: ColorGradeIR,
   projectFontFamilies?: ReadonlySet<string>,
+  textGradientOverrides?: TextGradientAnimationOverrides,
+  compositionViewport?: { readonly width: number; readonly height: number },
 ): RenderNode | undefined {
   const { object, transform } = resolved;
   if (object.kind === 'null' || object.kind === 'camera') return undefined;
@@ -180,10 +188,13 @@ export function visualObjectToRenderNode(
     const style = object.textStyle;
     const document = object.textDocument;
     const text = document === undefined ? (object.text ?? '') : textDocumentText(document);
-    const fill = style?.fill === undefined ? undefined : textFillToIR(style.fill);
+    const fill =
+      style?.fill === undefined ? undefined : textFillToIR(style.fill, textGradientOverrides);
     const color = fill?.kind === 'solid' ? fill.color : (fill?.stops[0]?.color ?? WHITE);
     const spans =
-      document === undefined ? undefined : textDocumentSpans(document, style, projectFontFamilies);
+      document === undefined
+        ? undefined
+        : textDocumentSpans(document, style, projectFontFamilies, textGradientOverrides);
     return {
       kind: 'text',
       id: object.id,
@@ -241,7 +252,14 @@ export function visualObjectToRenderNode(
 
   if (object.kind === 'html-scene') {
     // RGBA pixels arrive out-of-band via Pixi videoBitmaps keyed by object id.
-    const viewport = { width: 1080, height: 1920 };
+    const viewport =
+      compositionViewport !== undefined &&
+      Number.isFinite(compositionViewport.width) &&
+      compositionViewport.width > 0 &&
+      Number.isFinite(compositionViewport.height) &&
+      compositionViewport.height > 0
+        ? { width: compositionViewport.width, height: compositionViewport.height }
+        : { width: 1080, height: 1920 };
     return {
       kind: 'video-frame',
       id: object.id,
@@ -333,12 +351,23 @@ export function buildRenderFrameIR(
       options.propertyAnimations,
     );
     const imageSize = options.imageSizesByObjectId?.[resolved.object.id];
+    const textGradientOverrides =
+      resolved.object.kind === 'text'
+        ? evaluateTextGradientAnimationOverrides(
+            resolved.object.id,
+            resolved.object.textStyle,
+            timeUs,
+            options.propertyAnimations,
+          )
+        : undefined;
     const node = visualObjectToRenderNode(
       resolved,
       effects,
       imageSize,
       options.clipGradesByImageId?.[resolved.object.id],
       options.projectFontFamilies,
+      textGradientOverrides,
+      { width, height },
     );
     if (node) {
       const rotationRadians = ((node.transform.rotationDeg ?? 0) * Math.PI) / 180;
@@ -746,45 +775,107 @@ function resolveRenderFontFamily(family: string, projectFonts?: ReadonlySet<stri
   return resolveContentFontFamily(family);
 }
 
+function evaluateTextGradientAnimationOverrides(
+  objectId: string,
+  style: TextStyleV1 | undefined,
+  timeUs: TimeUs,
+  propertyAnimations: JoyProjectV1['propertyAnimations'],
+): TextGradientAnimationOverrides | undefined {
+  if (propertyAnimations === undefined) return undefined;
+  let gradientPhase: number | undefined;
+  let gradientAngleDeg: number | undefined;
+  const phaseBinding = {
+    ownerKind: 'visual-object' as const,
+    ownerId: objectId,
+    propertyId: 'text.gradientPhase',
+    timeDomain: 'composition' as const,
+  };
+  if (propertyAnimations[canonicalBindingKey(phaseBinding)] !== undefined) {
+    const evaluated = evaluateFrameProperty<number>({
+      binding: phaseBinding,
+      staticValue: 0,
+      animations: propertyAnimations,
+      time: { compositionTimeUs: timeUs },
+      normalize: (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0),
+    });
+    gradientPhase = evaluated.value;
+  }
+  const angleBinding = {
+    ownerKind: 'visual-object' as const,
+    ownerId: objectId,
+    propertyId: 'text.gradientAngleDeg',
+    timeDomain: 'composition' as const,
+  };
+  if (propertyAnimations[canonicalBindingKey(angleBinding)] !== undefined) {
+    const baseAngle = style?.fill.kind === 'linear-gradient' ? style.fill.angleDeg : 90;
+    const evaluated = evaluateFrameProperty<number>({
+      binding: angleBinding,
+      staticValue: baseAngle,
+      animations: propertyAnimations,
+      time: { compositionTimeUs: timeUs },
+      normalize: (v) => (typeof v === 'number' && Number.isFinite(v) ? v : baseAngle),
+    });
+    gradientAngleDeg = evaluated.value;
+  }
+  if (gradientPhase === undefined && gradientAngleDeg === undefined) return undefined;
+  return {
+    ...(gradientPhase !== undefined ? { gradientPhase } : {}),
+    ...(gradientAngleDeg !== undefined ? { gradientAngleDeg } : {}),
+  };
+}
+
 function textDocumentSpans(
   document: TextDocumentV1,
   baseStyle?: TextStyleV1,
   projectFontFamilies?: ReadonlySet<string>,
+  textGradientOverrides?: TextGradientAnimationOverrides,
 ): readonly TextSpan[] {
   const spans: TextSpan[] = [];
   document.blocks.forEach((block, blockIndex) => {
     if (blockIndex > 0) spans.push({ text: '\n', color: parseTextColor('#ffffff') });
     block.runs.forEach((run) => {
       const runFill = run.style?.fill;
+      const runFillIR =
+        runFill !== undefined ? textFillToIR(runFill, textGradientOverrides) : undefined;
       const runColor =
         run.style?.highlightColor ??
-        (runFill?.kind === 'solid' ? runFill.color : undefined) ??
+        (runFill?.kind === 'solid'
+          ? runFill.color
+          : runFill?.kind === 'linear-gradient'
+            ? runFill.stops[0]?.color
+            : undefined) ??
         (baseStyle?.fill.kind === 'solid' ? baseStyle.fill.color : '#ffffff');
       spans.push({
         text: run.text,
         color: parseTextColor(runColor),
-        ...(run.style?.highlightColor === undefined ? {} : { emphasis: true }),
+        ...(run.style?.highlightColor === undefined && runFill?.kind !== 'linear-gradient'
+          ? {}
+          : { emphasis: true }),
         ...(run.style?.fontFamily === undefined
           ? {}
           : { fontFamily: resolveRenderFontFamily(run.style.fontFamily, projectFontFamilies) }),
         ...(run.style?.fontSizePx === undefined ? {} : { fontSizePx: run.style.fontSizePx }),
         ...(run.style?.fontWeight === undefined ? {} : { fontWeight: run.style.fontWeight }),
         ...(run.style?.italic === undefined ? {} : { italic: run.style.italic }),
+        ...(runFillIR === undefined ? {} : { fill: runFillIR }),
       });
     });
   });
   return spans;
 }
 
-function textFillToIR(fill: TextFillV1): TextFillIR {
+function textFillToIR(fill: TextFillV1, overrides?: TextGradientAnimationOverrides): TextFillIR {
   if (fill.kind === 'solid') return { kind: 'solid', color: parseTextColor(fill.color) };
+  const angleDeg = overrides?.gradientAngleDeg ?? fill.angleDeg;
+  const gradientPhase = overrides?.gradientPhase;
   return {
     kind: 'linear-gradient',
-    angleDeg: fill.angleDeg,
+    angleDeg,
     stops: fill.stops.map((stop) => ({ offset: stop.offset, color: parseTextColor(stop.color) })),
     ...(fill.start !== undefined && fill.end !== undefined
       ? { start: { ...fill.start }, end: { ...fill.end } }
       : {}),
+    ...(gradientPhase !== undefined && Number.isFinite(gradientPhase) ? { gradientPhase } : {}),
   };
 }
 

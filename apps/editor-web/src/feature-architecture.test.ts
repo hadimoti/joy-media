@@ -10,6 +10,7 @@ describe('feature architecture', () => {
       'captions',
       'audio',
       'templates',
+      'generate',
     ]);
     expect(FEATURE_HUBS.enhance.tools.map((tool) => tool.id)).toEqual([
       'motion',
@@ -48,6 +49,11 @@ describe('feature architecture', () => {
       hub: 'create',
       dockPanelId: 'media',
       toolId: 'captions',
+    });
+    expect(featureActivationRoute('generate')).toEqual({
+      hub: 'create',
+      dockPanelId: 'media',
+      toolId: 'generate',
     });
     expect(featureActivationRoute('color')).toEqual({
       hub: 'enhance',

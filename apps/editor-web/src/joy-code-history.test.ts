@@ -128,6 +128,85 @@ describe('Joy Code message parts', () => {
     expect(reloaded?.messages[0]).not.toHaveProperty('parts');
   });
 
+  it('round-trips acp-activity with bounded verified export receipts and rejects unsafe exports', () => {
+    const storage = memoryStorage();
+    const thread = createJoyCodeThread('thread-exp', '2026-12-27T10:00:00.000Z');
+    const updated = addJoyCodeMessage([thread], thread.id, {
+      id: 'm-exp',
+      role: 'assistant',
+      body: 'Export ready.',
+      createdAt: '2026-12-27T10:01:00.000Z',
+      parts: [
+        {
+          kind: 'acp-activity',
+          version: 1,
+          outcome: 'completed',
+          toolCount: 3,
+          tools: [{ label: 'joy_render', status: 'completed' }],
+          exports: [
+            {
+              exportId: 'exp_abc-123',
+              fileName: 'project15-final.mp4',
+              bytes: 18_874_368,
+              durationSec: 22,
+              width: 1080,
+              height: 1920,
+              fps: 30,
+            },
+          ],
+        },
+      ],
+    });
+    saveJoyCodeThreads(storage, 'project-a', updated);
+    const reloaded = loadJoyCodeThreads(storage, 'project-a');
+    expect(reloaded).toHaveLength(1);
+    const part = reloaded[0]?.messages[0]?.parts?.[0];
+    expect(part?.kind).toBe('acp-activity');
+    if (part?.kind === 'acp-activity') {
+      expect(part.exports).toHaveLength(1);
+      expect(part.exports?.[0]?.fileName).toBe('project15-final.mp4');
+    }
+
+    // Rejects >8 exports or raw path in fileName
+    const badRaw = JSON.stringify([
+      {
+        id: 't',
+        title: 'x',
+        createdAt: 'a',
+        updatedAt: 'a',
+        status: 'completed',
+        messages: [
+          {
+            id: 'm',
+            role: 'assistant',
+            body: '',
+            createdAt: 'a',
+            parts: [
+              {
+                kind: 'acp-activity',
+                version: 1,
+                toolCount: 1,
+                tools: [],
+                exports: [
+                  {
+                    exportId: 'exp_1',
+                    fileName: 'C:\\secret\\bad.mp4',
+                    bytes: 100,
+                    durationSec: 5,
+                    width: 1080,
+                    height: 1920,
+                    fps: 30,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(loadJoyCodeThreads(memoryStorage(badRaw), 'project-a')).toEqual([]);
+  });
+
   it.each([
     ['an unknown part kind', [{ kind: 'sound', jobId: 'a' }]],
     ['a picture without a job id', [{ kind: 'image' }]],

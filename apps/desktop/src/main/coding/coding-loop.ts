@@ -2409,7 +2409,7 @@ export async function runCodingHarnessTurn(options: CodingLoopOptions): Promise<
           continue;
         }
 
-        const preview = options.executor.previewMutation(options.workspaceRoot, serialAction);
+        const preview = await options.executor.previewMutation(options.workspaceRoot, serialAction);
         const actionId = `act_${randomBytes(6).toString('hex')}`;
 
         emitProgress('awaiting-approval', `Waiting for approval: ${preview.summary}`, step);

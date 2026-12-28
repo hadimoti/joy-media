@@ -81,7 +81,15 @@ export async function acquireAssetCatalogLock(
         }
       } catch (statError) {
         if (isErrno(statError, 'ENOENT')) continue;
-        throw statError;
+        // On Windows NTFS, inspecting a lock file being opened, held, or removed
+        // by a peer process can transiently raise EPERM/EACCES/EBUSY.
+        if (
+          !isErrno(statError, 'EPERM') &&
+          !isErrno(statError, 'EACCES') &&
+          !isErrno(statError, 'EBUSY')
+        ) {
+          throw statError;
+        }
       }
       const elapsed = Date.now() - startedAt;
       if (elapsed >= options.lockWaitMs) return false;

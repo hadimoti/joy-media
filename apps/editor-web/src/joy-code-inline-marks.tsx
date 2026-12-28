@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 
 /**
  * A small inline formatter for Joy Code assistant text. It turns `**bold**`,
@@ -31,35 +31,34 @@ interface Found {
   readonly mark: JoyCodeInlineNode;
 }
 
-function rulesFor(context: InlineContext): readonly Rule[] {
-  return [
-    // Code is literal: marks inside it are not parsed.
-    { kind: 'code', pattern: /`([^`\n]+)`/g, allowed: true },
-    // Bold cannot contain another `**`, so an unbalanced pair stays plain.
-    {
-      kind: 'strong',
-      pattern: /\*\*(?=\S)((?:(?!\*\*)[^\n])*?\S)\*\*/g,
-      allowed: !context.inStrong,
-    },
-    // A single `*` must hug its text, so `2 * 3 * 4` stays plain.
-    {
-      kind: 'em',
-      pattern: /(?<!\*)\*(?![\s*])((?:\*\*[^\n]*?\*\*|[^*\n])+?)(?<![\s*])\*(?!\*)/g,
-      allowed: !context.inEm,
-    },
-    // An underscore inside a word (snake_case_name) is not an italic mark.
-    {
-      kind: 'em',
-      pattern: /(?<![\p{L}\p{N}_])_(?![\s_])([^_\n]+?)(?<![\s_])_(?![\p{L}\p{N}_])/gu,
-      allowed: !context.inEm,
-    },
-  ];
+// Static hoisted RegExp rules (S2-ui): avoids allocating 4 RegExp objects on every inline match.
+const CODE_MARK_RE = /`([^`\n]+)`/g;
+const STRONG_MARK_RE = /\*\*(?=\S)((?:(?!\*\*)[^\n])*?\S)\*\*/g;
+const EM_STAR_MARK_RE = /(?<!\*)\*(?![\s*])((?:\*\*[^\n]*?\*\*|[^*\n])+?)(?<![\s*])\*(?!\*)/g;
+const EM_UNDERSCORE_MARK_RE =
+  /(?<![\p{L}\p{N}_])_(?![\s_])([^_\n]+?)(?<![\s_])_(?![\p{L}\p{N}_])/gu;
+
+const INLINE_RULES_BASE: readonly Omit<Rule, 'allowed'>[] = [
+  // Code is literal: marks inside it are not parsed.
+  { kind: 'code', pattern: CODE_MARK_RE },
+  // Bold cannot contain another `**`, so an unbalanced pair stays plain.
+  { kind: 'strong', pattern: STRONG_MARK_RE },
+  // A single `*` must hug its text, so `2 * 3 * 4` stays plain.
+  { kind: 'em', pattern: EM_STAR_MARK_RE },
+  // An underscore inside a word (snake_case_name) is not an italic mark.
+  { kind: 'em', pattern: EM_UNDERSCORE_MARK_RE },
+];
+
+function isRuleAllowed(kind: Rule['kind'], context: InlineContext): boolean {
+  if (kind === 'code') return true;
+  if (kind === 'strong') return !context.inStrong;
+  return !context.inEm;
 }
 
 function nextMatch(text: string, from: number, context: InlineContext): Found | undefined {
   let best: Found | undefined;
-  for (const rule of rulesFor(context)) {
-    if (!rule.allowed) continue;
+  for (const rule of INLINE_RULES_BASE) {
+    if (!isRuleAllowed(rule.kind, context)) continue;
     rule.pattern.lastIndex = from;
     const match = rule.pattern.exec(text);
     if (match === null) continue;
@@ -135,9 +134,13 @@ function renderNodes(nodes: readonly JoyCodeInlineNode[]): ReactNode[] {
 }
 
 /** Renders assistant text with its marks as React elements. Text is escaped by React. */
-export function JoyCodeInlineText({ text }: { readonly text: string }): ReactNode {
+export const JoyCodeInlineText = memo(function JoyCodeInlineText({
+  text,
+}: {
+  readonly text: string;
+}): ReactNode {
   return <>{renderNodes(parseJoyCodeInlineMarks(text))}</>;
-}
+});
 
 export type JoyCodeMarkdownBlock =
   | { readonly kind: 'heading'; readonly level: 1 | 2 | 3 | 4; readonly text: string }
@@ -155,9 +158,155 @@ export type JoyCodeMarkdownBlock =
 
 const TABLE_SEPARATOR_RE = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
 
+function hasOddTrailingBackslashes(text: string, index: number): boolean {
+  let count = 0;
+  let pos = index - 1;
+  while (pos >= 0 && text[pos] === '\\') {
+    count += 1;
+    pos -= 1;
+  }
+  return count % 2 === 1;
+}
+
 function splitTableRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return trimmed.split('|').map((cell) => cell.trim());
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) {
+    trimmed = trimmed.slice(1);
+  }
+  if (trimmed.endsWith('|') && !hasOddTrailingBackslashes(trimmed, trimmed.length - 1)) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+const STREAM_ABBREV_END_RE =
+  /(?:^|[\s(])(?:e\.g|i\.e|vs|etc|dr|mr|mrs|ms|prof|sr|jr|st|no|fig|eq|vol|ch|sec|approx|min|max|[a-z])\.$/iu;
+const STREAM_URL_TOKEN_RE = /(?:https?:\/\/|www\.)\S+$/iu;
+const STREAM_SENTENCE_END_RE = /(?:[.!?؟。！？]["')\]»”’]?)$/u;
+const STREAM_NEW_SENTENCE_START_RE = /^[\p{Lu}](?:[\p{Ll}\s,'’-]|$)/u;
+const STREAM_BLOCK_START_RE = /^(?:#{1,4}\s|[-*•]\s|\d+[.)]\s)/u;
+
+/** Incremental O(chunk) tracker for open fenced/inline code spans during streaming (`S2-ui`). */
+export interface StreamedProseCodeState {
+  inFence: boolean;
+  inInlineCode: boolean;
+  trailingTicks: number;
+}
+
+export function createStreamedProseCodeState(): StreamedProseCodeState {
+  return { inFence: false, inInlineCode: false, trailingTicks: 0 };
+}
+
+export function advanceStreamedProseCodeState(state: StreamedProseCodeState, delta: string): void {
+  for (let i = 0; i < delta.length; i += 1) {
+    const ch = delta[i]!;
+    if (ch === '`') {
+      state.trailingTicks += 1;
+      if (state.trailingTicks === 3) {
+        state.inFence = !state.inFence;
+        state.inInlineCode = false;
+        state.trailingTicks = 0;
+      }
+      continue;
+    }
+    if (state.trailingTicks > 0) {
+      if (!state.inFence && state.trailingTicks % 2 === 1) {
+        state.inInlineCode = !state.inInlineCode;
+      }
+      state.trailingTicks = 0;
+    }
+    if (ch === '\n' && !state.inFence) {
+      state.inInlineCode = false;
+    }
+  }
+}
+
+function isCodeStateOpen(state: StreamedProseCodeState): boolean {
+  if (state.inFence) return true;
+  return state.inInlineCode !== (state.trailingTicks % 2 === 1);
+}
+
+function isInsideOpenCodeContext(text: string): boolean {
+  const state = createStreamedProseCodeState();
+  advanceStreamedProseCodeState(state, text);
+  return isCodeStateOpen(state);
+}
+
+/**
+ * Joins streamed Joy Code prose chunks while repairing missing whitespace at
+ * sentence/turn boundaries (e.g. `"...render code."` + `"The film is..."`)
+ * without inserting spaces inside mid-word deltas, decimals, filenames, URLs,
+ * or code blocks (`BUG-P11-JC-18`, `S2-ui` incremental code tracking).
+ */
+export function appendStreamedProseChunk(
+  existing: string,
+  chunk: string,
+  options?: {
+    readonly separatedByTool?: boolean;
+    readonly codeState?: StreamedProseCodeState;
+  },
+): string {
+  if (chunk.length === 0) return existing;
+  const codeState = options?.codeState;
+  if (existing.length === 0) {
+    if (codeState !== undefined) advanceStreamedProseCodeState(codeState, chunk);
+    return chunk;
+  }
+  if (options?.separatedByTool === true) {
+    let sep = '';
+    if (existing.endsWith('\n\n') || chunk.startsWith('\n\n')) sep = '';
+    else if (existing.endsWith('\n') || chunk.startsWith('\n')) sep = '\n';
+    else sep = '\n\n';
+    if (codeState !== undefined) {
+      if (sep.length > 0) advanceStreamedProseCodeState(codeState, sep);
+      advanceStreamedProseCodeState(codeState, chunk);
+    }
+    return `${existing}${sep}${chunk}`;
+  }
+  if (/\s$/u.test(existing) || /^\s/u.test(chunk)) {
+    if (codeState !== undefined) advanceStreamedProseCodeState(codeState, chunk);
+    return `${existing}${chunk}`;
+  }
+  // Short-circuit O(1) for the 99% non-boundary deltas before checking code context.
+  const isBlockAfterSentence =
+    STREAM_BLOCK_START_RE.test(chunk) && STREAM_SENTENCE_END_RE.test(existing);
+  const isSentenceBoundary =
+    !isBlockAfterSentence &&
+    STREAM_SENTENCE_END_RE.test(existing) &&
+    STREAM_NEW_SENTENCE_START_RE.test(chunk) &&
+    !STREAM_ABBREV_END_RE.test(existing) &&
+    !STREAM_URL_TOKEN_RE.test(existing);
+  if (isBlockAfterSentence || isSentenceBoundary) {
+    const insideCode =
+      codeState !== undefined ? isCodeStateOpen(codeState) : isInsideOpenCodeContext(existing);
+    if (!insideCode) {
+      const sep = isBlockAfterSentence ? '\n\n' : ' ';
+      if (codeState !== undefined) {
+        advanceStreamedProseCodeState(codeState, sep);
+        advanceStreamedProseCodeState(codeState, chunk);
+      }
+      return `${existing}${sep}${chunk}`;
+    }
+  }
+  if (codeState !== undefined) advanceStreamedProseCodeState(codeState, chunk);
+  return `${existing}${chunk}`;
 }
 
 function isTableStart(lines: readonly string[], index: number): boolean {
@@ -316,7 +465,7 @@ export function parseJoyCodeMarkdownBlocks(text: string): JoyCodeMarkdownBlock[]
 }
 
 /** Renders Joy Code assistant Markdown safely as styled React blocks with bilingual `dir="auto"`. */
-export function JoyCodeMarkdown({
+export const JoyCodeMarkdown = memo(function JoyCodeMarkdown({
   text,
   lang,
 }: {
@@ -421,4 +570,4 @@ export function JoyCodeMarkdown({
       })}
     </div>
   );
-}
+});

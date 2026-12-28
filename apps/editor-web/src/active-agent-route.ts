@@ -14,7 +14,9 @@ export function routeForDesktopProfile(
   try {
     const endpoint = new URL(profile.baseUrl);
     const local =
-      (profile.provider === 'custom' || profile.provider === 'openai-compatible') &&
+      (profile.provider === 'custom' ||
+        profile.provider === 'openai-compatible' ||
+        profile.provider === 'strata') &&
       isLoopbackOrLocalHost(endpoint.host);
     const region = findRegistryRegion(profile.provider, profile.baseUrl);
     if (

@@ -78,7 +78,7 @@ function layout({
   body,
   lang = 'en',
   dir = 'ltr',
-  description = `JOY Media ${tag} is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Native Persian RTL, 36 local ACP coding harnesses, scoped Joy Code creative skills, and 4K UHD export.`,
+  description = `JOY Media ${tag} is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Local Strata & WanGP bridges, embedded circular Color Wheels, native Persian RTL, 36 local ACP harnesses, and 4K UHD export.`,
   cssFile = CSS_FILE,
 }) {
   const navItems = lang === 'fa' ? NAV_FA : NAV;
@@ -175,7 +175,7 @@ function downloadBody(tag, sums) {
         <h2 id="installer">Windows Installer <span class="tag">recommended</span></h2>
         <p>Installs JOY Media for your Windows user, adds Desktop and Start Menu shortcuts, and puts <code>joy</code> &amp; <code>joy-media</code> on your PATH. Your projects and vault keys stay intact on upgrade or uninstall.</p>
         <p><a class="button" href="${downloadUrl(tag, installer)}">Download ${esc(installer)}</a></p>
-        <p class="small">Windows 10 / 11 x64 · Includes Electron desktop studio, CLI, and 11-tool stdio MCP server.</p>
+        <p class="small">Windows 10 / 11 x64 · Includes Electron desktop studio, CLI, and 15-tool stdio MCP server.</p>
       </section>
       <section class="card" aria-labelledby="portable">
         <h2 id="portable">Portable ZIP</h2>
@@ -234,11 +234,25 @@ const PROVIDERS = [
     'International',
   ],
   [
+    'Strata Local LLM Bridge (MIT)',
+    'Loopback OpenAI-compatible + GPU VRAM handoff',
+    '100% offline · Local-only safe',
+  ],
+  [
+    'WanGP Local Visual Bridge (MCP v2.1)',
+    'Streamable HTTP MCP (None / Bearer / OAuth 2.1)',
+    '100% offline · 0 credits · separate process',
+  ],
+  [
     'Runway & Kling (Personal AI Media)',
     'Chrome OAuth 2.1 + PKCE (local vault)',
     'Spend-gated on approval',
   ],
-  ['Local Ollama / OpenAI-compatible', 'Localhost endpoint (no key required)', '100% offline'],
+  [
+    'Local Ollama / LM Studio / OpenAI-compatible',
+    'Localhost endpoint (no key required)',
+    '100% offline',
+  ],
 ];
 
 function providerRows() {
@@ -256,7 +270,7 @@ function homeBody(tag) {
       </div>
       <p class="eyebrow">Open-Source MIT · Release ${esc(tag)}</p>
       <h1>The local-first video editor built for creators &amp; coding agents.</h1>
-      <p class="lead">Transactional SQLite NLE, native Persian RTL typography, Point-to-Agent spatial context, scoped Joy Code creative skills, and 36 local ACP coding harnesses — with zero cloud upload.</p>
+      <p class="lead">Transactional SQLite NLE, embedded circular Color Wheels &amp; Scopes, local Strata &amp; WanGP bridges, native Persian RTL typography, OpenCut-inspired 60fps Timeline, and 36 local ACP coding harnesses — with zero cloud upload.</p>
       <p class="actions">
         <a class="button" href="/download">Download for Windows (${esc(tag)})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">View source on GitHub</a>
@@ -267,73 +281,73 @@ function homeBody(tag) {
       <figure class="media-stage">
         <div class="monitor-frame">
           <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
-            <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
+            <source src="/video/joy-media-v123-showcase.webm" type="video/webm">
           </video>
         </div>
-        <figcaption class="media-caption">JOY Media showcase film — edited, staged, and verified locally. Watch with sound for the studio tour.</figcaption>
+        <figcaption class="media-caption">JOY Media ${esc(tag)} showcase film — edited, staged, and verified locally. Watch with sound for the studio tour.</figcaption>
       </figure>
     </section>
 
     <section class="spec-strip" aria-label="${esc(tag)} highlights">
-      <div class="spec-cell"><strong>36 Harnesses</strong><span>Local ACP coding agents auto-wired to Live-Editor MCP</span></div>
-      <div class="spec-cell"><strong>Scoped Skills</strong><span>Deterministic EN/FA creative routing with read-only QC isolation</span></div>
-      <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>Safe-margin RTL title anchoring, Vazirmatn &amp; ZWNJ preservation</span></div>
-      <div class="spec-cell"><strong>100% Local Vault</strong><span>SQLite WAL <code>.joyproj</code> folders, DPAPI-encrypted keys</span></div>
+      <div class="spec-cell"><strong>Local Bridges</strong><span>Strata LLM + WanGP GPU visuals with automatic VRAM handoff</span></div>
+      <div class="spec-cell"><strong>Color Wheels</strong><span>Embedded 3-Way Wheels, Curves, 8-Band HSL &amp; Live Scopes</span></div>
+      <div class="spec-cell"><strong>36 Harnesses</strong><span>Local ACP coding agents wired to 15-tool Live-Editor MCP</span></div>
+      <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>MIT Persian Chatterbox voices, Whisper v2 &amp; ZWNJ preservation</span></div>
     </section>
 
     <section class="feature" aria-labelledby="workspace">
       <div class="feature-text">
-        <p class="eyebrow">Obsidian Studio Workspace</p>
-        <h2 id="workspace">Precision multi-color timeline. Instant hover previews &amp; immediate export.</h2>
-        <p>Every project lives in a portable, transactional WAL SQLite <code>.joyproj</code> folder shared seamlessly between Desktop and CLI. Organize tracks with circular color labels, deterministic multi-track video z-order across Program Monitor and MP4 export, safe-margin Persian RTL title anchoring, Fit-to-Width (<code>Shift+Z</code>), and settled revision checks so immediate MP4 export works right after live edits.</p>
+        <p class="eyebrow">Obsidian Studio Workspace · ${esc(tag)}</p>
+        <h2 id="workspace">Embedded Color Wheels, 3-Gray Studio Palette &amp; 60fps Precision Timeline.</h2>
+        <p>Grade shots right inside <code>Inspector → Color</code> with circular 3-Way Lift/Gamma/Gain + Offset Color Wheels, RGB Curves, 8-Band HSL, Looks, and Live Scopes. Every project lives in a portable WAL SQLite <code>.joyproj</code> folder with an OpenCut-inspired adaptive ruler, frame-accurate grid, logarithmic zoom, unified track gutter, safe-margin Persian RTL anchoring, and immediate MP4 export after live edits.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media ${esc(tag)} Obsidian workspace showing Create Media panel, 16:9 Program Monitor with 3D golden ribbon logo, Inspector accordions, Joy Code sidebar, and 5-color uniform multi-track timeline.">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media ${esc(tag)} Obsidian workspace showing embedded circular 3-Way Color Wheels in Inspector, 3D sculpture in Program Monitor, offline Audio and 3D Asset Library, Joy Code sidebar, and 60fps precision multi-track timeline.">
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="agent-workflow">
       <div class="feature-text">
-        <p class="eyebrow">New in ${esc(tag)} · Scoped Joy Code Skills &amp; Optional Telegram Remote Control</p>
-        <h2 id="agent-workflow">Zero-LLM skill routing, read-only QC isolation &amp; 36 ACP harnesses</h2>
-        <p>Drag a box on the Program Monitor to attach numbered <code>[1]</code> spatial &amp; temporal context pills to Joy Code. ${esc(tag)} introduces a deterministic EN/FA creative skill router with host-enforced operation scoping, strict read-only QC inspection, exact target/direction trim safety, a local-only checkpointed coding loop, and optional desktop-hosted Telegram remote control (<code>/rc</code>, off by default). When enabled and paired with your own BotFather bot (token stored in OS-encrypted local storage), Telegram traffic reaches Telegram servers and model calls go to your selected provider or audited ACP harness (currently Qwen Code; unverified harnesses fail closed), supporting remote timeline editing, authorized <code>/workspace</code> coding controls, and session-scoped approval modes (<code>/approve off</code>, <code>/approve auto</code>, and <code>/approve all</code> — where <code>/approve all</code> includes destructive timeline edits while destructive coding actions still require approval; use <code>/undo</code> or <code>/approve off</code>).</p>
+        <p class="eyebrow">New in ${esc(tag)} · Local Open-Weight Bridges, Scoped Skills &amp; Telegram Remote Control</p>
+        <h2 id="agent-workflow">Strata LLM, WanGP GPU visuals, 36 ACP harnesses &amp; optional Telegram <code>/rc</code></h2>
+        <p>Connect your own user-hosted Strata (MIT) LLM/vision server and WanGP (WanGP Community License 2.0, zero code or weights bundled) visual generator via <code>Joy Code → Local Bridges</code> with automatic single-GPU VRAM handoff, 0-credit preflight, and I2V frame staging — allowed even inside Local-only privacy mode. Combine local bridges with 36 local ACP coding harnesses, Point-to-Agent <code>[1]</code> canvas pills, live Program Monitor build stages, and optional desktop-hosted Telegram remote control (<code>/rc</code>, off by default, now with final MP4 export attachment). When enabled and paired with your own BotFather bot (token stored in OS-encrypted local storage), Telegram traffic reaches Telegram servers and model calls go to your selected provider or audited ACP harness (currently Qwen Code; unverified harnesses fail closed), supporting remote timeline editing, authorized <code>/workspace</code> coding controls, and session-scoped approval modes (<code>/approve off</code>, <code>/approve auto</code>, and <code>/approve all</code> — where <code>/approve all</code> includes destructive timeline edits while destructive coding actions still require approval; use <code>/undo</code> or <code>/approve off</code>).</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="Point-to-Agent spatial selection box [1] drawn on the Program Monitor and attached as a thumbnail context pill above the Joy Code composer.">
-        <figcaption>Point-to-Agent: spatial box + exact microsecond frame attached to Joy Code.</figcaption>
+        <img class="shot" src="/img/local-bridges.webp" width="1920" height="1038" alt="Settings Local Models and Runtimes dialog showing Strata Local LLM Bridge and WanGP Local Visual Bridge with single-GPU VRAM coexistence handoff.">
+        <figcaption>Local Open-Weight Bridges: Strata LLM + WanGP MCP v2.1 visuals with automatic VRAM handoff.</figcaption>
       </figure>
       <figure class="shot-frame">
         <img class="shot" src="/img/acp-harnesses.webp" width="1920" height="1038" alt="Joy Code Settings showing the Local Coding Harnesses (ACP) accordion with Grok Build, Qwen Code, Claude Code, Codex, Antigravity, MiniMax Code, Kimi, OpenCode, ZCode, and DeepSeek Harness.">
-        <figcaption>36 Local ACP Harnesses auto-detected with per-harness model pickers and write safety.</figcaption>
+        <figcaption>36 Local ACP Harnesses auto-detected with completion summaries, model pickers, and staged write safety.</figcaption>
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="finishing">
       <div class="feature-text">
         <p class="eyebrow">Full-Stack Finishing</p>
-        <h2 id="finishing">Studio Audio Console, Live Looks, GPU Effects &amp; Personal AI</h2>
-        <p>Mix every track in the full-width Audio Mixer console with Master Bus Limiter and LUFS normalization. Audition rebuilt photographic previews for 37 GPU effects, 38 animated GL transition strips, and live clip/output Looks with instant compare, alongside rigged MIT 3D humanoids and freeform <code>openfilm-0.1</code> HTML scenes with non-destructive <code>domOverrides</code>. Connect your own Runway or Kling personal AI media plans through Chrome OAuth 2.1 + PKCE with explicit spend approval.</p>
+        <h2 id="finishing">Studio Audio Console, 37 GPU Effects, MIT Persian Speech &amp; Personal AI</h2>
+        <p>Mix every track in the full-width Audio Mixer console with Master Bus Limiter and LUFS normalization. Audition 37 GPU effects, 38 animated GL transition strips, live clip/output Looks with <code>Grade in Inspector</code> handoff, MIT Persian Chatterbox studio voices + Persian Whisper v2 STT, beat-reactive <code>openfilm-0.1</code> HTML scenes with non-destructive <code>domOverrides</code>, and Runway or Kling personal AI plans via Chrome OAuth 2.1 + PKCE with explicit spend approval.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="Full-width Studio Audio Mixer console below the timeline with Master Bus fader, pan, limiter, LUFS normalize, and per-track mute, solo, gain, and pan strips.">
         <figcaption>Full-width Studio Audio Mixer Console with real-time master metering &amp; limiter.</figcaption>
       </figure>
       <figure class="shot-frame">
-        <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="Enhance panel showing live GPU effects thumbnails including Gaussian Blur, Zoom Blur, Radial Blur, Tilt Shift, Bloom, and Glow alongside the Program Monitor.">
-        <figcaption>Rebuilt previews for 37 GPU effects, 38 GL transitions, live Looks, and 3D lighting — all offline.</figcaption>
+        <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="Enhance panel showing live GPU effects thumbnails alongside the Program Monitor and embedded circular Color Wheels.">
+        <figcaption>37 GPU effects, 38 GL transitions, live Looks, and embedded Color Wheels — all offline.</figcaption>
       </figure>
       <figure class="shot-frame shot-frame-wide">
-        <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="Unified Settings dialog showing AI Models & Providers with Runway and Kling Personal AI OAuth cards and local encrypted vault status.">
-        <figcaption>Personal AI Media Providers (Runway &amp; Kling) via local OS-encrypted OAuth 2.1 + PKCE.</figcaption>
+        <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="Unified Settings dialog showing AI Models and Providers with Runway and Kling Personal AI OAuth cards and local encrypted vault status.">
+        <figcaption>Personal AI Media Providers (Runway &amp; Kling) via local OS-encrypted OAuth 2.1 + PKCE alongside local WanGP.</figcaption>
       </figure>
     </section>
 
     <section class="feature" aria-labelledby="openfilm-interchange">
       <div class="pillars">
         <article class="pillar">
-          <p class="eyebrow">HTML Scenes</p>
-          <h3 id="openfilm-interchange">Freeform <code>openfilm-0.1</code> &amp; <code>domOverrides</code></h3>
-          <p>Author deterministic animated HTML scenes under a strict offline CSP. Manual tweaks persist as <code>domOverrides</code> re-applied after every frame so agent rewrites never wipe your edits.</p>
+          <p class="eyebrow">HTML Scenes &amp; Beat Runtime</p>
+          <h3 id="openfilm-interchange">Freeform <code>openfilm-0.1</code> &amp; Beat-Reactive <code>f(t)</code></h3>
+          <p>Author deterministic animated HTML scenes under a strict offline CSP with stateless beat-reactive envelopes and non-destructive <code>domOverrides</code> re-applied after every frame.</p>
         </article>
         <article class="pillar">
           <p class="eyebrow">Throughput &amp; Interchange</p>
@@ -350,9 +364,10 @@ function homeBody(tag) {
 
     <section class="feature feature-plain" aria-labelledby="cli">
       <p class="eyebrow">Headless Automation &amp; MCP</p>
-      <h2 id="cli">One command line &amp; 11-tool stdio MCP server for every script</h2>
-      <p>The Windows installer puts <code>joy</code> and <code>joy-media</code> on your PATH. Inspect projects, apply CAS-protected timeline operations, write and inspect offline HTML scenes, render decode-verified 4K masters, or attach external coding agents over stdio MCP.</p>
+      <h2 id="cli">One command line (6x faster startup) &amp; 15-tool stdio MCP server</h2>
+      <p>The Windows installer puts <code>joy</code> and <code>joy-media</code> on your PATH. Inspect projects, check local Strata/WanGP bridges, apply CAS-protected timeline operations, write and inspect offline HTML scenes, render decode-verified 4K masters, or attach external coding agents over 15-tool stdio MCP.</p>
       <pre><code>joy-media project list --json
+joy-media bridges status --json
 joy-media inspect --project ./Launch.joyproj --json
 joy-media render master --project ./Launch.joyproj --out release.mp4
 joy-media mcp --project ./Launch.joyproj</code></pre>
@@ -375,7 +390,7 @@ function persianHomeBody(tag) {
       </div>
       <p class="eyebrow">متن‌باز تحت مجوز MIT · نسخه ${esc(tag)}</p>
       <h1>ویرایشگر ویدیوی محلی و آزاد؛ ساخته‌شده برای تدوین‌گران و عامل‌های هوشمند</h1>
-      <p class="lead">تایم‌لاین دقیق میکروثانیه‌ای با پایگاه‌داده SQLite، تایپوگرافی بومی فارسی و راست‌به‌چپ، انتخاب نقطه‌ای روی مانیتور (Point-to-Agent)، مسیریابی هوشمند مهارت‌های Joy Code و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
+      <p class="lead">تایم‌لاین دقیق ۶۰ فریم با پایگاه‌داده SQLite، چرخ‌های رنگ دایره‌ای در بازرس، پل‌های مدل محلی Strata و WanGP، تایپوگرافی و صدای بومی فارسی و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
       <p class="actions">
         <a class="button" href="/download">دانلود برای ویندوز (${esc(tag)})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">مشاهده کد در گیت‌هاب</a>
@@ -386,40 +401,40 @@ function persianHomeBody(tag) {
       <figure class="media-stage">
         <div class="monitor-frame">
           <video class="showcase-video" controls playsinline muted loop preload="metadata" poster="/img/video-poster.webp" width="1920" height="1080">
-            <source src="/video/joy-media-v120-showcase.webm" type="video/webm">
+            <source src="/video/joy-media-v123-showcase.webm" type="video/webm">
           </video>
         </div>
-        <figcaption class="media-caption">ویدیوی معرفی JOY Media — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
+        <figcaption class="media-caption">ویدیوی معرفی JOY Media ${esc(tag)} — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
       </figure>
     </section>
 
     <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ${faVersion}">
-      <div class="spec-cell"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen، Kimi و MiniMax به MCP</span></div>
-      <div class="spec-cell"><strong>مسیریابی مهارتی Joy Code</strong><span>محدودسازی دقیق ابزارها در میزبان و جداسازی کامل بررسی کیفیت فقط‌خواندنی</span></div>
-      <div class="spec-cell"><strong>پشتیبانی بومی فارسی RTL</strong><span>تراز ایمن تیترهای فارسی، فونت Vazirmatn و حفظ نیم‌فاصله در رندر و زیرنویس</span></div>
-      <div class="spec-cell"><strong>صددرصد محلی و امن</strong><span>پوشه‌های SQLite WAL با رمزنگاری کلیدها در گاوصندوق سیستم‌عامل</span></div>
+      <div class="spec-cell"><strong>پل‌های مدل محلی</strong><span>اتصال محلی Strata LLM و تولید ویدیوی WanGP با مدیریت خودکار VRAM</span></div>
+      <div class="spec-cell"><strong>چرخ‌های رنگ حرفه‌ای</strong><span>چرخ‌های ۳مسیره، منحنی RGB، تفکیک ۸باند HSL و اسکوپ زنده در بازرس</span></div>
+      <div class="spec-cell"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen و Kimi به ۱۵ ابزار MCP</span></div>
+      <div class="spec-cell"><strong>صدای بومی فارسی MIT</strong><span>صداهای Chatterbox فارسی، مدل Whisper v2 فارسی و حفظ نیم‌فاصله</span></div>
     </section>
 
     <section class="feature" aria-labelledby="fa-workspace">
       <div class="feature-text">
-        <p class="eyebrow">محیط کار ابسیدین</p>
-        <h2 id="fa-workspace">تایم‌لاین چندرنگ دقیق، همگامی لایه‌های ویدیو و خروجی فوری</h2>
-        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. در نسخه ${faVersion} ترتیب لایه‌های چندترکی ویدیو بین مانیتور زنده و خروجی MP4 کاملاً همسان شده، تیترهای راست‌به‌چپ فارسی بدون بریدگی در حاشیه امن قرار می‌گیرند و خروجی MP4 بلافاصله پس از ویرایش بدون نیاز به بازگشایی مجدد پروژه اجرا می‌شود.</p>
+        <p class="eyebrow">محیط کار ابسیدین سه‌طیف · نسخه ${faVersion}</p>
+        <h2 id="fa-workspace">چرخ‌های رنگ یکپارچه، خط‌کش دقیق تایم‌لاین و روانکاری ۶۰ فریم</h2>
+        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. در نسخه ${faVersion} پنل کامل اصلاح رنگ با چرخ‌های دایره‌ای، منحنی‌ها و اسکوپ زنده مستقیماً در تب <code>Color</code> بازرس قرار گرفته، خط‌کش و زوم تایم‌لاین با دقت فریم بازنویسی شده، پالت سه‌طیف ابسیدین یکپارچه شده و خروجی MP4 بلافاصله پس از ویرایش اجرا می‌شود.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ${faVersion} با مانیتور ۱۶:۹، پنل رسانه، بازرس تنظیمات، Joy Code و تایم‌لاین چندرنگ.">
+        <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ${faVersion} با چرخ‌های رنگ دایره‌ای در بازرس، مجسمه سه‌بعدی در مانیتور، کتابخانه رسانه، Joy Code و تایم‌لاین دقیق ۶۰ فریم.">
       </figure>
     </section>
 
     <section class="feature feature-grid" aria-labelledby="fa-agent">
       <div class="feature-text">
-        <p class="eyebrow">جدید در نسخه ${faVersion} · مهارت‌های محدودشده و کنترل از راه دور اختیاری تلگرام</p>
-        <h2 id="fa-agent">مسیریابی بدون فراخوانی اضافی مدل، ایمنی بررسی کیفیت و کنترل اختیاری در تلگرام</h2>
-        <p>هر ناحیه‌ای از مانیتور را انتخاب کنید تا مختصات و زمان دقیق آن به‌صورت برچسب <code>[1]</code> به Joy Code متصل شود. نسخه ${faVersion} مسیریابی دوزبانه فارسی/انگلیسی مهارت‌ها با محدودسازی ابزار در میزبان، جداسازی کامل درخواست‌های فقط‌خواندنی بررسی کیفیت، حفاظت دقیق برش هدف و کنترل از راه دور اختیاری در تلگرام (<code>/rc</code>، به‌صورت پیش‌فرض خاموش با دروازه روی دسکتاپ) را اضافه می‌کند. با اتصال و جفت‌سازی ربات شخصی BotFather روی دسکتاپ (توکن در حافظه رمزنگاری‌شده سیستم‌عامل می‌ماند)، پیام‌ها، پاسخ‌ها، دیف‌ها، خلاصه عملیات و جزئیات تأیید از سرورهای تلگرام عبور می‌کنند و درخواست‌های مدل مستقیماً به ارائه‌دهنده ابری/محلی انتخابی شما یا عامل ACP تأییدشده (فعلاً Qwen Code؛ سایر عامل‌های تأییدنشده در تلگرام مسدود می‌مانند) ارسال می‌شوند. این قابلیت از ویرایش تایم‌لاین از راه دور، کنترل پوشه کدنویسی مجاز <code>/workspace</code> و حالت‌های تأیید <code>/approve off</code> (پرسش برای هر تغییر)، <code>/approve auto</code> (افزودنی‌های ایمن تایم‌لاین؛ تغییرات مخرب و کدنویسی نیازمند تأیید) و <code>/approve all</code> (اجرای خودکار ویرایش‌های تایم‌لاین در همان نشست از جمله ویرایش‌های مخرب تایم‌لاین با قابلیت بازگشت با <code>/undo</code> و بازنشانی با <code>/approve off</code> یا خروج/ریستارت، در حالی که اقدامات مخرب کدنویسی همچنان نیازمند تأیید هستند) پشتیبانی می‌کند.</p>
+        <p class="eyebrow">جدید در نسخه ${faVersion} · پل‌های محلی Strata و WanGP و کنترل از راه دور اختیاری تلگرام</p>
+        <h2 id="fa-agent">مدل‌های وزن‌باز محلی، ۳۶ عامل ACP و ارسال خودکار خروجی ویدیو در تلگرام</h2>
+        <p>سرور محلی Strata (مدل زبانی و بینایی MIT) و WanGP (تولید ویدیو و تصویر روی کارت گرافیک بدون اعتبار و بدون گنجاندن کد WanGP در اپ) را با آزادسازی خودکار VRAM در منوی <code>Joy Code → Local Bridges</code> متصل کنید — حتی در حالت حریم خصوصی Local-only. نسخه ${faVersion} در کنار ۳۶ عامل ACP و انتخاب ناحیه روی مانیتور، کنترل از راه دور اختیاری در تلگرام (<code>/rc</code>، به‌صورت پیش‌فرض خاموش با دروازه روی دسکتاپ و همراه با ارسال فایل ویدیوی نهایی در چت) را ارائه می‌دهد. با اتصال و جفت‌سازی ربات شخصی BotFather روی دسکتاپ (توکن در حافظه رمزنگاری‌شده سیستم‌عامل می‌ماند)، پیام‌ها، پاسخ‌ها، دیف‌ها، خلاصه عملیات و جزئیات تأیید از سرورهای تلگرام عبور می‌کنند و درخواست‌های مدل مستقیماً به ارائه‌دهنده ابری/محلی انتخابی شما یا عامل ACP تأییدشده (فعلاً Qwen Code؛ سایر عامل‌های تأییدنشده در تلگرام مسدود می‌مانند) ارسال می‌شوند. این قابلیت از ویرایش تایم‌لاین از راه دور، کنترل پوشه کدنویسی مجاز <code>/workspace</code> و حالت‌های تأیید <code>/approve off</code> (پرسش برای هر تغییر)، <code>/approve auto</code> (افزودنی‌های ایمن تایم‌لاین؛ تغییرات مخرب و کدنویسی نیازمند تأیید) و <code>/approve all</code> (اجرای خودکار ویرایش‌های تایم‌لاین در همان نشست از جمله ویرایش‌های مخرب تایم‌لاین با قابلیت بازگشت با <code>/undo</code> و بازنشانی با <code>/approve off</code> یا خروج/ریستارت، در حالی که اقدامات مخرب کدنویسی همچنان نیازمند تأیید هستند) پشتیبانی می‌کند.</p>
       </div>
       <figure class="shot-frame">
-        <img class="shot" src="/img/point-to-agent.webp" width="1920" height="1038" alt="انتخاب ناحیه روی مانیتور و اتصال برچسب زمینه [1] به Joy Code.">
-        <figcaption>انتخاب مستقیم ناحیه روی مانیتور و ارسال دقیق فریم به Joy Code.</figcaption>
+        <img class="shot" src="/img/local-bridges.webp" width="1920" height="1038" alt="تنظیمات پل‌های محلی Strata و WanGP با مدیریت خودکار حافظه کارت گرافیک VRAM.">
+        <figcaption>پل‌های محلی Strata LLM و WanGP MCP v2.1 با تبادل خودکار حافظه گرافیکی.</figcaption>
       </figure>
       <figure class="shot-frame">
         <img class="shot" src="/img/acp-harnesses.webp" width="1920" height="1038" alt="لیست عامل‌های کدنویسی محلی ACP در تنظیمات Joy Code شامل Grok، Qwen، Claude، Codex و Kimi.">
@@ -430,20 +445,20 @@ function persianHomeBody(tag) {
     <section class="feature feature-grid" aria-labelledby="fa-finishing">
       <div class="feature-text">
         <p class="eyebrow">تکمیل و خروجی استودیویی</p>
-        <h2 id="fa-finishing">میکسر صوتی، پیش‌نمایش‌های بازسازی‌شده افکت و رنگ، صحنه سه‌بعدی و هوش مصنوعی شخصی</h2>
-        <p>صدا را با میکسر تمام‌عرض، لیمیتر مستر و استانداردسازی LUFS تنظیم کنید. پیش‌نمایش‌های جدید برای ۳۷ افکت GPU، ۳۸ ترنزیشن متحرک GL و استایل‌های رنگ زنده (Looks) با مقایسه لحظه‌ای در دسترس هستند؛ در کنار صحنه‌های HTML آزاد <code>openfilm-0.1</code> با <code>domOverrides</code> و اتصال امن حساب‌های شخصی Runway و Kling با تأیید صریح هزینه.</p>
+        <h2 id="fa-finishing">میکسر صوتی، ۳۷ افکت GPU، صداهای فارسی MIT و هوش مصنوعی شخصی</h2>
+        <p>صدا را با میکسر تمام‌عرض، لیمیتر مستر و استانداردسازی LUFS تنظیم کنید. از ۳۷ افکت GPU، ۳۸ ترنزیشن متحرک GL، استایل‌های رنگ با انتقال مستقیم به چرخ‌های رنگ بازرس، صداهای فارسی MIT Chatterbox و زیرنویس Whisper v2 فارسی، صحنه‌های HTML واکنش‌پذیر به ضرب‌آهنگ و اتصال امن حساب‌های شخصی Runway و Kling با تأیید صریح هزینه استفاده کنید.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/audio-mixer.webp" width="1920" height="1038" alt="میکسر صوتی تمام‌عرض زیر تایم‌لاین با فیدر مستر، لیمیتر، LUFS و کنترل جداگانه هر ترک.">
         <figcaption>میکسر صوتی استودیویی با متر لحظه‌ای مستر و لیمیتر.</figcaption>
       </figure>
       <figure class="shot-frame">
-        <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="پنل افکت‌های زنده GPU شامل بلور، بلوم، گلو و تنظیمات رنگ در کنار مانیتور برنامه.">
-        <figcaption>پیش‌نمایش ۳۷ افکت زنده GPU، ۳۸ ترنزیشن GL، استایل‌های رنگ و نورپردازی سه‌بعدی به‌صورت کاملاً آفلاین.</figcaption>
+        <img class="shot" src="/img/enhance-effects.webp" width="1920" height="1038" alt="پنل افکت‌های زنده GPU در کنار مانیتور برنامه و چرخ‌های رنگ دایره‌ای.">
+        <figcaption>۳۷ افکت زنده GPU، ۳۸ ترنزیشن GL، استایل‌های رنگ و چرخ‌های رنگ به‌صورت کاملاً آفلاین.</figcaption>
       </figure>
       <figure class="shot-frame shot-frame-wide">
         <img class="shot" src="/img/personal-ai.webp" width="1920" height="1038" alt="بخش اتصال حساب‌های شخصی Runway و Kling در تنظیمات با احراز هویت امن محلی OAuth.">
-        <figcaption>اتصال امن حساب‌های شخصی Runway و Kling با رمزنگاری محلی سیستم‌عامل.</figcaption>
+        <figcaption>اتصال امن حساب‌های شخصی Runway و Kling با رمزنگاری محلی در کنار WanGP آفلاین.</figcaption>
       </figure>
     </section>
 
@@ -477,8 +492,9 @@ ${providerRows()}
     </section>
 
     <section class="section-block" aria-labelledby="local-models">
-      <h2 id="local-models">100% Offline Local Models</h2>
-      <p>Point Joy Code at Ollama, LM Studio, or any OpenAI-compatible server on localhost with no API key required.</p>
+      <h2 id="local-models">100% Offline Local Bridges (Strata, WanGP &amp; Ollama)</h2>
+      <p>Point Joy Code at your own user-hosted <strong>Strata</strong> (MIT, <code>http://127.0.0.1:8080/v1</code>) LLM/vision server, <strong>WanGP</strong> (MCP v2.1, <code>http://127.0.0.1:8000/mcp</code> or <code>:7866/mcp</code>) visual generator with automatic single-GPU VRAM handoff, or Ollama / LM Studio on localhost with no API key required. Loopback Strata and WanGP bridges continue working inside <strong>Local-only privacy mode</strong>.</p>
+      <p class="small"><strong>Third-party notice:</strong> Zero Strata or WanGP source code, model weights, or binaries are bundled in JOY Media. WanGP is an independent external project by DeepBeepMeep distributed under the WanGP Community License 2.0 and connected strictly as a separate process over MCP HTTP; see <a href="${REPOSITORY_URL}/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a> for full details.</p>
     </section>`;
 
 const PRIVACY_BODY = `    <section class="page-head">
@@ -491,7 +507,7 @@ const PRIVACY_BODY = `    <section class="page-head">
       <li><strong>No telemetry.</strong> Zero usage tracking, analytics, or crash pings leave your computer.</li>
       <li><strong>No JOY server in the loop.</strong> Core editing, 3D rendering, HTML scenes, and 4K encoding run completely offline.</li>
       <li><strong>OS-encrypted local vault (storage only).</strong> Optional AI keys, OAuth tokens, and optional personal Telegram bot tokens are stored locally using Windows DPAPI / OS secure storage with fail-closed encryption checks and no plaintext fallback.</li>
-      <li><strong>Direct model provider calls when invoked.</strong> Prompts and bounded context go directly from your machine to the cloud or local model provider or local ACP harness you select — never through a JOY server.</li>
+      <li><strong>Direct model provider &amp; local bridge calls when invoked.</strong> Prompts and bounded context go directly from your machine to the local bridge (Strata / WanGP on loopback, permitted in Local-only mode), cloud provider, or local ACP harness you select — never through a JOY server.</li>
       <li><strong>Opt-in Telegram server transport.</strong> Telegram remote control (<code>/rc</code>) is off by default and runs its gateway on desktop, not on a JOY server. When you explicitly enable and pair your bot, Telegram traffic reaches Telegram servers (<code>api.telegram.org</code>), carrying your messages, session label, status, screened replies, diffs, action summaries, and approval details; messages already delivered to Telegram remain outside JOY's control. Turning on Local-only mode blocks Telegram traffic and remote turns.</li>
     </ul>
     <p>This website itself is 100% static HTML and CSS with zero JavaScript, zero cookies, zero forms, and zero analytics.</p>`;

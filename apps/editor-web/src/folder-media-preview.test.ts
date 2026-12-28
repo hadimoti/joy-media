@@ -1420,4 +1420,102 @@ describe('folder preview consumers', () => {
     ).toEqual(retained);
     expect(fetchFile).not.toHaveBeenCalled();
   });
+
+  it('relinks an unavailable folder asset via desktop folder stream import and repoints clips (BUG-P11-JC-19)', async () => {
+    const empty = createEmptyEditorProject({
+      projectId: 'native-project-id',
+      title: 'Folder relink',
+      now: '2026-12-24T00:00:00Z',
+      width: 320,
+      height: 180,
+      fps: 30,
+    });
+    const timeline = {
+      ...empty.timeline,
+      compositions: {
+        root: {
+          ...empty.timeline.compositions.root!,
+          tracks: empty.timeline.compositions.root!.tracks.map((track) =>
+            track.family === 'audio'
+              ? {
+                  ...track,
+                  clips: [
+                    {
+                      id: 'fixture-clip',
+                      kind: 'video' as const,
+                      assetId: asset.id,
+                      startUs: 0,
+                      durationUs: 1_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                }
+              : track,
+          ),
+        },
+      },
+    };
+    const session = {
+      timelineProject: timeline,
+      visualProject: { ...empty.visual, assets: { [asset.id]: asset } },
+      historyEntries: [],
+      historyCursorSequence: 0,
+      dispatchCompound: vi.fn(),
+    };
+    const token = 'a'.repeat(48);
+    let begunAssetId = '';
+    const invoke = vi.fn(async (ch: string, payload: Record<string, unknown>) => {
+      if (ch === channel) return { kind: 'unavailable' };
+      if (ch === 'desktop.media.project.folder.import-stream') {
+        const req = payload.request as Record<string, unknown>;
+        if (req.action === 'inspect') return { kind: 'ready', revision: 'rev-folder-1' };
+        if (req.action === 'begin-import') {
+          begunAssetId = String(req.assetId);
+          return {
+            kind: 'begun',
+            token,
+            revision: 'rev-folder-1',
+            assetId: begunAssetId,
+            sha256: req.sha256,
+            bytes: req.bytes,
+          };
+        }
+        if (req.action === 'append') return { kind: 'appended', nextOffset: bytes.length };
+        if (req.action === 'finish') {
+          return {
+            kind: 'added',
+            revision: 'rev-folder-1',
+            assetId: begunAssetId,
+            sha256,
+            bytes: bytes.length,
+          };
+        }
+      }
+      return { kind: 'unavailable' };
+    });
+    vi.stubGlobal('window', {
+      location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: {
+        channels: [
+          channel,
+          'desktop.media.project.folder.preview.release',
+          'desktop.media.project.folder.import-stream',
+        ],
+        invoke,
+      },
+    });
+    const host = createMissingMediaHost(session, async () => ({
+      get: vi.fn(async () => undefined),
+      put: vi.fn(async () => {}),
+    }));
+    const entries = await host.list();
+    expect(entries).toHaveLength(1);
+    const chosen = new File([bytes], 'original.wav', { type: 'audio/wav' });
+    const outcome = await host.useDifferentFile(entries[0]!, chosen);
+    expect(outcome).toMatchObject({ ok: true, clipCount: 1 });
+    if (outcome.ok) {
+      expect(outcome.replacementId).toMatch(/^folder-import-[a-f0-9]{32}$/);
+    }
+    expect(session.dispatchCompound).toHaveBeenCalledTimes(1);
+  });
 });

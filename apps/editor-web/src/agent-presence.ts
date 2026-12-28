@@ -240,7 +240,10 @@ export function reduceAgentPresence(
   if (state.runId !== undefined && event.runId !== state.runId) return state;
   if (state.status === 'completed' || state.status === 'failed' || state.status === 'cancelled')
     return state;
-  if (event.revision < state.revision) return state;
+  const isTerminalKind =
+    event.kind === 'completed' || event.kind === 'failed' || event.kind === 'cancelled';
+  if (!isTerminalKind && event.revision < state.revision) return state;
+  const effectiveRevision = Math.max(state.revision, event.revision);
 
   const projectId = event.projectId ?? state.projectId;
   const isUnverified = event.targetDiagnostic !== undefined;
@@ -285,7 +288,7 @@ export function reduceAgentPresence(
       projectId,
       runId: event.runId,
       seq: event.seq,
-      revision: event.revision,
+      revision: effectiveRevision,
       phase,
       phaseStartedAt,
       targets: Object.freeze([]),
@@ -313,7 +316,7 @@ export function reduceAgentPresence(
       projectId,
       runId: event.runId,
       seq: event.seq,
-      revision: event.revision,
+      revision: effectiveRevision,
       phase: 'completed',
       phaseStartedAt,
       targets,

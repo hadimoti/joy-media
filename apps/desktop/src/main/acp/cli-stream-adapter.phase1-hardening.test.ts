@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LocalDatabase } from '../../store/local-database.js';
+import { isBackgroundToolResultStillRunning } from './cli-stream-adapter.js';
 import { createJoyAcpBridge } from './joy-acp-bridge.js';
 
 const require = createRequire(import.meta.url);
@@ -414,5 +415,92 @@ describe('Phase 1 hardening: tool/MCP evidence, model identity, and per-attempt 
     const valid = await runPeer(validScript, 3);
     expect(valid.ok).toBe(true);
     expect(valid.replyText).toBe('PEER_REPLY');
+  });
+
+  it('BUG-P11-JC-07: keeps background shell tool calls in_progress until child process actually exits', () => {
+    // Live PID reported in background shell output -> still running (must NOT emit completed)
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: true,
+        rawOutput: 'Command started in background (PID 42424): node render.mjs --all --out frames',
+        checkPidAlive: (pid) => pid === 42424,
+      }),
+    ).toBe(true);
+
+    // Same PID after process exit -> completed
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: true,
+        rawOutput: 'Command started in background (PID 42424): node render.mjs --all --out frames',
+        checkPidAlive: () => false,
+      }),
+    ).toBe(false);
+
+    // Background start message without PID or exit code -> still running
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: false,
+        rawOutput: 'Running in background: node render.mjs --all --out frames',
+      }),
+    ).toBe(true);
+
+    // Background output explicitly reporting exit code 0 -> completed
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: true,
+        rawOutput: 'Background task exited with exit code 0',
+      }),
+    ).toBe(false);
+
+    // Ordinary foreground command output -> completed
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: false,
+        rawOutput: 'Rendered 720 frames successfully.',
+      }),
+    ).toBe(false);
+
+    // Ordinary foreground command whose stdout happens to mention a live PID -> MUST NOT stall
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: false,
+        rawOutput: `TaskList result: node.exe pid: ${process.pid} (completed)`,
+        checkPidAlive: () => true,
+      }),
+    ).toBe(false);
+
+    // Background command that explicitly reports exit even with a PID present -> completed
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: true,
+        rawOutput: 'Background task PID 42424 exited with exit code 0',
+        checkPidAlive: () => true,
+      }),
+    ).toBe(false);
+
+    // Non-shell tools (Read / Grep) returning text mentioning "still running" or "background process" -> completed immediately
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: false,
+        toolName: 'Read',
+        rawOutput:
+          '// Check if background process is still running before exit\nRunning in background',
+      }),
+    ).toBe(false);
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: false,
+        toolName: 'Grep',
+        rawOutput: 'src/cli.ts:12: background process still running',
+      }),
+    ).toBe(false);
+    // Even for a shell tool without requestedBackground, bare "still running" or "background process" does not stall
+    expect(
+      isBackgroundToolResultStillRunning({
+        requestedBackground: false,
+        toolName: 'Bash',
+        rawOutput: 'grep match: background process is still running',
+      }),
+    ).toBe(false);
   });
 });

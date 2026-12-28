@@ -4,15 +4,32 @@
  * geometry so zoom/fit and clip widths stay one source of truth.
  */
 
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  buildRulerTicks,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import {
   fitPixelsPerSecond,
   pixelToTime,
   timeToPixel,
   type TimelineViewport,
 } from '@joy-media/timeline-engine';
-import { TimelineRuler, TimelineTracksGrid } from './TimelineRuler.js';
+import { TimelineRuler, TimelineTracksGrid, useDevicePixelRatio } from './TimelineRuler.js';
+import {
+  buildPrecisionRulerTicks,
+  computeAnchoredZoomScrollLeft,
+  computeTimelineZoomBounds,
+  computeZoomRunwayPaddingPx,
+  normalizeWheelDeltaY,
+  resolveAdaptiveRulerConfig,
+  snapPixelToDeviceGrid,
+  wheelDeltaToZoomFactor,
+} from './timeline-ruler-scale.js';
 import { formatTime } from './format-time.js';
 import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
 import {
@@ -29,6 +46,7 @@ import {
 } from './icons.js';
 import {
   TIMELINE_END_PADDING_PX,
+  TIMELINE_TRACK_GUTTER_WIDTH_PX,
   timelineContentWidthPx,
   timelineMinWidthStyle,
   timelineOriginStyle,
@@ -42,6 +60,9 @@ import type { ProjectWaveformWitness } from './witnessed-waveform.js';
 import { EditorPanelContext } from './editor-panel-context.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import type { TimelineMediaCacheScope } from './timeline-media-cache.js';
+
+const SCROLL_VIRTUAL_BUCKET_PX = 160;
+const SCROLL_IDLE_SETTLE_MS = 120;
 
 export type TimelineCanvasIcon =
   TimelineElementKind | 'script' | 'prompt' | 'generation' | 'agent' | 'generic';
@@ -103,6 +124,8 @@ export interface TimelineCanvasProps {
   readonly markers?: readonly TimelineCanvasMarker[];
   readonly onRemoveMarker?: (id: string) => void;
   readonly transitions?: readonly TransitionV1[];
+  /** Optional anchored wheel-zoom handler so parent surfaces keep zoom bounds & scroll anchor unified. */
+  readonly onWheelZoom?: (factor: number, anchorClientX: number) => void;
   /** Files dropped from the desktop or a folder: on a lane (that track) or below the tracks (a new track). */
   readonly onFilesDrop?: (
     files: readonly File[],
@@ -308,6 +331,7 @@ function InspectClip({
         kind={elementKind}
         widthPx={layoutWidthPx}
         pixelsPerSecond={viewport.pixelsPerSecond}
+        waveformRenderer="canvas"
         {...(item.media === undefined ? {} : { media: item.media })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
         projectWaveform={projectWaveform}
@@ -346,39 +370,220 @@ export function TimelineCanvas({
   markers = [],
   onRemoveMarker,
   transitions = [],
+  onWheelZoom,
   onFilesDrop,
 }: TimelineCanvasProps) {
   const panelContext = useContext(EditorPanelContext);
   const [fileDropTarget, setFileDropTarget] = useState<string | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const laneMeasureRef = useRef<HTMLDivElement | null>(null);
+  const gridElRef = useRef<HTMLDivElement | null>(null);
+  const playheadElRef = useRef<HTMLSpanElement | null>(null);
+  const playheadScrubElRef = useRef<HTMLSpanElement | null>(null);
+  const playheadLanePxRef = useRef(0);
   const { selectedMarkerId, selectMarker, removeMarker } = useTimelineMarkerSelection(markers, {
     clipSelected: selectedClipIds.size > 0,
     ...(onRemoveMarker === undefined ? {} : { onRemoveMarker }),
   });
   const safeDurationUs = Math.max(1, durationUs);
   const [visiblePx, setVisiblePx] = useState({ left: 0, width: 1920 });
+  const scrollLeftRef = useRef(0);
+  const lastCommittedScrollBucketRef = useRef(0);
+  const scrollSettleTimerRef = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (scrollSettleTimerRef.current !== undefined) {
+        window.clearTimeout(scrollSettleTimerRef.current);
+      }
+    },
+    [],
+  );
   const activeRate =
     panelContext?.timelineProject?.compositions[
       panelContext.activeTimelineCompositionId ?? panelContext.timelineProject.rootCompositionId
     ]?.frameRate;
+  const dpr = useDevicePixelRatio();
+  const previousMajorUnitsRef = useRef<number | undefined>(undefined);
+  const previousRateKeyRef = useRef<string | undefined>(undefined);
+  const pendingZoomScrollRef = useRef<{
+    readonly targetPps: number;
+    readonly scrollLeft: number;
+  } | null>(null);
 
-  const laneWidthPx = Math.max(
-    64,
-    timeToPixel(safeDurationUs, { ...viewport, originUs: 0 }) + TIMELINE_END_PADDING_PX,
+  const laneViewportWidthPx = timelineContentWidthPx(visiblePx.width);
+  const zoomBounds = useMemo(
+    () =>
+      computeTimelineZoomBounds({
+        timelineDurationUs: safeDurationUs,
+        laneViewportWidthPx,
+        ...(activeRate ? { frameRate: activeRate } : {}),
+        currentPixelsPerSecond: viewport.pixelsPerSecond,
+      }),
+    [safeDurationUs, laneViewportWidthPx, activeRate, viewport.pixelsPerSecond],
   );
+  const contentWidthPx = timeToPixel(safeDurationUs, { ...viewport, originUs: 0 });
+  const endPaddingPx = computeZoomRunwayPaddingPx({
+    autoFit,
+    laneViewportWidthPx,
+    pixelsPerSecond: viewport.pixelsPerSecond,
+    minPps: zoomBounds.minPps,
+    maxPps: zoomBounds.maxPps,
+    contentWidthPx,
+    basePaddingPx: TIMELINE_END_PADDING_PX,
+  });
+  const laneWidthPx = Math.max(64, contentWidthPx + endPaddingPx);
+
+  const frameRateKey = activeRate ? `${activeRate.num}/${activeRate.den}` : 'none';
+  const rulerConfig = useMemo(() => {
+    const previousMajorUnits =
+      previousRateKeyRef.current === frameRateKey ? previousMajorUnitsRef.current : undefined;
+    return resolveAdaptiveRulerConfig({
+      pixelsPerSecond: viewport.pixelsPerSecond,
+      ...(activeRate ? { frameRate: activeRate } : {}),
+      ...(previousMajorUnits === undefined ? {} : { previousMajorUnits }),
+    });
+  }, [viewport.pixelsPerSecond, activeRate, frameRateKey]);
+  useLayoutEffect(() => {
+    previousRateKeyRef.current = frameRateKey;
+    previousMajorUnitsRef.current = rulerConfig.majorUnits;
+  }, [frameRateKey, rulerConfig.majorUnits]);
+
   const rulerTicks = useMemo(
     () =>
-      buildRulerTicks({
+      buildPrecisionRulerTicks({
         durationUs: safeDurationUs,
         visiblePx,
-        minMajorPx: 96,
         ...(activeRate ? { frameRate: activeRate } : {}),
         pixelsPerSecond: viewport.pixelsPerSecond,
         originUs: 0,
+        config: rulerConfig,
+        devicePixelRatio: dpr,
       }),
-    [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate],
+    [safeDurationUs, viewport.pixelsPerSecond, visiblePx, activeRate, rulerConfig, dpr],
   );
+
+  const syncScrollImperativeDom = (scrollLeft: number) => {
+    if (gridElRef.current !== null) {
+      gridElRef.current.style.clipPath = scrollLeft > 0 ? `inset(0px 0px 0px ${scrollLeft}px)` : '';
+    }
+    const hidden = playheadLanePxRef.current < scrollLeft;
+    if (playheadElRef.current !== null) {
+      playheadElRef.current.style.visibility = hidden ? 'hidden' : '';
+    }
+    if (playheadScrubElRef.current !== null) {
+      playheadScrubElRef.current.style.visibility = hidden ? 'hidden' : '';
+    }
+  };
+
+  useLayoutEffect(() => {
+    const pending = pendingZoomScrollRef.current;
+    if (pending === null) return;
+    if (Math.abs(viewport.pixelsPerSecond - pending.targetPps) > 1e-6) return;
+    pendingZoomScrollRef.current = null;
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    scroller.scrollLeft = pending.scrollLeft;
+    scrollLeftRef.current = scroller.scrollLeft;
+    lastCommittedScrollBucketRef.current = scroller.scrollLeft;
+    scroller.style.setProperty('--timeline-scroll-left', `${scroller.scrollLeft}px`);
+    syncScrollImperativeDom(scroller.scrollLeft);
+    setVisiblePx((current) =>
+      Math.abs(current.left - scroller.scrollLeft) < 0.5
+        ? current
+        : { ...current, left: scroller.scrollLeft },
+    );
+  }, [viewport.pixelsPerSecond]);
+
+  const wheelZoomStateRef = useRef({
+    onWheelZoom,
+    onViewportChange,
+    viewport,
+    safeDurationUs,
+    activeRate,
+    playheadUs,
+  });
+  wheelZoomStateRef.current = {
+    onWheelZoom,
+    onViewportChange,
+    viewport,
+    safeDurationUs,
+    activeRate,
+    playheadUs,
+  };
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    let pendingDeltaY = 0;
+    let latestClientX = 0;
+    let rafId: number | undefined;
+
+    const flush = () => {
+      rafId = undefined;
+      const deltaY = pendingDeltaY;
+      pendingDeltaY = 0;
+      const factor = wheelDeltaToZoomFactor(deltaY, 0);
+      if (Math.abs(factor - 1) <= 1e-9) return;
+      const state = wheelZoomStateRef.current;
+      if (state.onWheelZoom !== undefined) {
+        state.onWheelZoom(factor, latestClientX);
+        return;
+      }
+      const laneWidth = Math.max(0, scroller.clientWidth - TIMELINE_TRACK_GUTTER_WIDTH_PX);
+      const bounds = computeTimelineZoomBounds({
+        timelineDurationUs: state.safeDurationUs,
+        laneViewportWidthPx: laneWidth,
+        ...(state.activeRate ? { frameRate: state.activeRate } : {}),
+        currentPixelsPerSecond: state.viewport.pixelsPerSecond,
+      });
+      const clamped = Math.min(
+        bounds.maxPps,
+        Math.max(bounds.minPps, state.viewport.pixelsPerSecond * factor),
+      );
+      if (laneWidth > 0 && Math.abs(clamped - state.viewport.pixelsPerSecond) > 1e-9) {
+        const anchorLaneX = Math.max(
+          0,
+          Math.min(
+            laneWidth,
+            latestClientX - scroller.getBoundingClientRect().left - TIMELINE_TRACK_GUTTER_WIDTH_PX,
+          ),
+        );
+        const scrollLeft = computeAnchoredZoomScrollLeft({
+          currentScrollLeft: scroller.scrollLeft,
+          currentPps: state.viewport.pixelsPerSecond,
+          nextPps: clamped,
+          laneViewportWidthPx: laneWidth,
+          playheadUs: state.playheadUs,
+          anchorLaneX,
+        });
+        pendingZoomScrollRef.current = { targetPps: clamped, scrollLeft };
+        scrollLeftRef.current = scrollLeft;
+        lastCommittedScrollBucketRef.current = scrollLeft;
+        setVisiblePx((current) =>
+          Math.abs(current.left - scrollLeft) < 0.5 ? current : { ...current, left: scrollLeft },
+        );
+      } else {
+        pendingZoomScrollRef.current = null;
+      }
+      state.onViewportChange({ ...state.viewport, pixelsPerSecond: clamped });
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      pendingDeltaY += normalizeWheelDeltaY(event.deltaY, event.deltaMode);
+      latestClientX = event.clientX;
+      if (rafId === undefined) {
+        rafId = requestAnimationFrame(flush);
+      }
+    };
+
+    scroller.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      scroller.removeEventListener('wheel', handleWheel);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   useEffect(() => {
     const root = scrollRef.current;
@@ -403,18 +608,52 @@ export function TimelineCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fit writer
   }, [autoFit, safeDurationUs, onViewportChange]);
 
-  const playheadLeft = timelineOriginStyle(timeToPixel(playheadUs, { ...viewport, originUs: 0 }));
+  const playheadLanePx = snapPixelToDeviceGrid(
+    timeToPixel(playheadUs, { ...viewport, originUs: 0 }),
+    dpr,
+  );
+  playheadLanePxRef.current = playheadLanePx;
+  const playheadLeft = timelineOriginStyle(playheadLanePx);
+  useLayoutEffect(() => {
+    syncScrollImperativeDom(scrollRef.current?.scrollLeft ?? scrollLeftRef.current);
+  }, [playheadLanePx, visiblePx.left]);
 
   return (
     <div
       className={['timeline-tracks', className].filter(Boolean).join(' ')}
       ref={scrollRef}
-      onScroll={(event) =>
-        setVisiblePx({
-          left: event.currentTarget.scrollLeft,
-          width: event.currentTarget.clientWidth,
-        })
-      }
+      data-overlay-scrollbar-inset-left={TIMELINE_TRACK_GUTTER_WIDTH_PX}
+      style={{ '--timeline-scroll-left': `${scrollLeftRef.current}px` } as CSSProperties}
+      onScroll={(event) => {
+        const left = event.currentTarget.scrollLeft;
+        const width = event.currentTarget.clientWidth;
+        scrollLeftRef.current = left;
+        event.currentTarget.style.setProperty('--timeline-scroll-left', `${left}px`);
+        syncScrollImperativeDom(left);
+        if (scrollSettleTimerRef.current !== undefined) {
+          window.clearTimeout(scrollSettleTimerRef.current);
+        }
+        if (
+          Math.abs(left - lastCommittedScrollBucketRef.current) >= SCROLL_VIRTUAL_BUCKET_PX ||
+          width !== visiblePx.width
+        ) {
+          const bucket = Math.round(left / SCROLL_VIRTUAL_BUCKET_PX) * SCROLL_VIRTUAL_BUCKET_PX;
+          lastCommittedScrollBucketRef.current = bucket;
+          setVisiblePx({ left: bucket, width });
+        }
+        scrollSettleTimerRef.current = window.setTimeout(() => {
+          scrollSettleTimerRef.current = undefined;
+          const settled = scrollRef.current?.scrollLeft ?? scrollLeftRef.current;
+          const settledWidth = scrollRef.current?.clientWidth ?? width;
+          scrollLeftRef.current = settled;
+          lastCommittedScrollBucketRef.current = settled;
+          setVisiblePx((prev) =>
+            Math.abs(prev.left - settled) < 0.5 && prev.width === settledWidth
+              ? prev
+              : { left: settled, width: settledWidth },
+          );
+        }, SCROLL_IDLE_SETTLE_MS);
+      }}
       {...(onFilesDrop === undefined
         ? {}
         : {
@@ -485,14 +724,20 @@ export function TimelineCanvas({
           onSeek={onSeek}
         />
         <span
+          ref={playheadScrubElRef}
           className="timeline-playhead timeline-playhead--scrub"
           style={{ left: playheadLeft }}
           aria-hidden="true"
         />
       </div>
       <div className="timeline-tracks-inner" ref={laneMeasureRef}>
-        <TimelineTracksGrid ticks={rulerTicks} widthPx={laneWidthPx} />
-        <span className="timeline-playhead" style={{ left: playheadLeft }} aria-hidden="true" />
+        <TimelineTracksGrid gridRef={gridElRef} ticks={rulerTicks} widthPx={laneWidthPx} />
+        <span
+          ref={playheadElRef}
+          className="timeline-playhead"
+          style={{ left: playheadLeft }}
+          aria-hidden="true"
+        />
         {tracks.map((track, index) => (
           <div
             className={`timeline-track${track.advanced === true ? ' is-data' : ''}`}

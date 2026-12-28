@@ -78,6 +78,7 @@ describe('creative skill bodies', () => {
 
       const compactRendered = renderSkillBodyForBudget(body.id, 'compact');
       expect(compactRendered).toBeDefined();
+      expect(compactRendered).toBe(`[${body.id}@v${body.version}] ${body.compactCard}`);
       expect(getUtf8ByteLength(compactRendered!)).toBeLessThanOrEqual(
         CREATIVE_SKILL_COMPACT_CARD_MAX_BYTES,
       );

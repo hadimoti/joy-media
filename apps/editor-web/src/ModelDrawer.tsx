@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
-import type { ByokSessionStatus, JoyProviderMode } from './joy-agent/protocol.js';
+import {
+  isJoyAgentProviderId,
+  type ByokSessionStatus,
+  type JoyProviderMode,
+} from './joy-agent/protocol.js';
 import { confirmDialog } from './app-dialogs.js';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { PROVIDER_REGISTRY, type RegistryProviderId } from '@joy-media/provider-sdk';
@@ -18,6 +22,7 @@ import {
   listDesktopProviderProfiles,
   deleteDesktopProviderProfile,
   fetchDesktopProviderModels,
+  getDesktopLocalBridges,
   type DesktopProviderProfile,
 } from './desktop-client.js';
 import './ModelDrawer.css';
@@ -271,12 +276,29 @@ export function ModelDrawer({
         if (sessionProvider === undefined) {
           throw new Error('This provider is not available in this build');
         }
+        let strataMeta:
+          | {
+              readonly contextLength?: number | undefined;
+              readonly maxOutputTokens?: number | undefined;
+            }
+          | undefined;
+        if ((newProvider as string) === 'strata' && isDesktopHost()) {
+          const bridges = await getDesktopLocalBridges().catch(() => undefined);
+          strataMeta = bridges?.config.strata.detectedMeta;
+        }
         configurationFailed = true;
         const nextStatus = await engineClient.configure({
           provider: sessionProvider,
+          ...(isJoyAgentProviderId(newProvider) ? { providerId: newProvider } : {}),
           baseUrl: newBaseUrl.trim(),
           modelId: newSelectedModel.trim(),
           profileId: saved.id,
+          ...(strataMeta?.contextLength !== undefined
+            ? { contextLength: strataMeta.contextLength }
+            : {}),
+          ...(strataMeta?.maxOutputTokens !== undefined
+            ? { maxOutputTokens: strataMeta.maxOutputTokens }
+            : {}),
         });
         configurationFailed = false;
         acpSelectionStore.select(null);
@@ -338,12 +360,29 @@ export function ModelDrawer({
         if (sessionProvider === undefined) {
           throw new Error('This provider is not available in this build');
         }
+        let strataMeta:
+          | {
+              readonly contextLength?: number | undefined;
+              readonly maxOutputTokens?: number | undefined;
+            }
+          | undefined;
+        if (profile.provider === 'strata' && isDesktopHost()) {
+          const bridges = await getDesktopLocalBridges().catch(() => undefined);
+          strataMeta = bridges?.config.strata.detectedMeta;
+        }
         configurationFailed = true;
         const nextStatus = await engineClient.configure({
           provider: sessionProvider,
+          ...(isJoyAgentProviderId(profile.provider) ? { providerId: profile.provider } : {}),
           baseUrl: profile.baseUrl,
           modelId,
           profileId: profile.id,
+          ...(strataMeta?.contextLength !== undefined
+            ? { contextLength: strataMeta.contextLength }
+            : {}),
+          ...(strataMeta?.maxOutputTokens !== undefined
+            ? { maxOutputTokens: strataMeta.maxOutputTokens }
+            : {}),
         });
         configurationFailed = false;
         acpSelectionStore.select(null);

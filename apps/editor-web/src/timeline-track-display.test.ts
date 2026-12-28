@@ -103,4 +103,47 @@ describe('timeline-track-display (5C-02)', () => {
       'Unsolo track A2',
     );
   });
+
+  it('strips duplicated or conflicting leading lane prefixes from track names without corrupting normal names (BUG-P11-JC-10)', () => {
+    const display = buildStableTimelineTrackDisplay([
+      { id: 'track-v3', kind: 'video', name: 'V3 - Mode B Cards' },
+      { id: 'track-v1', kind: 'video', name: 'Visual 1' },
+      { id: 'track-a2', kind: 'audio', name: 'A2 - Foley' },
+      { id: 'track-a1', kind: 'audio', name: 'A1 · Music & Ambience' },
+      { id: 'track-a24', kind: 'audio', name: 'A24 Trailer Stem' },
+      { id: 'track-dup', kind: 'audio', name: 'A4 A5 - Voiceover' },
+      { id: 'track-empty-prefix', kind: 'audio', name: 'A6 - ' },
+    ]);
+
+    expect(display[0]!.code).toBe('V2');
+    expect(display[0]!.customName).toBe('Mode B Cards');
+    expect(display[0]!.displayLabel).toBe('V2 · Mode B Cards');
+
+    expect(display[1]!.code).toBe('V1');
+    expect(display[1]!.customName).toBeUndefined();
+    expect(display[1]!.displayLabel).toBe('V1');
+
+    expect(display[2]!.code).toBe('A1');
+    expect(display[2]!.customName).toBe('Foley');
+    expect(display[2]!.displayLabel).toBe('A1 · Foley');
+
+    expect(display[3]!.code).toBe('A2');
+    expect(display[3]!.customName).toBe('Music & Ambience');
+    expect(display[3]!.displayLabel).toBe('A2 · Music & Ambience');
+
+    // Non-delimiter names like "A24 Trailer Stem" must survive intact.
+    expect(display[4]!.code).toBe('A3');
+    expect(display[4]!.customName).toBe('A24 Trailer Stem');
+    expect(display[4]!.displayLabel).toBe('A3 · A24 Trailer Stem');
+
+    // Double-prefixed names collapse cleanly.
+    expect(display[5]!.code).toBe('A4');
+    expect(display[5]!.customName).toBe('Voiceover');
+    expect(display[5]!.displayLabel).toBe('A4 · Voiceover');
+
+    // Bare prefix with trailing separator falls back to code only.
+    expect(display[6]!.code).toBe('A5');
+    expect(display[6]!.customName).toBeUndefined();
+    expect(display[6]!.displayLabel).toBe('A5');
+  });
 });

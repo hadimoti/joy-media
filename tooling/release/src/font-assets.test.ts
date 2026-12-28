@@ -146,7 +146,7 @@ describe('editor font redistribution gate', () => {
     const packageNames = CONTENT_FONT_CATALOG.map(
       (font) => font.source.match(/@fontsource[^)]+/)?.[0],
     ).filter((name): name is string => name !== undefined);
-    expect(packageNames).toHaveLength(4);
+    expect(packageNames).toHaveLength(14);
     for (const packageName of packageNames) {
       const manifest = JSON.parse(
         readFileSync(`${editorRoot}node_modules/${packageName}/package.json`, 'utf8'),

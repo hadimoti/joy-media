@@ -23,7 +23,7 @@ import type {
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
 import type { VideoFrameNode } from '@joy-media/render-ir';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
-import type { AgentPanelCommand } from './AgentPanel.js';
+import type { ActiveAgentConnectionRoute, AgentPanelCommand } from './AgentPanel.js';
 import type {
   JoyCodeAttachmentChips,
   JoyCodeAttachmentOwner,
@@ -94,15 +94,24 @@ export interface EditorPanelContextValue {
   /** Missing project media, kept current for dock panels with first-render closures. */
   readonly missingAssetIds: ReadonlySet<string>;
   readonly confirmedMissingAssetIds?: ReadonlySet<string>;
+  readonly catalogImageAssets: ReadonlyArray<{ readonly refId: string; readonly label: string }>;
+  readonly pasteClipsAtPlayhead: () => void;
   /** Opens the Missing media review from dock-panel relink actions. */
   readonly missingReviewRequested: boolean;
   readonly missingReviewTargetAssetId: string | undefined;
   readonly onMissingReviewRequestHandled: () => void;
   readonly previewVideoFrame: DecodedPreviewFrame | undefined;
+  readonly previewVideoFrames?: readonly DecodedPreviewFrame[];
   readonly clipFrameCache: ReadonlyMap<string, ImageDataLike>;
   readonly clipFrameTick: number;
   readonly timelineProject: SpikeProject;
   readonly visualProject: JoyProjectV1;
+  /** Playhead held constant while playing and updated immediately on pause/paused seeks. */
+  readonly pausedPlayheadUs?: number;
+  /** Transient live preview document for slider drags before commit. */
+  readonly transientVisualPreview?: JoyProjectV1 | undefined;
+  readonly setTransientVisualPreview?: (next: JoyProjectV1 | undefined) => void;
+  readonly setTransientAudioPreview?: (next: AudioState | undefined) => void;
   readonly controlPlaneProject: ControlPlaneProjectBinding;
   readonly controlPlaneReady: boolean;
   readonly loadProjectAssetBlob: (
@@ -237,6 +246,12 @@ export interface EditorPanelContextValue {
   readonly initialJoyCodeAttachmentOwner: JoyCodeAttachmentOwner;
   readonly setJoyCodeAttachmentOwner: (owner: JoyCodeAttachmentOwner | undefined) => void;
   readonly pluginHost: ReturnType<typeof createEditorPluginHost>;
+  readonly pluginRevision?: number;
+  readonly missingMediaTick?: number;
+  readonly folderBoundForTimeline?: boolean;
+  readonly confirmedSavedRevision?: string | undefined;
+  readonly nativeApprovalRequired?: boolean;
+  readonly activeAgentRoute?: ActiveAgentConnectionRoute | undefined;
   readonly bumpProjectRevision: () => void;
   readonly bumpPluginRevision: () => void;
   readonly showToast: (

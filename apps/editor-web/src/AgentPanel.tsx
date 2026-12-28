@@ -224,6 +224,7 @@ import {
   type JoyAgentGenerationToolAdapter,
   type JoyAgentGenerationJobSnapshot,
   type JoyAgentStockToolAdapter,
+  type JoyAgentLocalVisualToolAdapter,
 } from './joy-agent/tool-bridge.js';
 import type { JoyAgentObservationAdapterFactory } from './joy-agent/observation-host-factory.js';
 import type {
@@ -311,7 +312,27 @@ import {
   type JoyCodeMessageKey,
 } from './joy-code-messages.js';
 import { JoyCodeFailureCard } from './joy-code-failure-card.js';
-import { JoyCodeMarkdown } from './joy-code-inline-marks.js';
+import {
+  appendStreamedProseChunk,
+  createStreamedProseCodeState,
+  JoyCodeInlineText,
+  JoyCodeMarkdown,
+  type StreamedProseCodeState,
+} from './joy-code-inline-marks.js';
+import {
+  acpLiveTurnStore,
+  buildAcpProjectKey,
+  type AcpCompletedTurnMeta,
+  type AcpDailyFrame,
+  type AcpExportReceipt,
+  type AcpScoutedAssetChip,
+} from './joy-agent/acp-live-turn-store.js';
+import { extractScoutedAssetChipsFromTool } from './joy-agent/acp-monitor-stage-model.js';
+import {
+  deriveCleanConversationTitle,
+  formatPermissionRequestSummary,
+  formatToolStep,
+} from './joy-agent/tool-step-formatter.js';
 import { JoyCodeMediaParts, type JoyCodeMediaPartsProps } from './joy-code-media-parts.js';
 import { readQcReportView, type QcReportView } from './joy-code-qc-report.js';
 import { JoyCodeQcReportCard } from './joy-code-qc-report-card.js';
@@ -435,11 +456,13 @@ function isJoyPolicyErrorCode(code: string | undefined): code is JoyAgentPolicyE
 }
 import { isAcceptedProjectMediaKind } from './joy-agent/attachment-intake.js';
 import {
+  formatEmptyAcpReplyFallback,
   InlinePublicAssistantTurn,
   JoyAssistantTurnFooter,
   shouldAutoScrollConversation,
   type PublicTaskStepItem,
   type PublicToolPartItem,
+  type PublicTurnTimelineSegment,
 } from './joy-agent/public-parts-view.js';
 import type {
   PersistedJoySessionRecord,
@@ -459,6 +482,7 @@ import {
   loadAcpInstalledAgents,
   type AcpInstalledAgentInfo,
 } from './joy-agent/ui/AcpHarnessesAccordion.js';
+import { JoyCodeEmptyEmblem } from './joy-agent/ui/JoyCodeEmptyEmblem.js';
 import { JoyCodeHeader } from './joy-agent/ui/JoyCodeHeader.js';
 import {
   JoyCodeHistoryPopover,
@@ -470,6 +494,7 @@ import { JoyComposer } from './joy-agent/ui/JoyComposer.js';
 import { JoyContextualPauseIsland } from './joy-agent/ui/JoyContextualPauseIsland.js';
 import {
   JoyModelQuickPicker,
+  splitEmbeddedEffortLabel,
   type QuickPickerModelOption,
   type QuickPickerSelectionCommit,
 } from './joy-agent/ui/JoyModelQuickPicker.js';
@@ -506,7 +531,7 @@ export interface AgentPanelNativeApproval {
     isProjectionCurrent: () => boolean,
   ) => Promise<boolean>;
 }
-const MAX_COMPOSER_PROMPT_CHARS = 8_000;
+const MAX_COMPOSER_PROMPT_CHARS = 64_000;
 const CREDENTIAL_LIKE_PROMPT =
   /(?:bearer\s+[A-Za-z0-9._~-]{16,}|(?:api[_-]?key|secret|token)\s*[:=]\s*\S{12,}|sk-[A-Za-z0-9_-]{20,})/i;
 const CONVERSATION_TITLE_WORD =
@@ -534,6 +559,9 @@ const OBSERVATION_JOY_AGENT_TOOL_NAMES: readonly JoyAgentHostToolName[] = Object
       !isQcHostToolName(name) &&
       name !== 'generate_media' &&
       name !== 'attach_generated_media' &&
+      name !== 'local_visual_models' &&
+      name !== 'local_visual_generate' &&
+      name !== 'local_visual_status' &&
       name !== 'stock_search' &&
       name !== 'stock_import',
   ),
@@ -980,6 +1008,7 @@ function resolveActiveUsageRouteInfo(input: {
         readonly category?: unknown;
         readonly routeKind?: unknown;
         readonly connectionId?: unknown;
+        readonly isLanBridge?: unknown;
       })
     | undefined;
   const snapshot = readConnectionsHubSnapshotSafe(input.storage);
@@ -1083,9 +1112,11 @@ function resolveActiveUsageRouteInfo(input: {
     rawCategory === 'local-endpoint' ||
     rawRouteKind === 'local-loopback' ||
     rawRouteKind === 'local-worker';
+  const isLanBridge = statusRecord?.isLanBridge === true;
   const hostIsLoopback = rawBaseUrl !== undefined && isLoopbackOrLocalHost(host);
   const isLocalEndpoint =
-    (declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) || hostIsLoopback;
+    !isLanBridge &&
+    ((declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) || hostIsLoopback);
   if (isLocalEndpoint) {
     return { connectionId, host, isLocalEndpoint: true, routeKind: 'local' };
   }
@@ -1142,6 +1173,7 @@ export function AgentPanel({
   generatedMedia,
   generationAdapter,
   createStockAdapter,
+  localVisualAdapter,
   onSeek,
   composerDraftStore,
   contextualPause,
@@ -1222,6 +1254,8 @@ export function AgentPanel({
   readonly createStockAdapter?: (
     assets: Map<string, VerifiedStockAsset>,
   ) => JoyAgentStockToolAdapter;
+  /** Present on Desktop host for local WanGP visual bridge tools (0 credits). */
+  readonly localVisualAdapter?: JoyAgentLocalVisualToolAdapter;
   /** Moves the editor playhead (microseconds). A QC report card's timecodes call it. */
   readonly onSeek?: (timeUs: number) => void;
   /** Optional shared composer draft/caret/bidi store across dock & floating hosts (`6C-02`). */
@@ -1351,41 +1385,13 @@ export function AgentPanel({
     }
   }, []);
   const [thinkingThreadId, setThinkingThreadId] = useState<string | undefined>(undefined);
-  const [activeAcpThreadId, setActiveAcpThreadId] = useState<string | undefined>(undefined);
-  const [acpLiveTurn, setAcpLiveTurn] = useState<
-    | {
-        readonly reqId: string;
-        readonly threadId: string;
-        readonly text: string;
-        readonly thought: string;
-        readonly activeTool?: PublicToolPartItem | undefined;
-        readonly completedTools: readonly PublicToolPartItem[];
-        readonly steps: readonly PublicTaskStepItem[];
-      }
-    | undefined
-  >(undefined);
-  const [acpCompletedTurnMeta, setAcpCompletedTurnMeta] = useState<
-    Readonly<
-      Record<
-        string,
-        {
-          readonly reasoning?: string | undefined;
-          readonly completedTools?: readonly PublicToolPartItem[] | undefined;
-          readonly steps?: readonly PublicTaskStepItem[] | undefined;
-        }
-      >
-    >
-  >({});
-  const [acpPendingPermission, setAcpPendingPermission] = useState<
-    | {
-        readonly permissionId: string;
-        readonly conversationId: string;
-        readonly requestId: string;
-        readonly title: string;
-        readonly toolKind: string;
-      }
-    | undefined
-  >(undefined);
+  const acpStoreSnapshot = useSyncExternalStore(
+    acpLiveTurnStore.subscribe,
+    acpLiveTurnStore.getSnapshot,
+    acpLiveTurnStore.getSnapshot,
+  );
+  const [localActiveAcpThreadId, setActiveAcpThreadId] = useState<string | undefined>(undefined);
+  const acpCompletedTurnMeta = acpStoreSnapshot.completedMetaByMessageId;
   const activeAcpRunControlRef = useRef<{
     readonly reqId: string;
     readonly threadId: string;
@@ -1411,7 +1417,12 @@ export function AgentPanel({
   >({});
   const [liveToolParts, setLiveToolParts] = useState<readonly PublicToolPartItem[]>([]);
   const [livePlanSteps, setLivePlanSteps] = useState<readonly PublicTaskStepItem[]>([]);
-  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
+  // Elapsed turn timer origin lives in a ref and ticks inside the memoized
+  // `<WorkingElapsedLabel />` leaf (`S2-ui`), eliminating 1 Hz `AgentPanel` re-renders.
+  const activeTurnTimerOriginRef = useRef<{
+    readonly key: string;
+    readonly startedAtMs: number;
+  } | null>(null);
   const isNearBottomRef = useRef(true);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
@@ -1424,7 +1435,16 @@ export function AgentPanel({
   const engineStatus = joyAgentEngineClient?.getStatus();
   const capability = engineStatus?.capability;
   const privacyMode = settings.privacyMode;
-  const isEditReady = capability === 'tool-loop' && privacyMode !== 'local-only';
+  const activeRoutePrivacy = resolveActiveUsageRouteInfo({
+    status: engineStatus,
+    storage,
+    activeConnectionRoute,
+  });
+  const isStrictlyLoopbackActiveRoute = activeRoutePrivacy.isLocalEndpoint;
+  const isStrictlyLoopbackActiveRouteRef = useRef(isStrictlyLoopbackActiveRoute);
+  isStrictlyLoopbackActiveRouteRef.current = isStrictlyLoopbackActiveRoute;
+  const localOnlyBlocksActiveModel = privacyMode === 'local-only' && !isStrictlyLoopbackActiveRoute;
+  const isEditReady = capability === 'tool-loop' && !localOnlyBlocksActiveModel;
   const isDisconnected = !isEditReady;
   let readinessText = '';
   if (capability === undefined) {
@@ -1438,9 +1458,9 @@ export function AgentPanel({
   } else if (capability === 'plan-only') {
     readinessText =
       'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run natural-language edits.';
-  } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
+  } else if (capability === 'tool-loop' && localOnlyBlocksActiveModel) {
     readinessText =
-      'Local-only privacy mode prevents natural-language edits. Change privacy in Joy Code Settings.';
+      'Local-only privacy mode blocks remote or LAN models. Switch to a loopback model or change privacy in Joy Code Settings.';
   } else {
     readinessText =
       'Edit readiness requires a tool-loop capable model. Configure a model in Joy Code Settings.';
@@ -1542,6 +1562,34 @@ export function AgentPanel({
   const [sessionRenameOpen, setSessionRenameOpen] = useState(false);
   const activeTurnLeaseRef = useRef<JoyCodeTurnLease | undefined>(undefined);
   const activeSession = coordinatorSnapshot.activeSession;
+  useEffect(() => {
+    const unregister = acpLiveTurnStore.setHostCoordinator(project.id, coordinator);
+    return unregister;
+  }, [coordinator, project.id]);
+  useEffect(() => {
+    const activeId = sessionContract.activeSessionId;
+    const deliveries = acpLiveTurnStore.takePendingDeliveries(project.id, activeId);
+    if (deliveries.length === 0) return;
+    const scope = coordinator.getVerifiedScope(activeId);
+    if (scope === undefined) return;
+    for (const delivery of deliveries) {
+      const admitted = coordinator.beginTurn(scope, 'desktop', delivery.reqId, {
+        runId: delivery.reqId,
+      });
+      if (!admitted.ok) continue;
+      if (delivery.body.trim().length > 0 || delivery.meta !== undefined) {
+        const appended = coordinator.append(admitted.lease, {
+          role: 'assistant',
+          body: delivery.body,
+          ...(delivery.parts !== undefined ? { parts: delivery.parts } : {}),
+        });
+        if (appended.ok && delivery.meta !== undefined) {
+          acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, delivery.meta);
+        }
+      }
+      coordinator.finish(admitted.lease, delivery.outcome);
+    }
+  }, [coordinator, project.id, sessionContract.activeSessionId]);
   const attachmentOwner = useMemo(
     () =>
       sessionContract.projectId === project.id
@@ -2788,6 +2836,38 @@ export function AgentPanel({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const pointedContext = usePointedContext();
   const activeAcpSelection = useAcpSelection();
+  const lastSyncedAcpAutoApproveRef = useRef<{
+    readonly conversationId: string;
+    readonly enabled: boolean;
+  } | null>(null);
+  const prevAcpAutoApproveRef = useRef<boolean | undefined>(undefined);
+  const syncAcpAutoApproveToDesktop = useCallback(
+    (conversationId: string | undefined, enabled: boolean) => {
+      if (conversationId === undefined || conversationId.length === 0) return;
+      const last = lastSyncedAcpAutoApproveRef.current;
+      if (last !== null && last.conversationId === conversationId && last.enabled === enabled) {
+        return;
+      }
+      lastSyncedAcpAutoApproveRef.current = { conversationId, enabled };
+      void window.joyDesktop?.invoke?.('desktop.acp.set-auto-approve', {
+        conversationId,
+        enabled,
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    if (activeAcpSelection === null) {
+      prevAcpAutoApproveRef.current = undefined;
+      return;
+    }
+    const currentEnabled = activeAcpSelection.autoApprove === true;
+    prevAcpAutoApproveRef.current = currentEnabled;
+    // BUG-P14-JC-02: Unconditionally sync active autoApprove state (both true and false)
+    // so liveMcpBridge never retains a stale policy across conversation/project switches;
+    // lastSyncedAcpAutoApproveRef deduplicates identical (conversationId, enabled) calls.
+    syncAcpAutoApproveToDesktop(activeThread?.id, currentEnabled);
+  }, [activeAcpSelection, activeThread?.id, syncAcpAutoApproveToDesktop]);
   const [acpCatalogAgents, setAcpCatalogAgents] = useState<readonly AcpInstalledAgentInfo[]>(
     () => getCachedAcpInstalledAgents() ?? [],
   );
@@ -2823,8 +2903,12 @@ export function AgentPanel({
     ).joyDesktop.channels.includes('desktop.acp.prompt');
   const activeAcpEditReady =
     activeAcpSelection !== null && privacyMode !== 'local-only' && acpPromptChannelAvailable;
+  const acpPausedByLocalOnly = activeAcpSelection !== null && privacyMode === 'local-only';
+  const editReadinessText = acpPausedByLocalOnly
+    ? 'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to resume edits.'
+    : readinessText;
   const [pendingNextRunModel, setPendingNextRunModel] = useState<
-    QuickPickerSelectionCommit | undefined
+    (QuickPickerSelectionCommit & { readonly displayLabel?: string | undefined }) | undefined
   >(undefined);
   const [lastAttachmentDelivery, setLastAttachmentDelivery] = useState<
     TurnAttachmentDeliverySummary | undefined
@@ -3825,7 +3909,8 @@ export function AgentPanel({
       scope.runId === recipeRunScopeRef.current?.runId &&
       scope.runId === recipeInvocationRef.current?.scope.runId &&
       recipeInvocationRef.current.controller.signal.aborted === false &&
-      latestSettingsRef.current.privacyMode !== 'local-only' &&
+      (latestSettingsRef.current.privacyMode !== 'local-only' ||
+        isStrictlyLoopbackActiveRouteRef.current) &&
       scope.projectId === project.id &&
       scope.revision === latestSessionRef.current.projectRevisionId &&
       (activeModelRunIdRef.current === undefined || activeModelRunIdRef.current === scope.runId),
@@ -3899,11 +3984,15 @@ export function AgentPanel({
   // No model is connected: one calm card says so once, on every Joy Code
   // surface. The other disconnected states keep their own wording, because
   // there the user has to know what is wrong with the model they connected.
-  const showConnectCard = capability === undefined && creativeSkillDeps !== undefined;
+  const showConnectCard =
+    capability === undefined && !acpPausedByLocalOnly && creativeSkillDeps !== undefined;
   let recipeReadinessText = '';
   if (creativeSkillDeps === undefined) {
     recipeReadinessText =
       'The JOY recipe runner is unavailable in this editor session. Open Joy Code Settings to check the connection.';
+  } else if (acpPausedByLocalOnly) {
+    recipeReadinessText =
+      'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to run recipes.';
   } else if (capability === undefined) {
     recipeReadinessText =
       'Connect a model with JOY edit tools in Joy Code Settings to run recipes.';
@@ -3916,9 +4005,9 @@ export function AgentPanel({
   } else if (capability === 'plan-only') {
     recipeReadinessText =
       'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run recipes.';
-  } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
+  } else if (capability === 'tool-loop' && localOnlyBlocksActiveModel) {
     recipeReadinessText =
-      'Local-only privacy mode prevents recipe model runs. Change privacy in Joy Code Settings.';
+      'Local-only privacy mode blocks remote or LAN recipe model runs. Switch to a loopback model or change privacy in Joy Code Settings.';
   } else {
     recipeReadinessText =
       'Recipes require a tool-loop capable model. Configure one in Joy Code Settings.';
@@ -3929,6 +4018,9 @@ export function AgentPanel({
   if (creativeSkillDeps === undefined) {
     lookReadinessText =
       'The JOY Looks runner is unavailable in this editor session. Open Joy Code Settings to check the connection.';
+  } else if (acpPausedByLocalOnly) {
+    lookReadinessText =
+      'Local-only mode is on (ACP paused). Turn off Local-only mode in Joy Code Settings under Safety and limits to use Looks.';
   } else if (capability === undefined) {
     lookReadinessText =
       'Ask JOY for Looks needs a model with JOY edit tools. Connect one in Joy Code Settings.';
@@ -3941,9 +4033,9 @@ export function AgentPanel({
   } else if (capability === 'plan-only') {
     lookReadinessText =
       'This model supports Creative Brief only. Ask JOY for Looks needs a model with JOY edit tools.';
-  } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
+  } else if (capability === 'tool-loop' && localOnlyBlocksActiveModel) {
     lookReadinessText =
-      'Local-only privacy mode prevents Ask JOY for Looks. Change privacy in Joy Code Settings.';
+      'Local-only privacy mode blocks remote or LAN Ask JOY for Looks. Switch to a loopback model or change privacy in Joy Code Settings.';
   } else {
     lookReadinessText =
       'Ask JOY for Looks requires a tool-loop capable model. Configure one in Joy Code Settings.';
@@ -3953,18 +4045,20 @@ export function AgentPanel({
     conversationProjectIdRef.current = project.id;
   }, [project.id]);
 
+  const hasAcpPendingPermission =
+    acpStoreSnapshot.pendingPermissionByThread[sessionContract.activeSessionId] !== undefined;
   useEffect(() => {
     coordinator.setDesktopAttentionState({
       hasPendingApproval:
         pending !== undefined ||
         modelAwaitingApproval ||
         generationCostRequest !== undefined ||
-        acpPendingPermission !== undefined,
+        hasAcpPendingPermission,
       hasPendingPreview: modelView !== undefined,
       hasActiveAttachmentIntake: attaching || attachImportProgress !== undefined,
     });
   }, [
-    acpPendingPermission,
+    hasAcpPendingPermission,
     attachImportProgress,
     attaching,
     coordinator,
@@ -4045,8 +4139,14 @@ export function AgentPanel({
       setPending(undefined);
       setLastRun(undefined);
       setCommittedEdits([]);
-    } else if (result.message !== undefined) {
-      setAttachError(result.message);
+    } else {
+      setAttachError(
+        result.message ??
+          (result.reason === 'native-writes-blocked'
+            ? 'Session save conflicted or is blocked. Use Retry save or Reload session in the banner above.'
+            : 'A new session could not be created right now.'),
+      );
+      sessionPersistenceStatusRef.current?.focus();
     }
   };
 
@@ -4065,8 +4165,14 @@ export function AgentPanel({
       setPending(undefined);
       setLastRun(undefined);
       setCommittedEdits([]);
-    } else if (result.message !== undefined) {
-      setAttachError(result.message);
+    } else {
+      setAttachError(
+        result.message ??
+          (result.reason === 'native-writes-blocked'
+            ? 'Session save conflicted or is blocked. Use Retry save or Reload session in the banner above.'
+            : 'A new session could not be created right now.'),
+      );
+      sessionPersistenceStatusRef.current?.focus();
     }
   };
 
@@ -4629,7 +4735,7 @@ export function AgentPanel({
   appendFailureRef.current = appendFailure;
 
   useEffect(() => {
-    if (settings.privacyMode !== 'local-only') return;
+    if (settings.privacyMode !== 'local-only' || isStrictlyLoopbackActiveRoute) return;
     const sourceRunId = activeModelRunIdRef.current;
     const current = runController.getSnapshot().run;
     if (
@@ -4711,6 +4817,7 @@ export function AgentPanel({
     runLifecycle.run,
     scheduleTrackedHandoff,
     settings.privacyMode,
+    isStrictlyLoopbackActiveRoute,
   ]);
 
   useEffect(() => {
@@ -5141,7 +5248,16 @@ export function AgentPanel({
   }
 
   function submitPrompt(prompt: string, options?: { readonly skipUserMessage?: boolean }) {
-    const trimmedInput = prompt.trim().slice(0, MAX_COMPOSER_PROMPT_CHARS);
+    const rawTrimmedInput = prompt.trim();
+    if (rawTrimmedInput.length > MAX_COMPOSER_PROMPT_CHARS) {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        `Prompt is ${rawTrimmedInput.length.toLocaleString()} characters (limit is ${MAX_COMPOSER_PROMPT_CHARS.toLocaleString()}). Shorten it or reference a file path instead.`,
+      );
+      return;
+    }
+    const trimmedInput = rawTrimmedInput;
     const rcMatch = /^\/rc(?:\s+(.*))?$/iu.exec(trimmedInput);
     if (rcMatch !== null) {
       setActiveSlashIndex(0);
@@ -5335,11 +5451,15 @@ export function AgentPanel({
     const intentId =
       legacyRecipesEnabled || body.startsWith('/') ? matchJoyCodeIntentId(body) : undefined;
     const intent = AGENT_INTENTS.find((candidate) => candidate.id === intentId);
-    if (intent === undefined && settings.privacyMode === 'local-only') {
+    if (
+      intent === undefined &&
+      settings.privacyMode === 'local-only' &&
+      !isStrictlyLoopbackActiveRouteRef.current
+    ) {
       appendMessage(
         threadId,
         'assistant',
-        'Local-only mode is enabled. Turn it off in Joy Code Settings under Safety and limits to use model-assisted edits. Your draft has been kept.',
+        'Local-only mode is enabled. Remote and LAN models are blocked; use a loopback model or turn off Local-only mode in Joy Code Settings under Safety and limits. Your draft has been kept.',
       );
       return;
     }
@@ -5376,7 +5496,16 @@ export function AgentPanel({
         acpScope === undefined
           ? undefined
           : coordinator.beginTurn(acpScope, 'desktop', reqId, { runId: reqId });
-      if (acpAdmitted === undefined || !acpAdmitted.ok) return;
+      if (acpAdmitted === undefined || !acpAdmitted.ok) {
+        const reason = acpAdmitted?.reason ?? 'scope-mismatch';
+        setAttachError(
+          reason === 'native-writes-blocked'
+            ? 'Session save conflicted or is blocked. Use Retry save or Reload session in the banner above before sending.'
+            : `Message could not be sent (${reason}).`,
+        );
+        sessionPersistenceStatusRef.current?.focus();
+        return;
+      }
       const acpLease = acpAdmitted.lease;
       activeTurnLeaseRef.current = acpLease;
       setDraft('');
@@ -5410,28 +5539,148 @@ export function AgentPanel({
       setAgentRunId(reqId);
       setThinkingThreadId(threadId);
       setActiveAcpThreadId(threadId);
-      setAcpPendingPermission((cur) => (cur?.conversationId === threadId ? undefined : cur));
+      acpLiveTurnStore.clearPermissionsForThread(threadId);
+      const effectiveCatalogProjectId =
+        joyAgentRunProjectId ?? acpLease.scope.catalogProjectId ?? project.id;
+      const acpProjectKey = buildAcpProjectKey(project.id, effectiveCatalogProjectId);
+      acpLiveTurnStore.dismissRetainedDailies(acpProjectKey);
 
+      const startedAtMs = Date.now();
       let collectedText = '';
       let collectedThought = '';
+      const collectedTextCodeState: StreamedProseCodeState = createStreamedProseCodeState();
+      let lastProseSegmentCodeState: StreamedProseCodeState = createStreamedProseCodeState();
       let currentActiveTool: PublicToolPartItem | undefined;
       let currentCompletedTools: PublicToolPartItem[] = [];
       let currentSteps: PublicTaskStepItem[] = [];
+      let currentTimeline: PublicTurnTimelineSegment[] = [];
+      let currentDailies: AcpDailyFrame[] = [];
+      let currentScoutedAssets: AcpScoutedAssetChip[] = [];
+      let currentExports: AcpExportReceipt[] = [];
+      let timelineSeq = 0;
+      let syncRafId: number | undefined;
+      let syncDirty = false;
       let finalized = false;
 
-      const syncLiveState = () => {
-        if (finalized) return;
-        setAcpLiveTurn({
-          reqId,
-          threadId,
-          text: collectedText,
-          thought: collectedThought,
-          ...(currentActiveTool !== undefined ? { activeTool: currentActiveTool } : {}),
-          completedTools: currentCompletedTools,
-          steps: currentSteps,
-        });
+      const appendTimelineProse = (chunk: string) => {
+        if (chunk.length === 0) return;
+        const last = currentTimeline[currentTimeline.length - 1];
+        if (last !== undefined && last.kind === 'prose') {
+          currentTimeline = [
+            ...currentTimeline.slice(0, -1),
+            {
+              ...last,
+              text: appendStreamedProseChunk(last.text, chunk, {
+                codeState: lastProseSegmentCodeState,
+              }),
+            },
+          ];
+        } else {
+          lastProseSegmentCodeState = createStreamedProseCodeState();
+          const initialText = appendStreamedProseChunk('', chunk, {
+            codeState: lastProseSegmentCodeState,
+          });
+          currentTimeline = [
+            ...currentTimeline.slice(-511),
+            { kind: 'prose', id: `prose-${++timelineSeq}`, text: initialText },
+          ];
+        }
       };
-      syncLiveState();
+
+      const upsertTimelineTool = (toolItem: PublicToolPartItem) => {
+        const existingIdx = currentTimeline.findIndex(
+          (seg) => seg.kind === 'tool' && seg.id === toolItem.id,
+        );
+        if (existingIdx >= 0) {
+          currentTimeline = currentTimeline.map((seg, i) =>
+            i === existingIdx ? { kind: 'tool', id: toolItem.id, tool: toolItem } : seg,
+          );
+        } else {
+          currentTimeline = [
+            ...currentTimeline.slice(-511),
+            { kind: 'tool', id: toolItem.id, tool: toolItem },
+          ];
+        }
+      };
+
+      const buildTurnMeta = (): AcpCompletedTurnMeta | undefined => {
+        const thoughtTrimmed = collectedThought.trim();
+        if (
+          thoughtTrimmed.length === 0 &&
+          currentCompletedTools.length === 0 &&
+          currentSteps.length < 2 &&
+          currentTimeline.length === 0 &&
+          currentExports.length === 0
+        ) {
+          return undefined;
+        }
+        return {
+          ...(thoughtTrimmed.length > 0 ? { reasoning: thoughtTrimmed } : {}),
+          ...(currentCompletedTools.length > 0 ? { completedTools: currentCompletedTools } : {}),
+          ...(currentSteps.length >= 2 ? { steps: currentSteps } : {}),
+          ...(currentTimeline.length > 0 ? { timeline: currentTimeline } : {}),
+          ...(currentExports.length > 0 ? { exports: currentExports } : {}),
+        };
+      };
+
+      const cancelPendingSyncRaf = () => {
+        if (syncRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(syncRafId);
+        }
+        syncRafId = undefined;
+        syncDirty = false;
+      };
+
+      const flushLiveState = () => {
+        if (finalized) return;
+        syncDirty = false;
+        acpLiveTurnStore.setActiveTurn(
+          {
+            reqId,
+            threadId,
+            projectId: project.id,
+            catalogProjectId: effectiveCatalogProjectId,
+            agentLabel: acpLabel,
+            text: collectedText,
+            thought: collectedThought,
+            ...(currentActiveTool !== undefined ? { activeTool: currentActiveTool } : {}),
+            completedTools: currentCompletedTools,
+            steps: currentSteps,
+            ...(currentTimeline.length > 0 ? { timeline: currentTimeline } : {}),
+            ...(currentDailies.length > 0 ? { dailies: currentDailies } : {}),
+            ...(currentScoutedAssets.length > 0 ? { scoutedAssets: currentScoutedAssets } : {}),
+            ...(currentExports.length > 0 ? { exports: currentExports } : {}),
+            startedAtMs,
+          },
+          stopNow,
+        );
+      };
+
+      // Coalesce high-frequency text/thought deltas to at most one store commit per animation frame
+      // while flushing the leading delta immediately for zero first-token latency (`S2-ui`).
+      const scheduleLiveState = () => {
+        if (finalized) return;
+        if (typeof requestAnimationFrame !== 'function') {
+          flushLiveState();
+          return;
+        }
+        if (syncRafId === undefined) {
+          flushLiveState();
+          syncRafId = requestAnimationFrame(() => {
+            syncRafId = undefined;
+            if (!finalized && syncDirty) {
+              flushLiveState();
+            }
+          });
+        } else {
+          syncDirty = true;
+        }
+      };
+
+      const syncLiveState = () => {
+        cancelPendingSyncRaf();
+        flushLiveState();
+      };
 
       const serializePayload = (val: unknown): string | undefined => {
         if (val === undefined || val === null) return undefined;
@@ -5472,6 +5721,18 @@ export function AgentPanel({
             idx >= 0
               ? currentCompletedTools.map((item, i) => (i === idx ? settled : item))
               : [...currentCompletedTools.slice(-255), settled];
+          upsertTimelineTool(settled);
+          if (currentActiveTool === undefined) {
+            acpPresenceBridge.emitActivity({
+              revision: latestSessionRef.current.historyCursorSequence,
+              phase: 'planning',
+              stepLabel: `Working in ${acpLabel}`,
+              operationKind: 'acp.working',
+              targetSurface: 'composer',
+              autoOpenTarget: false,
+              canStop: true,
+            });
+          }
         } else {
           currentActiveTool = {
             id: callId,
@@ -5479,42 +5740,61 @@ export function AgentPanel({
             status: 'running',
             ...(argsSummary !== undefined ? { argsSummary } : {}),
           };
-          const combinedProbe = `${title} ${argsSummary ?? ''}`;
+          upsertTimelineTool(currentActiveTool);
+          const formattedTool = formatToolStep({
+            label: title,
+            status: 'running',
+            argsSummary,
+          });
+          // BUG-DESKTOP-v123-07: Classify targetSurface strictly from the tool name,
+          // never from filenames or words like "render"/".glb" inside Bash/Read args,
+          // so the floating activity pill stays docked outside Program Monitor.
           let surface: NonNullable<
             Parameters<JoyAgentPresenceBridge['emitActivity']>[0]['targetSurface']
           > = 'composer';
           let phase: JoyAgentPhase = 'inspecting';
-          if (/joy_edit|joy_undo/i.test(title)) {
+          if (/^joy_edit\b|^joy_undo\b/i.test(title)) {
             surface = 'timeline';
             phase = 'applying';
-          } else if (/joy_project_inspect|joy_targets_discover|timeline|track|clip/i.test(title)) {
+          } else if (/^joy_project_inspect\b|^joy_targets_discover\b/i.test(title)) {
             surface = 'timeline';
             phase = 'inspecting';
-          } else if (
-            /joy_scene|joy_render|3d|glb|monitor/i.test(title) ||
-            /\.glb\b|hero-3d|render/i.test(combinedProbe)
-          ) {
+          } else if (/^joy_scene_|^joy_render\b/i.test(title)) {
             surface = 'monitor';
             phase = 'previewing';
-          } else if (
-            /media|asset|audio|soundbed/i.test(title) ||
-            /\.(?:wav|mp3|flac|aac)\b/i.test(combinedProbe)
-          ) {
-            surface = 'media';
+          } else if (formattedTool.kind === 'render') {
+            phase = 'previewing';
+          } else if (formattedTool.kind === 'run' || formattedTool.kind === 'write') {
             phase = 'applying';
-          } else if (/inspector|style|font/i.test(title)) {
-            surface = 'inspector';
-            phase = 'applying';
+          } else if (formattedTool.kind === 'wait' || formattedTool.kind === 'task') {
+            phase = 'planning';
           }
           acpPresenceBridge.emitActivity({
             revision: latestSessionRef.current.historyCursorSequence,
             phase,
-            stepLabel: title.slice(0, 72),
+            stepLabel: formattedTool.fullTitle.slice(0, 72),
             operationKind: `acp.tool.${title.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 32)}`,
             targetSurface: surface,
             autoOpenTarget: false,
             canStop: true,
           });
+        }
+        const extractedChips = extractScoutedAssetChipsFromTool({
+          label: title,
+          argsSummary,
+          resultSummary: outSummary,
+        });
+        if (extractedChips.length > 0) {
+          const nextChips = [...currentScoutedAssets];
+          for (const chip of extractedChips) {
+            const key = `${chip.department}:${chip.label.toLowerCase()}`;
+            const existingIdx = nextChips.findIndex(
+              (item) => `${item.department}:${item.label.toLowerCase()}` === key,
+            );
+            if (existingIdx >= 0) nextChips[existingIdx] = chip;
+            else nextChips.push(chip);
+          }
+          currentScoutedAssets = nextChips.slice(-6);
         }
         syncLiveState();
       };
@@ -5525,11 +5805,18 @@ export function AgentPanel({
               if (finalized || ev['requestId'] !== reqId) return;
               if (ev['type'] === 'part' && typeof ev['text'] === 'string') {
                 if (ev['kind'] === 'text') {
-                  collectedText += ev['text'];
-                  syncLiveState();
+                  const separatedByTool =
+                    currentTimeline.length > 0 &&
+                    currentTimeline[currentTimeline.length - 1]?.kind === 'tool';
+                  collectedText = appendStreamedProseChunk(collectedText, ev['text'], {
+                    separatedByTool,
+                    codeState: collectedTextCodeState,
+                  });
+                  appendTimelineProse(ev['text']);
+                  scheduleLiveState();
                 } else if (ev['kind'] === 'summary') {
                   collectedThought += ev['text'];
-                  syncLiveState();
+                  scheduleLiveState();
                 }
               }
             })
@@ -5563,13 +5850,30 @@ export function AgentPanel({
               ) {
                 upsertToolRecord(uiEv['toolCall'] as Record<string, unknown>);
               } else if (kind === 'permission-request') {
-                setAcpPendingPermission({
-                  permissionId: String(uiEv['permissionId'] ?? ''),
+                const permId = String(uiEv['permissionId'] ?? '');
+                // Auto Approve mode: immediately allow & resume without pausing the agent.
+                if (acpSelectionStore.getSnapshot()?.autoApprove === true && permId.length > 0) {
+                  void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                    permissionId: permId,
+                    outcome: 'allow_always',
+                  });
+                  return;
+                }
+                acpLiveTurnStore.setPendingPermission({
+                  permissionId: permId,
                   conversationId: threadId,
                   requestId: reqId,
                   title: String(uiEv['title'] ?? 'Tool permission request'),
                   toolKind: String(uiEv['toolKind'] ?? 'other'),
+                  ...(typeof uiEv['toolName'] === 'string' ? { toolName: uiEv['toolName'] } : {}),
+                  ...(typeof uiEv['summary'] === 'string' ? { summary: uiEv['summary'] } : {}),
+                  ...(typeof uiEv['destructive'] === 'boolean'
+                    ? { destructive: uiEv['destructive'] }
+                    : {}),
+                  ...(uiEv['arguments'] !== undefined ? { arguments: uiEv['arguments'] } : {}),
                 });
+              } else if (kind === 'permissions-cleared') {
+                acpLiveTurnStore.clearPermissionsForThread(threadId);
               } else if (kind === 'protected-file-rejected') {
                 upsertToolRecord({
                   callId: `guard-${currentCompletedTools.length + 1}`,
@@ -5577,43 +5881,266 @@ export function AgentPanel({
                   status: 'failed',
                   output: String(uiEv['reason'] ?? 'Direct project storage write blocked.'),
                 });
+              } else if (kind === 'dailies-frame') {
+                const frameId = typeof uiEv['frameId'] === 'string' ? uiEv['frameId'].trim() : '';
+                const previewUrl =
+                  typeof uiEv['previewUrl'] === 'string' ? uiEv['previewUrl'].trim() : '';
+                const displayName =
+                  typeof uiEv['displayName'] === 'string' ? uiEv['displayName'].trim() : '';
+                const sourceKindRaw = uiEv['sourceKind'];
+                const sourceKind =
+                  sourceKindRaw === 'library' || sourceKindRaw === 'render'
+                    ? sourceKindRaw
+                    : 'proof';
+                if (frameId.length > 0 && previewUrl.length > 0 && displayName.length > 0) {
+                  const frame: AcpDailyFrame = {
+                    frameId,
+                    revision:
+                      typeof uiEv['revision'] === 'number' &&
+                      Number.isFinite(uiEv['revision']) &&
+                      uiEv['revision'] >= 1
+                        ? Math.floor(uiEv['revision'])
+                        : 1,
+                    previewUrl,
+                    displayName,
+                    ...(typeof uiEv['folderLabel'] === 'string' &&
+                    uiEv['folderLabel'].trim().length > 0
+                      ? { folderLabel: uiEv['folderLabel'].trim() }
+                      : {}),
+                    sourceKind,
+                    ...(typeof uiEv['width'] === 'number' &&
+                    Number.isFinite(uiEv['width']) &&
+                    uiEv['width'] > 0
+                      ? { width: Math.floor(uiEv['width']) }
+                      : {}),
+                    ...(typeof uiEv['height'] === 'number' &&
+                    Number.isFinite(uiEv['height']) &&
+                    uiEv['height'] > 0
+                      ? { height: Math.floor(uiEv['height']) }
+                      : {}),
+                    capturedAtMs:
+                      typeof uiEv['capturedAtMs'] === 'number' &&
+                      Number.isFinite(uiEv['capturedAtMs'])
+                        ? uiEv['capturedAtMs']
+                        : Date.now(),
+                  };
+                  const existingIdx = currentDailies.findIndex((item) => item.frameId === frameId);
+                  currentDailies =
+                    existingIdx >= 0
+                      ? currentDailies.map((item, i) => (i === existingIdx ? frame : item))
+                      : [...currentDailies, frame].slice(-12);
+                  acpLiveTurnStore.appendDailyFrame(threadId, reqId, frame);
+                }
+              } else if (
+                kind === 'export-completed' &&
+                uiEv['exportReceipt'] !== null &&
+                typeof uiEv['exportReceipt'] === 'object'
+              ) {
+                const raw = uiEv['exportReceipt'] as Record<string, unknown>;
+                const exportId = typeof raw['exportId'] === 'string' ? raw['exportId'].trim() : '';
+                const rawName = typeof raw['fileName'] === 'string' ? raw['fileName'].trim() : '';
+                const safeFileName = rawName.split(/[\\/]/u).pop()?.trim() ?? '';
+                const bytes =
+                  typeof raw['bytes'] === 'number' &&
+                  Number.isFinite(raw['bytes']) &&
+                  raw['bytes'] >= 0
+                    ? Math.round(raw['bytes'])
+                    : -1;
+                const durationSec =
+                  typeof raw['durationSec'] === 'number' &&
+                  Number.isFinite(raw['durationSec']) &&
+                  raw['durationSec'] >= 0
+                    ? raw['durationSec']
+                    : -1;
+                const width =
+                  typeof raw['width'] === 'number' &&
+                  Number.isFinite(raw['width']) &&
+                  raw['width'] >= 0
+                    ? Math.round(raw['width'])
+                    : -1;
+                const height =
+                  typeof raw['height'] === 'number' &&
+                  Number.isFinite(raw['height']) &&
+                  raw['height'] >= 0
+                    ? Math.round(raw['height'])
+                    : -1;
+                const fps =
+                  typeof raw['fps'] === 'number' && Number.isFinite(raw['fps']) && raw['fps'] >= 0
+                    ? raw['fps']
+                    : -1;
+                if (
+                  exportId.length > 0 &&
+                  safeFileName.length > 0 &&
+                  bytes >= 0 &&
+                  durationSec >= 0 &&
+                  width >= 0 &&
+                  height >= 0 &&
+                  fps >= 0
+                ) {
+                  const receipt: AcpExportReceipt = {
+                    exportId: exportId.slice(0, 128),
+                    fileName: safeFileName.slice(0, 200),
+                    bytes,
+                    durationSec,
+                    width,
+                    height,
+                    fps,
+                    ...(typeof raw['createdAtMs'] === 'number' &&
+                    Number.isSafeInteger(raw['createdAtMs']) &&
+                    raw['createdAtMs'] >= 0
+                      ? { createdAtMs: raw['createdAtMs'] }
+                      : {}),
+                  };
+                  const existingIdx = currentExports.findIndex(
+                    (item) => item.exportId === receipt.exportId,
+                  );
+                  currentExports =
+                    existingIdx >= 0
+                      ? currentExports.map((item, i) => (i === existingIdx ? receipt : item))
+                      : [...currentExports, receipt].slice(-8);
+                  acpLiveTurnStore.appendExportReceipt(threadId, reqId, receipt);
+                }
               }
             })
           : undefined;
 
       const saveTurnMeta = (msgId: string) => {
-        const thoughtTrimmed = collectedThought.trim();
-        if (
-          thoughtTrimmed.length === 0 &&
-          currentCompletedTools.length === 0 &&
-          currentSteps.length < 2
-        ) {
-          return;
+        const meta = buildTurnMeta();
+        if (meta !== undefined) {
+          acpLiveTurnStore.saveCompletedTurnMeta(msgId, meta);
         }
-        setAcpCompletedTurnMeta((prev) => {
-          const nextEntries = Object.entries(prev).slice(-63);
-          return {
-            ...Object.fromEntries(nextEntries),
-            [msgId]: {
-              ...(thoughtTrimmed.length > 0 ? { reasoning: thoughtTrimmed } : {}),
-              ...(currentCompletedTools.length > 0
-                ? { completedTools: currentCompletedTools }
-                : {}),
-              ...(currentSteps.length >= 2 ? { steps: currentSteps } : {}),
-            },
-          };
+      };
+
+      const buildPersistedAcpActivityParts = (
+        outcome: 'completed' | 'failed' | 'cancelled',
+        meta: ReturnType<typeof buildTurnMeta>,
+      ): readonly JoyCodeMessagePart[] | undefined => {
+        if (meta === undefined) return undefined;
+        const rawTools = meta.completedTools ?? [];
+        const compactTools = rawTools.slice(-32).map((tool) => ({
+          label: tool.label.replace(/\s+/gu, ' ').trim().slice(0, 160) || 'Tool action',
+          status: (tool.status === 'failed' ? 'failed' : 'completed') as 'completed' | 'failed',
+        }));
+        const compactReasoning =
+          meta.reasoning !== undefined && meta.reasoning.trim().length > 0
+            ? meta.reasoning.trim().slice(0, 2_000)
+            : undefined;
+        const compactExports = (meta.exports ?? []).slice(-8).map((exp) => ({
+          exportId: exp.exportId.slice(0, 128),
+          fileName: (exp.fileName.split(/[\\/]/u).pop()?.trim() || 'export.mp4').slice(0, 200),
+          bytes: Math.max(0, Math.round(exp.bytes)),
+          durationSec: Math.max(0, exp.durationSec),
+          width: Math.max(0, Math.round(exp.width)),
+          height: Math.max(0, Math.round(exp.height)),
+          fps: Math.max(0, exp.fps),
+          ...(exp.createdAtMs !== undefined &&
+          Number.isSafeInteger(exp.createdAtMs) &&
+          exp.createdAtMs >= 0
+            ? { createdAtMs: exp.createdAtMs }
+            : {}),
+        }));
+        if (
+          compactTools.length === 0 &&
+          compactReasoning === undefined &&
+          compactExports.length === 0
+        ) {
+          return undefined;
+        }
+        return [
+          {
+            kind: 'acp-activity',
+            version: 1,
+            outcome,
+            toolCount: Math.min(2000, rawTools.length),
+            tools: compactTools,
+            ...(compactReasoning !== undefined ? { reasoning: compactReasoning } : {}),
+            ...(compactExports.length > 0 ? { exports: compactExports } : {}),
+          },
+        ];
+      };
+
+      const appendCompletedSafely = (
+        bodyText: string,
+        outcome: 'completed' | 'failed' | 'cancelled',
+      ) => {
+        const meta = buildTurnMeta();
+        const shouldAppend =
+          outcome !== 'cancelled' ||
+          bodyText.trim().length > 0 ||
+          currentCompletedTools.length > 0 ||
+          currentTimeline.length > 0 ||
+          currentExports.length > 0;
+        if (!shouldAppend) return;
+        const persistedParts = buildPersistedAcpActivityParts(outcome, meta);
+        const safeBody =
+          bodyText.length > MAX_COMPOSER_PROMPT_CHARS
+            ? `${bodyText.slice(0, MAX_COMPOSER_PROMPT_CHARS - 1)}…`
+            : bodyText;
+        const messagePayload = {
+          role: 'assistant' as const,
+          body: safeBody,
+          ...(persistedParts !== undefined ? { parts: persistedParts } : {}),
+        };
+
+        if (coordinator.isLeaseCurrent(acpLease)) {
+          const appended = coordinator.append(acpLease, messagePayload);
+          if (appended.ok) {
+            if (meta !== undefined)
+              acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, meta);
+            coordinator.finish(acpLease, outcome);
+            if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
+            return;
+          }
+        }
+        // BUG-DESKTOP-v123-12: If the coordinator was replaced during a live-head reopen(),
+        // deliver onto the current host coordinator or buffer for the remounting panel.
+        const liveCoord = acpLiveTurnStore.getHostCoordinator(project.id);
+        if (liveCoord !== undefined) {
+          const liveScope = liveCoord.getVerifiedScope(threadId);
+          if (liveScope !== undefined) {
+            const reAdmitted = liveCoord.beginTurn(liveScope, 'desktop', reqId, { runId: reqId });
+            if (reAdmitted.ok) {
+              const appended = liveCoord.append(reAdmitted.lease, messagePayload);
+              if (appended.ok && meta !== undefined) {
+                acpLiveTurnStore.saveCompletedTurnMeta(appended.messageId, meta);
+              }
+              liveCoord.finish(reAdmitted.lease, outcome);
+              if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
+              return;
+            }
+          }
+        }
+        acpLiveTurnStore.queueCompletedDelivery({
+          reqId,
+          threadId,
+          projectId: project.id,
+          body: safeBody,
+          outcome,
+          ...(persistedParts !== undefined ? { parts: persistedParts } : {}),
+          ...(meta !== undefined ? { meta } : {}),
         });
       };
 
-      const cleanupLiveUi = () => {
+      const cleanupLiveUi = (retainOutcome?: 'completed' | 'cancelled' | 'failed') => {
+        cancelPendingSyncRaf();
         unsubStream?.();
         unsubUi?.();
         if (activeAcpRunControlRef.current?.reqId === reqId) {
           activeAcpRunControlRef.current = null;
         }
         setAgentRunId((cur) => (cur === reqId ? undefined : cur));
-        setAcpLiveTurn((cur) => (cur?.reqId === reqId ? undefined : cur));
-        setAcpPendingPermission((cur) => (cur?.requestId === reqId ? undefined : cur));
+        if (retainOutcome !== undefined && currentDailies.length > 0) {
+          acpLiveTurnStore.retainDailiesForProject({
+            projectKey: acpProjectKey,
+            projectId: project.id,
+            catalogProjectId: effectiveCatalogProjectId,
+            dailies: currentDailies,
+            outcome: retainOutcome,
+            finishedAtMs: Date.now(),
+            agentLabel: acpLabel,
+          });
+        }
+        acpLiveTurnStore.clearActiveTurn(threadId, reqId);
         setThinkingThreadId((current) => (current === threadId ? undefined : current));
         setActiveAcpThreadId((current) => (current === threadId ? undefined : current));
       };
@@ -5621,29 +6148,44 @@ export function AgentPanel({
       const stopNow = (opts?: { readonly keepPresenceForPause?: boolean }) => {
         if (finalized) return;
         finalized = true;
-        cleanupLiveUi();
+        if (currentActiveTool !== undefined) {
+          const interruptedTool: PublicToolPartItem = {
+            ...currentActiveTool,
+            status: 'failed',
+            errorDetail: 'Interrupted',
+          };
+          upsertTimelineTool(interruptedTool);
+          currentActiveTool = undefined;
+        }
+        cleanupLiveUi('cancelled');
         if (!opts?.keepPresenceForPause) {
           acpPresenceBridge.emitTerminal({
             status: 'cancelled',
             revision: latestSessionRef.current.historyCursorSequence,
             stepLabel: `Stopped ${acpLabel}`,
           });
+          scheduleTrackedHandoff(reqId, 800);
         }
         if (
-          coordinator.isLeaseCurrent(acpLease) &&
-          (collectedText.trim().length > 0 || currentCompletedTools.length > 0)
+          collectedText.trim().length > 0 ||
+          currentCompletedTools.length > 0 ||
+          currentTimeline.length > 0 ||
+          currentExports.length > 0
         ) {
-          const appended = coordinator.append(acpLease, {
-            role: 'assistant',
-            body: collectedText.trim(),
-          });
-          if (appended.ok) saveTurnMeta(appended.messageId);
+          appendCompletedSafely(collectedText.trim(), 'cancelled');
+        } else {
+          coordinator.finish(acpLease, 'cancelled');
         }
-        coordinator.finish(acpLease, 'cancelled');
         if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
       };
 
-      const unregisterAcpCancel = coordinator.registerTurnCancelHandler(acpLease, () => stopNow());
+      syncLiveState();
+      // BUG-DESKTOP-v123-12: Ignore coordinator.dispose() triggered by live-head reopen()
+      // so approving joy_edit never cancels or wipes an active Joy Code ACP turn.
+      const unregisterAcpCancel = coordinator.registerTurnCancelHandler(acpLease, (reason) => {
+        if (/coordinator disposed/i.test(reason)) return;
+        stopNow();
+      });
       activeAcpRunControlRef.current = { reqId, threadId, stopNow };
 
       let effectiveAcp = activeAcp;
@@ -5658,9 +6200,11 @@ export function AgentPanel({
                 [pendingNextRunModel.modelId]: pendingNextRunModel.reasoningEffort,
               }
             : activeAcp.modelEfforts;
+        const nextModelName = pendingNextRunModel.displayLabel ?? pendingNextRunModel.modelId;
         effectiveAcp = {
           ...activeAcp,
           modelOptionId: pendingNextRunModel.modelId,
+          modelName: nextModelName,
           ...(pendingNextRunModel.reasoningEffort !== undefined
             ? {
                 reasoningEffort: pendingNextRunModel.reasoningEffort,
@@ -5671,22 +6215,31 @@ export function AgentPanel({
         acpSelectionStore.select(effectiveAcp);
         setPendingNextRunModel(undefined);
       }
-      const explicitAcpEffort: AgentReasoningEffort | undefined =
-        (effectiveAcp.modelOptionId !== undefined
-          ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
-          : undefined) ?? effectiveAcp.reasoningEffort;
+      const activeModelHasEmbeddedEffort =
+        splitEmbeddedEffortLabel(effectiveAcp.modelName ?? effectiveAcp.modelOptionId ?? '')
+          .embeddedEffortLabel !== undefined;
+      const explicitAcpEffort: AgentReasoningEffort | undefined = activeModelHasEmbeddedEffort
+        ? undefined
+        : ((effectiveAcp.modelOptionId !== undefined
+            ? effectiveAcp.modelEfforts?.[effectiveAcp.modelOptionId]
+            : undefined) ?? effectiveAcp.reasoningEffort);
 
+      const acpAutoApproveEnabled = effectiveAcp.autoApprove === true;
+      const writePolicyAutoReversible =
+        acpAutoApproveEnabled || effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible';
       const acpConfigOverrides: Record<string, string> = {
         ...(effectiveAcp.modelOptionId !== undefined ? { model: effectiveAcp.modelOptionId } : {}),
         ...(explicitAcpEffort !== undefined ? { reasoningEffort: explicitAcpEffort } : {}),
-        ...(effectiveAcp.writeApprovalPolicy === 'auto-apply-reversible'
-          ? { writeApprovalPolicy: 'auto-apply-reversible' }
-          : {}),
+        ...(writePolicyAutoReversible ? { writeApprovalPolicy: 'auto-apply-reversible' } : {}),
       };
       const acpBindingScope = {
         catalogProjectId: acpLease.scope.catalogProjectId,
         timelineProjectId: acpLease.scope.browserProjectId,
         sessionId: acpLease.scope.sessionId,
+      };
+      lastSyncedAcpAutoApproveRef.current = {
+        conversationId: threadId,
+        enabled: acpAutoApproveEnabled,
       };
       void acpDesktop
         .invoke('desktop.acp.prompt', {
@@ -5694,6 +6247,7 @@ export function AgentPanel({
           conversationId: threadId,
           agentId: effectiveAcp.agentId,
           promptText: body,
+          autoApprove: acpAutoApproveEnabled,
           ...(activePointedRefs.length > 0 ? { pointedRefs: activePointedRefs } : {}),
           ...(Object.keys(acpConfigOverrides).length > 0
             ? { configOverrides: acpConfigOverrides }
@@ -5704,69 +6258,63 @@ export function AgentPanel({
           if (finalized) return;
           finalized = true;
           unregisterAcpCancel();
-          cleanupLiveUi();
-          if (!coordinator.isLeaseCurrent(acpLease)) {
-            coordinator.finish(acpLease, 'cancelled');
-            if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
-            return;
-          }
           const out = res as
             | { readonly accepted?: boolean; readonly stopReason?: string; readonly error?: string }
             | undefined;
           if (out?.stopReason === 'cancelled') {
+            cleanupLiveUi('cancelled');
             acpPresenceBridge.emitTerminal({
               status: 'cancelled',
               revision: latestSessionRef.current.historyCursorSequence,
               stepLabel: `Stopped ${acpLabel}`,
             });
-            if (collectedText.trim().length > 0 || currentCompletedTools.length > 0) {
-              const appended = coordinator.append(acpLease, {
-                role: 'assistant',
-                body: collectedText.trim(),
-              });
-              if (appended.ok) saveTurnMeta(appended.messageId);
+            scheduleTrackedHandoff(reqId, 800);
+            if (
+              collectedText.trim().length > 0 ||
+              currentCompletedTools.length > 0 ||
+              currentExports.length > 0
+            ) {
+              appendCompletedSafely(collectedText.trim(), 'cancelled');
+            } else {
+              coordinator.finish(acpLease, 'cancelled');
+              if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
             }
-            coordinator.finish(acpLease, 'cancelled');
-            if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
             return;
           }
           const hasErrorOnly = Boolean(out?.error && collectedText.trim().length === 0);
+          cleanupLiveUi(hasErrorOnly ? 'failed' : 'completed');
           acpPresenceBridge.emitTerminal({
             status: hasErrorOnly ? 'failed' : 'completed',
             revision: latestSessionRef.current.historyCursorSequence,
             stepLabel: hasErrorOnly ? `${acpLabel} finished with error` : `${acpLabel} finished`,
           });
+          scheduleTrackedHandoff(reqId, 800);
           const reply =
             collectedText.trim().length > 0
               ? collectedText.trim()
               : out?.error
                 ? `${activeAcp.agentId} error: ${out.error}`
-                : currentCompletedTools.length > 0
-                  ? ''
+                : currentCompletedTools.length > 0 || currentExports.length > 0
+                  ? formatEmptyAcpReplyFallback(currentCompletedTools.length, currentExports)
                   : `${activeAcp.agentId} completed.`;
-          const appended = coordinator.append(acpLease, { role: 'assistant', body: reply });
-          if (appended.ok) saveTurnMeta(appended.messageId);
-          coordinator.finish(acpLease, hasErrorOnly ? 'failed' : 'completed');
-          if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
+          appendCompletedSafely(reply, hasErrorOnly ? 'failed' : 'completed');
+          void saveTurnMeta;
         })
         .catch((err: unknown) => {
           if (finalized) return;
           finalized = true;
           unregisterAcpCancel();
-          cleanupLiveUi();
+          cleanupLiveUi('failed');
           acpPresenceBridge.emitTerminal({
             status: 'failed',
             revision: latestSessionRef.current.historyCursorSequence,
             stepLabel: `${acpLabel} failed`,
           });
-          if (coordinator.isLeaseCurrent(acpLease)) {
-            coordinator.append(acpLease, {
-              role: 'assistant',
-              body: `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
-            });
-          }
-          coordinator.finish(acpLease, 'failed');
-          if (activeTurnLeaseRef.current === acpLease) activeTurnLeaseRef.current = undefined;
+          scheduleTrackedHandoff(reqId, 800);
+          appendCompletedSafely(
+            `${activeAcp.agentId} failed: ${err instanceof Error ? err.message : String(err)}`,
+            'failed',
+          );
         });
       return;
     }
@@ -5815,9 +6363,16 @@ export function AgentPanel({
       const connectionStatus = joyAgentEngineClient.getStatus();
       const planOnlyGenerationRequest =
         generationAdapter?.enqueue !== undefined && isExplicitGenerationPrompt(body);
-      const inferContextWindowTokens = (modelId: string | undefined, isLocal: boolean): number =>
-        inferModelContextWindowTokens(modelId, { isLocalEndpoint: isLocal }) ??
-        (isLocal ? 8_192 : 128_000);
+      const inferContextWindowTokens = (modelId: string | undefined, isLocal: boolean): number => {
+        const statusNow = joyAgentEngineClient.getStatus();
+        if (statusNow?.contextLength !== undefined && statusNow.contextLength > 0) {
+          return statusNow.contextLength;
+        }
+        return (
+          inferModelContextWindowTokens(modelId, { isLocalEndpoint: isLocal }) ??
+          (statusNow?.providerId === 'strata' ? 32_768 : isLocal ? 8_192 : 128_000)
+        );
+      };
       const buildPlanOnlyConstrainedMenu = (
         allowedKinds: readonly JoyCodeOperationKind[],
       ):
@@ -6025,6 +6580,7 @@ export function AgentPanel({
         let runDispatched = false;
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
         let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
+        let cancelByokStreamRaf: (() => void) | undefined;
         setLastRunPublicUsage(undefined);
         setLastPolicyErrorCode(undefined);
         setLastCancelAck(undefined);
@@ -6618,9 +7174,14 @@ export function AgentPanel({
               if (activeModelRunIdRef.current !== runId) return;
               setLivePlanSteps(steps);
             },
+            localVisualAdapter,
           );
+          const allowLocalVisualTools = localVisualAdapter !== undefined && !isReadOnlyRouted;
           const host =
-            !structured && generationRpcAdapter === undefined && stockAdapter === undefined
+            !structured &&
+            generationRpcAdapter === undefined &&
+            stockAdapter === undefined &&
+            localVisualAdapter === undefined
               ? undefined
               : {
                   methods: instrumentJoyAgentHostRpcMethods(rawHostMethods, {
@@ -6668,6 +7229,13 @@ export function AgentPanel({
                           ...(!allowGenerationTools
                             ? []
                             : (['generate_media', 'attach_generated_media'] as const)),
+                          ...(!allowLocalVisualTools
+                            ? []
+                            : ([
+                                'local_visual_models',
+                                'local_visual_generate',
+                                'local_visual_status',
+                              ] as const)),
                           ...(!allowStockTools ? [] : (['stock_search', 'stock_import'] as const)),
                         ],
                         ...(scopedOperationKinds === undefined
@@ -6735,6 +7303,56 @@ export function AgentPanel({
             mode === 'plan-only' && planOnlyConstrainedMenu !== undefined
               ? `${body}\n\n${planOnlyConstrainedMenu.promptBlock}`
               : body;
+          const localVisualTarget =
+            allowLocalVisualTools && localVisualAdapter?.getLocalVisualTarget !== undefined
+              ? await localVisualAdapter.getLocalVisualTarget()
+              : undefined;
+          let byokStreamRafId: number | undefined;
+          let pendingByokUsage: JoyAgentPublicUsage | undefined;
+          let pendingByokReset = false;
+          let pendingByokText = '';
+          const flushByokStream = () => {
+            byokStreamRafId = undefined;
+            if (
+              activeModelRunIdRef.current !== runId ||
+              !isCurrentGenerationScope(runScope) ||
+              activeRevocationGuardRef.current?.isRevoked() === true
+            ) {
+              pendingByokUsage = undefined;
+              pendingByokReset = false;
+              pendingByokText = '';
+              return;
+            }
+            const nextUsage = pendingByokUsage;
+            const nextReset = pendingByokReset;
+            const nextText = pendingByokText;
+            pendingByokUsage = undefined;
+            pendingByokReset = false;
+            pendingByokText = '';
+            if (nextUsage !== undefined) setLastRunPublicUsage(nextUsage);
+            if (!nextReset && nextText === '') return;
+            setReplyPreview((current) => ({
+              runId,
+              threadId,
+              scope: runScope,
+              text: ((nextReset || current?.runId !== runId ? '' : current.text) + nextText).slice(
+                0,
+                4096,
+              ),
+            }));
+          };
+          cancelByokStreamRaf = () => {
+            if (byokStreamRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(byokStreamRafId);
+            }
+            byokStreamRafId = undefined;
+            if (pendingByokUsage !== undefined) {
+              setLastRunPublicUsage(pendingByokUsage);
+            }
+            pendingByokUsage = undefined;
+            pendingByokReset = false;
+            pendingByokText = '';
+          };
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -6744,6 +7362,7 @@ export function AgentPanel({
               mode,
               contextWindowTokens: inferredContextWindowTokens,
               permissionPolicy: toJoyAgentPermissionPolicy(settings),
+              ...(localVisualTarget === undefined ? {} : { localVisualTarget }),
               ...(skillRoute === undefined
                 ? {}
                 : {
@@ -6775,20 +7394,28 @@ export function AgentPanel({
                           return;
                         publicRun?.receive(events);
                         const streamUsage = publicRun?.getUsage();
-                        if (streamUsage !== undefined) setLastRunPublicUsage(streamUsage);
+                        if (streamUsage !== undefined) pendingByokUsage = streamUsage;
                         const reset = events.some((event) => event.type === 'accepted');
                         const text = events
                           .flatMap((event) => (event.type === 'part' ? [event.text] : []))
                           .join('');
-                        if (!reset && text === '') return;
-                        setReplyPreview((current) => ({
-                          runId,
-                          threadId,
-                          scope: runScope,
-                          text: (
-                            (reset || current?.runId !== runId ? '' : current.text) + text
-                          ).slice(0, 4096),
-                        }));
+                        if (reset) {
+                          pendingByokReset = true;
+                          pendingByokText = text;
+                        } else if (text !== '') {
+                          pendingByokText += text;
+                        }
+                        if (
+                          pendingByokUsage === undefined &&
+                          !pendingByokReset &&
+                          pendingByokText === ''
+                        )
+                          return;
+                        if (typeof requestAnimationFrame !== 'function') {
+                          flushByokStream();
+                        } else if (byokStreamRafId === undefined) {
+                          byokStreamRafId = requestAnimationFrame(flushByokStream);
+                        }
                       },
                     },
                   }
@@ -7225,6 +7852,7 @@ export function AgentPanel({
           );
           setAgentPhase('failed');
         } finally {
+          cancelByokStreamRaf?.();
           publicRun?.finish(
             runOutcome === 'succeeded' ? 'interrupted' : runOutcome,
             new Date().toISOString(),
@@ -9154,10 +9782,21 @@ export function AgentPanel({
       liveAgentPhase !== 'cancelled');
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
-  const acpPendingForActiveThread =
-    acpPendingPermission !== undefined && acpPendingPermission.conversationId === activeThread?.id
-      ? acpPendingPermission
+  const rawAcpLiveForThread =
+    activeThread?.id !== undefined ? acpStoreSnapshot.activeByThread[activeThread.id] : undefined;
+  const acpLiveTurn =
+    rawAcpLiveForThread !== undefined && rawAcpLiveForThread.projectId === project.id
+      ? rawAcpLiveForThread
       : undefined;
+  const activeAcpThreadId = localActiveAcpThreadId ?? acpLiveTurn?.threadId;
+  const acpPendingForActiveThread =
+    activeThread?.id !== undefined
+      ? acpStoreSnapshot.pendingPermissionByThread[activeThread.id]
+      : undefined;
+  const acpPendingQueueCount =
+    activeThread?.id !== undefined
+      ? (acpStoreSnapshot.pendingPermissionCountByThread[activeThread.id] ?? 0)
+      : 0;
   const hasApprovalCards =
     generationCostRequest !== undefined ||
     acpPendingForActiveThread !== undefined ||
@@ -9200,18 +9839,41 @@ export function AgentPanel({
     }
   }, []);
 
-  useEffect(() => {
-    if (!isProcessing) {
-      setLiveElapsedSeconds(0);
-      return;
+  const acpTurnStartedAtMs = acpLiveTurn?.startedAtMs;
+  const acpTurnKey = acpLiveTurn?.reqId;
+  const isTurnTimerActive = isProcessing || acpLiveTurn !== undefined;
+  const timerRunKey = acpTurnKey ?? activeRunId ?? (isTurnTimerActive ? 'active-turn' : undefined);
+
+  let activeTurnStartedAtMs: number | undefined;
+  if (!isTurnTimerActive) {
+    if (!hasApprovalCards) {
+      activeTurnTimerOriginRef.current = null;
+    } else {
+      activeTurnStartedAtMs = activeTurnTimerOriginRef.current?.startedAtMs;
     }
-    const startedAt = Date.now();
-    setLiveElapsedSeconds(0);
-    const timer = window.setInterval(() => {
-      setLiveElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isProcessing, activeRunId]);
+  } else if (acpTurnStartedAtMs !== undefined) {
+    activeTurnStartedAtMs = acpTurnStartedAtMs;
+    activeTurnTimerOriginRef.current = {
+      key: acpTurnKey ?? 'acp-turn',
+      startedAtMs: acpTurnStartedAtMs,
+    };
+  } else if (
+    activeTurnTimerOriginRef.current !== null &&
+    (timerRunKey === undefined ||
+      activeTurnTimerOriginRef.current.key === timerRunKey ||
+      activeTurnTimerOriginRef.current.key === 'active-turn')
+  ) {
+    activeTurnStartedAtMs = activeTurnTimerOriginRef.current.startedAtMs;
+    if (timerRunKey !== undefined && activeTurnTimerOriginRef.current.key === 'active-turn') {
+      activeTurnTimerOriginRef.current = { key: timerRunKey, startedAtMs: activeTurnStartedAtMs };
+    }
+  } else {
+    activeTurnStartedAtMs = Date.now();
+    activeTurnTimerOriginRef.current = {
+      key: timerRunKey ?? 'active-turn',
+      startedAtMs: activeTurnStartedAtMs,
+    };
+  }
 
   const livePauseBridge = useMemo(
     () =>
@@ -9723,21 +10385,7 @@ export function AgentPanel({
         >
           {(() => {
             const activeStatus = joyAgentEngineClient?.getStatus();
-            const deriveConversationTitle = (
-              explicitTitle: string | undefined,
-              messages: readonly { readonly role: string; readonly body: string }[],
-            ): string => {
-              if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
-                return explicitTitle.trim();
-              }
-              const firstUser = messages.find(
-                (msg) => msg.role === 'user' && msg.body.trim().length > 0,
-              );
-              if (firstUser === undefined) return 'New conversation';
-              const singleLine = firstUser.body.replace(/\s+/gu, ' ').trim();
-              return singleLine.length > 52 ? `${singleLine.slice(0, 51)}…` : singleLine;
-            };
-            const headerTitle = deriveConversationTitle(
+            const headerTitle = deriveCleanConversationTitle(
               activeSession?.title,
               activeSession?.conversation.messages ?? [],
             );
@@ -9805,25 +10453,11 @@ export function AgentPanel({
               </div>
             )}
             {(() => {
-              const deriveHistoryTitle = (
-                explicitTitle: string | undefined,
-                messages: readonly { readonly role: string; readonly body: string }[],
-              ): string => {
-                if (explicitTitle !== undefined && explicitTitle.trim().length > 0) {
-                  return explicitTitle.trim();
-                }
-                const firstUser = messages.find(
-                  (msg) => msg.role === 'user' && msg.body.trim().length > 0,
-                );
-                if (firstUser === undefined) return 'New conversation';
-                const singleLine = firstUser.body.replace(/\s+/gu, ' ').trim();
-                return singleLine.length > 52 ? `${singleLine.slice(0, 51)}…` : singleLine;
-              };
               const historyRecords: readonly PersistedJoySessionRecord[] =
                 sessionContract.sessions.map((item) => ({
                   id: item.id,
                   projectId: project.id,
-                  title: deriveHistoryTitle(item.title, item.conversation.messages),
+                  title: deriveCleanConversationTitle(item.title, item.conversation.messages),
                   createdAt: item.createdAt,
                   updatedAt: item.updatedAt,
                   archived: item.archivedAt !== undefined,
@@ -10033,7 +10667,38 @@ export function AgentPanel({
               tabIndex={-1}
               className="joy-code-session-notice"
             >
-              {sessionPersistenceNotice}
+              <span className="joy-code-session-notice-text">{sessionPersistenceNotice}</span>
+              {(coordinatorSnapshot.nativeWritesBlocked ||
+                coordinatorSnapshot.nativeMode === 'conflict' ||
+                /conflict|failed|unavailable/i.test(sessionPersistenceNotice)) &&
+                !/256-receipt project limit/i.test(sessionPersistenceNotice) && (
+                  <div className="joy-code-session-notice-actions">
+                    <button
+                      type="button"
+                      className="joy-code-session-notice-btn is-primary"
+                      aria-label="Retry session save"
+                      disabled={sessionTransition}
+                      onClick={() => {
+                        setAttachError(undefined);
+                        void coordinator.retryNativeSync();
+                      }}
+                    >
+                      Retry save
+                    </button>
+                    <button
+                      type="button"
+                      className="joy-code-session-notice-btn"
+                      aria-label="Reload session"
+                      disabled={sessionTransition}
+                      onClick={() => {
+                        setAttachError(undefined);
+                        void coordinator.reloadNativeSessions();
+                      }}
+                    >
+                      Reload session
+                    </button>
+                  </div>
+                )}
             </div>
           )}
           {nativeRecoveryAvailable && (
@@ -10353,6 +11018,7 @@ export function AgentPanel({
           >
             {activeThread?.messages.length === 0 && (
               <div className="joy-code-welcome">
+                <JoyCodeEmptyEmblem />
                 <h3 className="joy-code-welcome-title">What should we edit?</h3>
               </div>
             )}
@@ -10402,11 +11068,44 @@ export function AgentPanel({
                   />
                 );
               }
+              const persistedAcpActivity =
+                message.role === 'assistant'
+                  ? message.parts?.find(
+                      (
+                        part,
+                      ): part is Extract<JoyCodeMessagePart, { readonly kind: 'acp-activity' }> =>
+                        part.kind === 'acp-activity',
+                    )
+                  : undefined;
+              const nonActivityParts = message.parts?.filter(
+                (part) => part.kind !== 'acp-activity',
+              );
+              const hydratedAcpMeta: AcpCompletedTurnMeta | undefined =
+                persistedAcpActivity === undefined
+                  ? undefined
+                  : {
+                      ...(persistedAcpActivity.reasoning !== undefined
+                        ? { reasoning: persistedAcpActivity.reasoning }
+                        : {}),
+                      ...(persistedAcpActivity.tools.length > 0
+                        ? {
+                            completedTools: persistedAcpActivity.tools.map((tool, toolIdx) => ({
+                              id: `${message.id}-persisted-tool-${toolIdx}`,
+                              label: tool.label,
+                              status: tool.status,
+                            })),
+                          }
+                        : {}),
+                      ...(persistedAcpActivity.exports !== undefined &&
+                      persistedAcpActivity.exports.length > 0
+                        ? { exports: persistedAcpActivity.exports }
+                        : {}),
+                    };
               const acpMeta =
                 message.role === 'assistant' &&
                 committedEdit === undefined &&
-                (message.parts === undefined || message.parts.length === 0)
-                  ? acpCompletedTurnMeta[message.id]
+                (nonActivityParts === undefined || nonActivityParts.length === 0)
+                  ? (acpCompletedTurnMeta[message.id] ?? hydratedAcpMeta)
                   : undefined;
               return message.failureKey !== undefined ? (
                 <JoyCodeFailureCard
@@ -10429,6 +11128,12 @@ export function AgentPanel({
                       : {}),
                     ...(acpMeta.completedTools !== undefined && acpMeta.completedTools.length > 0
                       ? { completedTools: acpMeta.completedTools }
+                      : {}),
+                    ...(acpMeta.timeline !== undefined && acpMeta.timeline.length > 0
+                      ? { timeline: acpMeta.timeline }
+                      : {}),
+                    ...(acpMeta.exports !== undefined && acpMeta.exports.length > 0
+                      ? { exports: acpMeta.exports }
                       : {}),
                     createdAt: message.createdAt,
                     onBranch: () => void branchJoyCodeSessionFromMessage(message.id),
@@ -10470,7 +11175,9 @@ export function AgentPanel({
                               lang={/[؀-ۿ]/u.test(displayedBody) ? 'fa' : undefined}
                             />
                           ) : (
-                            <p dir="auto">{displayedBody}</p>
+                            <p dir="auto">
+                              <JoyCodeInlineText text={displayedBody} />
+                            </p>
                           ))}
                         <JoyCodeMediaParts
                           {...generatedMedia}
@@ -10481,12 +11188,20 @@ export function AgentPanel({
                         />
                       </>
                     ) : message.role === 'assistant' ? (
-                      <JoyCodeMarkdown
-                        text={displayedBody}
-                        lang={/[\u0600-\u06ff]/u.test(displayedBody) ? 'fa' : undefined}
-                      />
+                      displayedBody.trim().length > 0 ? (
+                        <JoyCodeMarkdown
+                          text={displayedBody}
+                          lang={/[\u0600-\u06ff]/u.test(displayedBody) ? 'fa' : undefined}
+                        />
+                      ) : (
+                        <p className="joy-code-empty-turn-note">
+                          Turn stopped without a text reply.
+                        </p>
+                      )
                     ) : (
-                      <p dir="auto">{displayedBody}</p>
+                      <p dir="auto">
+                        <JoyCodeInlineText text={displayedBody} />
+                      </p>
                     )}
                   </div>
                   {committedEdit === undefined &&
@@ -10673,7 +11388,9 @@ export function AgentPanel({
                       id: `live-${liveAcp.reqId}`,
                       role: 'assistant',
                       isLive: true,
-                      workingElapsedSeconds: liveElapsedSeconds,
+                      ...(activeTurnStartedAtMs !== undefined
+                        ? { workingStartedAtMs: activeTurnStartedAtMs }
+                        : {}),
                       ...(liveAcp.thought.trim().length > 0
                         ? {
                             reasoning: {
@@ -10688,6 +11405,12 @@ export function AgentPanel({
                         : {}),
                       ...(liveAcp.activeTool !== undefined
                         ? { activeTool: liveAcp.activeTool }
+                        : {}),
+                      ...(liveAcp.timeline !== undefined && liveAcp.timeline.length > 0
+                        ? { timeline: liveAcp.timeline }
+                        : {}),
+                      ...(liveAcp.exports !== undefined && liveAcp.exports.length > 0
+                        ? { exports: liveAcp.exports }
                         : {}),
                       ...(liveAcp.text.trim().length > 0 ? { text: liveAcp.text } : {}),
                     }}
@@ -10762,7 +11485,9 @@ export function AgentPanel({
                         id: `live-${activeRunId ?? 'turn'}`,
                         role: 'assistant',
                         isLive: isProcessing,
-                        workingElapsedSeconds: liveElapsedSeconds,
+                        ...(activeTurnStartedAtMs !== undefined
+                          ? { workingStartedAtMs: activeTurnStartedAtMs }
+                          : {}),
                         ...(livePlanSteps.length >= 2 ? { steps: livePlanSteps } : {}),
                         ...(liveToolParts.length > 0 ? { completedTools: liveToolParts } : {}),
                         ...(activeToolLabel !== undefined
@@ -10805,52 +11530,110 @@ export function AgentPanel({
           >
             {hasDecisionCards && (
               <div className="joy-code-decision-cards">
-                {acpPendingForActiveThread !== undefined && (
-                  <section className="joy-code-plan-card" aria-label="ACP tool permission request">
-                    <div className="joy-code-plan-head">
-                      <div>
-                        <span>Tool permission request</span>
-                        <strong>{acpPendingForActiveThread.title}</strong>
-                      </div>
-                    </div>
-                    <div className="joy-code-plan-actions">
-                      <button
-                        type="button"
-                        className="is-primary"
-                        aria-label="Allow tool action"
-                        onClick={() => {
-                          const permId = acpPendingForActiveThread.permissionId;
-                          setAcpPendingPermission((cur) =>
-                            cur?.permissionId === permId ? undefined : cur,
-                          );
-                          void window.joyDesktop?.invoke?.('desktop.acp.permission', {
-                            permissionId: permId,
-                            outcome: 'allow_once',
-                          });
-                        }}
+                {acpPendingForActiveThread !== undefined &&
+                  (() => {
+                    const permSummary = formatPermissionRequestSummary(acpPendingForActiveThread);
+                    return (
+                      <section
+                        className={`joy-code-plan-card joy-code-approval-card${permSummary.isDestructive ? ' is-destructive' : ''}`}
+                        role="region"
+                        data-testid="joy-acp-permission-card"
+                        aria-label="ACP tool permission request"
                       >
-                        Allow
-                      </button>
-                      <button
-                        type="button"
-                        className="is-subtle"
-                        aria-label="Reject tool action"
-                        onClick={() => {
-                          const permId = acpPendingForActiveThread.permissionId;
-                          setAcpPendingPermission((cur) =>
-                            cur?.permissionId === permId ? undefined : cur,
-                          );
-                          void window.joyDesktop?.invoke?.('desktop.acp.permission', {
-                            permissionId: permId,
-                            outcome: 'reject_once',
-                          });
-                        }}
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </section>
-                )}
+                        <div className="joy-code-plan-head joy-code-approval-head">
+                          <div className="joy-code-approval-title-group">
+                            <span className="joy-code-approval-kicker">
+                              Tool permission request
+                              {acpPendingQueueCount > 1
+                                ? ` (+${acpPendingQueueCount - 1} queued)`
+                                : ''}
+                            </span>
+                            <strong className="joy-code-approval-heading" dir="auto">
+                              {permSummary.heading}
+                            </strong>
+                          </div>
+                          <span
+                            className={`joy-code-approval-risk${permSummary.isDestructive ? ' is-destructive' : ''}`}
+                          >
+                            {permSummary.riskLabel}
+                          </span>
+                        </div>
+                        {permSummary.rows.length > 0 && (
+                          <dl className="joy-code-approval-meta">
+                            {permSummary.rows.map((row) => (
+                              <div key={row.label} className="joy-code-approval-meta-row">
+                                <dt>{row.label}</dt>
+                                <dd className={row.mono ? 'is-mono' : undefined} dir="ltr">
+                                  {row.value}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                        {permSummary.jsonPreview !== undefined && (
+                          <details className="joy-code-approval-payload">
+                            <summary>View payload</summary>
+                            <pre dir="ltr">
+                              <code>{permSummary.jsonPreview}</code>
+                            </pre>
+                          </details>
+                        )}
+                        <div className="joy-code-plan-actions joy-code-approval-actions">
+                          <button
+                            type="button"
+                            className="is-auto-approve"
+                            aria-label="Auto approve tool actions"
+                            onClick={() => {
+                              const permId = acpPendingForActiveThread.permissionId;
+                              acpSelectionStore.setAutoApprove(true);
+                              syncAcpAutoApproveToDesktop(activeThread?.id, true);
+                              if (activeThread?.id !== undefined) {
+                                acpLiveTurnStore.clearPermissionsForThread(activeThread.id);
+                              } else {
+                                acpLiveTurnStore.clearPermissionById(permId);
+                              }
+                              void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                                permissionId: permId,
+                                outcome: 'allow_always',
+                              });
+                            }}
+                          >
+                            Auto Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="is-subtle"
+                            aria-label="Reject tool action"
+                            onClick={() => {
+                              const permId = acpPendingForActiveThread.permissionId;
+                              acpLiveTurnStore.clearPermissionById(permId);
+                              void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                                permissionId: permId,
+                                outcome: 'reject_once',
+                              });
+                            }}
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            className="is-primary"
+                            aria-label="Allow tool action"
+                            onClick={() => {
+                              const permId = acpPendingForActiveThread.permissionId;
+                              acpLiveTurnStore.clearPermissionById(permId);
+                              void window.joyDesktop?.invoke?.('desktop.acp.permission', {
+                                permissionId: permId,
+                                outcome: 'allow_once',
+                              });
+                            }}
+                          >
+                            Allow
+                          </button>
+                        </div>
+                      </section>
+                    );
+                  })()}
                 {generationCostRequest !== undefined && (
                   <section
                     className="joy-code-plan-card joy-code-generation-cost-card"
@@ -11213,7 +11996,7 @@ export function AgentPanel({
                 {isDisconnected && !activeAcpEditReady && (
                   <JoyCodeReadinessSlot
                     showConnectCard={showConnectCard}
-                    readinessText={readinessText}
+                    readinessText={editReadinessText}
                     ariaLabel="Edit readiness"
                     onOpenSettings={onOpenSettings}
                   />
@@ -11711,16 +12494,32 @@ export function AgentPanel({
                               activeAcpSelection.modelOptionId ??
                               `${activeAcpHumanName} (ACP)`)
                             : (activeStatus?.modelId ?? null);
+                        const acpHasSeparateEffortOption = Boolean(
+                          matchedAcpAgent?.configOptions?.some(
+                            (opt) =>
+                              opt.id === 'reasoningEffort' ||
+                              opt.id === 'reasoning_effort' ||
+                              opt.id === 'effort' ||
+                              opt.category === 'reasoning' ||
+                              opt.category === 'effort',
+                          ),
+                        );
+                        const activeModelEmbeddedEffort =
+                          activeModelDisplayLabel !== null &&
+                          splitEmbeddedEffortLabel(activeModelDisplayLabel).embeddedEffortLabel !==
+                            undefined;
                         const activeAcpEffort: AgentReasoningEffort | undefined =
                           activeAcpSelection !== null
-                            ? ((activeModelId !== null
-                                ? activeAcpSelection.modelEfforts?.[activeModelId]
-                                : undefined) ??
-                              activeAcpSelection.reasoningEffort ??
-                              defaultAcpModelEffort(
-                                activeAcpSelection.agentId,
-                                activeModelId ?? undefined,
-                              ))
+                            ? activeModelEmbeddedEffort && !acpHasSeparateEffortOption
+                              ? undefined
+                              : ((activeModelId !== null
+                                  ? activeAcpSelection.modelEfforts?.[activeModelId]
+                                  : undefined) ??
+                                activeAcpSelection.reasoningEffort ??
+                                defaultAcpModelEffort(
+                                  activeAcpSelection.agentId,
+                                  activeModelId ?? undefined,
+                                ))
                             : undefined;
                         const activeProfileId =
                           activeAcpSelection !== null
@@ -11729,20 +12528,34 @@ export function AgentPanel({
                         const quickPickerOptions: QuickPickerModelOption[] =
                           activeAcpSelection !== null && activeProviderId !== null
                             ? acpModelChoices.length > 0
-                              ? acpModelChoices.map((choice) => ({
-                                  profileId: activeProfileId,
-                                  profileName: `${activeAcpHumanName} (ACP)`,
-                                  providerId: activeProviderId,
-                                  ...(activeAcpHumanName === undefined
-                                    ? {}
-                                    : { providerLabel: activeAcpHumanName }),
-                                  modelId: choice.value,
-                                  displayLabel: choice.name,
-                                  currentEffort:
-                                    activeAcpSelection.modelEfforts?.[choice.value] ??
-                                    defaultAcpModelEffort(activeAcpSelection.agentId, choice.value),
-                                  supportedEfforts: ['off', 'low', 'medium', 'high'],
-                                }))
+                              ? acpModelChoices.map((choice) => {
+                                  const hasEmbeddedEffort =
+                                    splitEmbeddedEffortLabel(choice.name).embeddedEffortLabel !==
+                                      undefined && !acpHasSeparateEffortOption;
+                                  return {
+                                    profileId: activeProfileId,
+                                    profileName: `${activeAcpHumanName} (ACP)`,
+                                    providerId: activeProviderId,
+                                    ...(activeAcpHumanName === undefined
+                                      ? {}
+                                      : { providerLabel: activeAcpHumanName }),
+                                    modelId: choice.value,
+                                    displayLabel: choice.name,
+                                    ...(hasEmbeddedEffort
+                                      ? {}
+                                      : {
+                                          currentEffort:
+                                            activeAcpSelection.modelEfforts?.[choice.value] ??
+                                            defaultAcpModelEffort(
+                                              activeAcpSelection.agentId,
+                                              choice.value,
+                                            ),
+                                        }),
+                                    supportedEfforts: hasEmbeddedEffort
+                                      ? []
+                                      : ['off', 'low', 'medium', 'high'],
+                                  };
+                                })
                               : activeModelId !== null
                                 ? [
                                     {
@@ -11756,8 +12569,13 @@ export function AgentPanel({
                                       ...(activeModelDisplayLabel !== null
                                         ? { displayLabel: activeModelDisplayLabel }
                                         : {}),
-                                      currentEffort: activeAcpEffort,
-                                      supportedEfforts: ['off', 'low', 'medium', 'high'],
+                                      ...(activeAcpEffort === undefined
+                                        ? {}
+                                        : { currentEffort: activeAcpEffort }),
+                                      supportedEfforts:
+                                        activeModelEmbeddedEffort && !acpHasSeparateEffortOption
+                                          ? []
+                                          : ['off', 'low', 'medium', 'high'],
                                     },
                                   ]
                                 : []
@@ -11783,16 +12601,12 @@ export function AgentPanel({
                                 if (activeAcpRunControlRef.current?.threadId === targetConv) {
                                   activeAcpRunControlRef.current.stopNow();
                                 } else {
+                                  acpLiveTurnStore.stopActiveTurnForThread(targetConv);
                                   setActiveAcpThreadId(undefined);
                                   setThinkingThreadId((current) =>
                                     current === targetConv ? undefined : current,
                                   );
-                                  setAcpLiveTurn((cur) =>
-                                    cur?.threadId === targetConv ? undefined : cur,
-                                  );
-                                  setAcpPendingPermission((cur) =>
-                                    cur?.conversationId === targetConv ? undefined : cur,
-                                  );
+                                  acpLiveTurnStore.clearPermissionsForThread(targetConv);
                                 }
                                 void window.joyDesktop?.invoke?.('desktop.acp.cancel', {
                                   conversationId: targetConv,
@@ -11821,7 +12635,40 @@ export function AgentPanel({
                             sendTitle={
                               isThinking ? 'Processing…' : pending === undefined ? 'Send' : 'Stop'
                             }
-                            stopAriaLabel={`Stop Joy Code ${liveAgentPhase ?? 'run'}`}
+                            stopAriaLabel={(() => {
+                              if (acpLiveTurn !== undefined) {
+                                if (acpLiveTurn.activeTool !== undefined) {
+                                  const activeStep = formatToolStep({
+                                    label: acpLiveTurn.activeTool.label,
+                                    status: acpLiveTurn.activeTool.status,
+                                    argsSummary: acpLiveTurn.activeTool.argsSummary,
+                                  });
+                                  if (activeStep.kind === 'render') {
+                                    return 'Stop Joy Code rendering';
+                                  }
+                                  if (activeStep.kind === 'run') {
+                                    return 'Stop Joy Code running command';
+                                  }
+                                  if (activeStep.kind === 'write') {
+                                    return 'Stop Joy Code editing files';
+                                  }
+                                  if (activeStep.kind === 'timeline') {
+                                    return 'Stop Joy Code applying edit';
+                                  }
+                                  if (activeStep.kind === 'wait') {
+                                    return 'Stop Joy Code waiting on task';
+                                  }
+                                  if (activeStep.kind === 'search') {
+                                    return 'Stop Joy Code searching';
+                                  }
+                                  if (activeStep.kind === 'read') {
+                                    return 'Stop Joy Code inspecting';
+                                  }
+                                }
+                                return 'Stop Joy Code working';
+                              }
+                              return `Stop Joy Code ${liveAgentPhase ?? 'run'}`;
+                            })()}
                             stopTitle="Stop"
                             attachAriaLabel={attachLabel}
                             attachTitle={attachLabel}
@@ -11839,6 +12686,7 @@ export function AgentPanel({
                             draftStore={draftScopeSynced ? activeComposerDraftStore : undefined}
                             draftScopeKey={draftScopeSynced ? activeDraftScopeKey : undefined}
                             providerId={activeProviderId}
+                            harnessLabel={activeAcpHumanName}
                             modelLabel={activeModelDisplayLabel}
                             reasoningEffort={
                               activeAcpSelection !== null
@@ -11858,47 +12706,88 @@ export function AgentPanel({
                               setModelPickerOpen((open) => !open);
                             }}
                             footerAccessorySlot={
-                              activeSessionShare !== undefined && activeThread !== undefined ? (
-                                <button
-                                  type="button"
-                                  className="joy-composer-remote-pill"
-                                  data-testid="joy-telegram-remote-pill"
-                                  aria-expanded={visibleRcCard?.kind === 'active'}
-                                  title={`Remote Control active as "${activeSessionShare.alias}" — click to manage`}
-                                  onClick={() => {
-                                    setHistoryPopoverOpen(false);
-                                    setModelPickerOpen(false);
-                                    setRcCard((current) =>
-                                      current?.kind === 'active' &&
-                                      current.sessionId === activeThread.id
-                                        ? undefined
-                                        : {
-                                            kind: 'active',
-                                            sessionId: activeThread.id,
-                                            grantId: activeSessionShare.grantId,
-                                            alias: activeSessionShare.alias,
-                                            modelLabel: activeSessionShare.modelLabel,
-                                            ...(activeSessionShare.continuationMode === undefined
-                                              ? {}
+                              activeAcpSelection !== null ||
+                              (activeSessionShare !== undefined && activeThread !== undefined) ? (
+                                <>
+                                  {activeAcpSelection !== null && (
+                                    <button
+                                      type="button"
+                                      className={`joy-composer-auto-approve-pill${activeAcpSelection.autoApprove === true ? ' is-active' : ' is-off'}`}
+                                      data-testid="joy-auto-approve-pill"
+                                      aria-pressed={activeAcpSelection.autoApprove === true}
+                                      aria-label={
+                                        activeAcpSelection.autoApprove === true
+                                          ? 'Auto Approve active — click to disable'
+                                          : 'Enable Auto Approve'
+                                      }
+                                      title={
+                                        activeAcpSelection.autoApprove === true
+                                          ? 'Auto Approve is ON — click to require manual approval'
+                                          : 'Click to auto-approve tool calls in this session'
+                                      }
+                                      onClick={() => {
+                                        const nextEnabled = activeAcpSelection.autoApprove !== true;
+                                        acpSelectionStore.setAutoApprove(nextEnabled);
+                                        syncAcpAutoApproveToDesktop(activeThread?.id, nextEnabled);
+                                        if (nextEnabled && activeThread?.id !== undefined) {
+                                          acpLiveTurnStore.clearPermissionsForThread(
+                                            activeThread.id,
+                                          );
+                                        }
+                                      }}
+                                    >
+                                      <span
+                                        className="joy-composer-auto-approve-dot"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Auto Approve</span>
+                                    </button>
+                                  )}
+                                  {activeSessionShare !== undefined &&
+                                    activeThread !== undefined && (
+                                      <button
+                                        type="button"
+                                        className="joy-composer-remote-pill"
+                                        data-testid="joy-telegram-remote-pill"
+                                        aria-expanded={visibleRcCard?.kind === 'active'}
+                                        title={`Remote Control active as "${activeSessionShare.alias}" — click to manage`}
+                                        onClick={() => {
+                                          setHistoryPopoverOpen(false);
+                                          setModelPickerOpen(false);
+                                          setRcCard((current) =>
+                                            current?.kind === 'active' &&
+                                            current.sessionId === activeThread.id
+                                              ? undefined
                                               : {
-                                                  continuationMode:
-                                                    activeSessionShare.continuationMode,
-                                                }),
-                                          },
-                                    );
-                                  }}
-                                >
-                                  <img
-                                    src="/assets/ai-icons/telegram.svg"
-                                    width={12}
-                                    height={12}
-                                    alt=""
-                                    aria-hidden="true"
-                                    draggable={false}
-                                    className="joy-composer-remote-icon"
-                                  />
-                                  <span>Remote</span>
-                                </button>
+                                                  kind: 'active',
+                                                  sessionId: activeThread.id,
+                                                  grantId: activeSessionShare.grantId,
+                                                  alias: activeSessionShare.alias,
+                                                  modelLabel: activeSessionShare.modelLabel,
+                                                  ...(activeSessionShare.continuationMode ===
+                                                  undefined
+                                                    ? {}
+                                                    : {
+                                                        continuationMode:
+                                                          activeSessionShare.continuationMode,
+                                                      }),
+                                                },
+                                          );
+                                        }}
+                                      >
+                                        <img
+                                          src="/assets/ai-icons/telegram.svg"
+                                          width={12}
+                                          height={12}
+                                          alt=""
+                                          aria-hidden="true"
+                                          draggable={false}
+                                          className="joy-composer-remote-icon"
+                                        />
+                                        <span>Remote</span>
+                                      </button>
+                                    )}
+                                </>
                               ) : undefined
                             }
                             onOpenAttach={() => {
@@ -11944,6 +12833,7 @@ export function AgentPanel({
                                 <JoyModelQuickPicker
                                   open={modelPickerOpen}
                                   options={quickPickerOptions}
+                                  activeHarnessLabel={activeAcpHumanName}
                                   activeProfileId={
                                     composerRunning
                                       ? activeProfileId
@@ -11968,15 +12858,20 @@ export function AgentPanel({
                                   refreshingModels={refreshingAcpModels}
                                   onRefreshModels={() => void refreshAcpQuickPickerModels(true)}
                                   onSelectForNextRun={(selection) => {
-                                    setPendingNextRunModel(selection);
+                                    const chosenOpt = quickPickerOptions.find(
+                                      (opt) => opt.modelId === selection.modelId,
+                                    );
+                                    setPendingNextRunModel({
+                                      ...selection,
+                                      ...(chosenOpt?.displayLabel === undefined
+                                        ? {}
+                                        : { displayLabel: chosenOpt.displayLabel }),
+                                    });
                                     if (
                                       activeAcpSelection !== null &&
                                       selection.profileId === `acp:${activeAcpSelection.agentId}` &&
                                       !composerRunning
                                     ) {
-                                      const chosenOpt = quickPickerOptions.find(
-                                        (opt) => opt.modelId === selection.modelId,
-                                      );
                                       const nextModelEfforts =
                                         selection.reasoningEffort !== undefined
                                           ? {
@@ -12232,7 +13127,9 @@ function generationHandoffFromResult(
 }
 
 function partJobId(part: JoyCodeMessagePart): string | undefined {
-  return part.kind === 'text' || part.kind === 'edit-receipt' ? undefined : part.jobId;
+  return part.kind === 'text' || part.kind === 'edit-receipt' || part.kind === 'acp-activity'
+    ? undefined
+    : part.jobId;
 }
 
 function isActiveGenerationState(state: JoyAgentGenerationJobSnapshot['state']): boolean {

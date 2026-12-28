@@ -17,9 +17,11 @@ export const MINIMAX_AGENT_OUTPUT_TOKENS = DEFAULT_JOY_AGENT_POLICY.maxOutputTok
 /** Infers the engine adapter kind from a provider connection when not explicitly declared. */
 export function inferJoyAgentAdapterKind(connection: {
   readonly baseUrl: string;
+  readonly providerId?: string | undefined;
   readonly adapter?: JoyAgentAdapterKind | undefined;
 }): JoyAgentAdapterKind {
   if (connection.adapter !== undefined) return connection.adapter;
+  if (connection.providerId === 'strata') return 'strata-local';
   let parsed: URL;
   try {
     parsed = new URL(connection.baseUrl);
@@ -44,11 +46,14 @@ export function inferJoyAgentAdapterKind(connection: {
 
 export function outputTokenBudget(connection: {
   readonly baseUrl: string;
+  readonly providerId?: string | undefined;
   readonly adapter?: JoyAgentAdapterKind | undefined;
   readonly requestedMaxOutputTokens?: number | undefined;
+  readonly modelMaxOutputTokens?: number | undefined;
 }): number {
   return clampOutputTokensForAdapter(
     connection.requestedMaxOutputTokens,
     inferJoyAgentAdapterKind(connection),
+    connection.modelMaxOutputTokens,
   );
 }

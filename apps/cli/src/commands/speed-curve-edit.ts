@@ -6,25 +6,15 @@ import type { CliFlags } from '../cli.js';
 import { CommandFailure } from '../utils/project-loader.js';
 import type { OriginalResolver } from './appearance-lut.js';
 
-type SpeedEditKind = 'timeline.setSpeedCurve' | 'timeline.rateStretchClip';
+import { isSpeedEditKind, SPEED_EDIT_OPTIONS, type SpeedEditKind } from './edit-kinds.js';
+
+export { isSpeedEditKind, SPEED_EDIT_OPTIONS };
 type SpeedGrid = ReturnType<typeof prepareSavedSpeedCurve>['grid'];
 
 export interface SpeedEditOperation {
   readonly kind: SpeedEditKind;
   readonly request: SpeedCurveRequest;
   readonly grid: SpeedGrid;
-}
-
-export const SPEED_EDIT_OPTIONS = [
-  'points',
-  'target-duration',
-  'keep-pitch',
-  'edge',
-  'target-time',
-];
-
-export function isSpeedEditKind(value: unknown): value is SpeedEditKind {
-  return value === 'timeline.setSpeedCurve' || value === 'timeline.rateStretchClip';
 }
 
 export function isSpeedEdit(operation: {

@@ -196,7 +196,7 @@ describe('speech source saved-head binding', () => {
         JSON.stringify(marker) +
         ',JSON.stringify({type:r.type,nonCommercial:r.nonCommercial}));',
       "if(r.type==='speech.transcribe')fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[{text:'Hello',startUs:0,endUs:50000}],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
-      "else {if(r.nonCommercial!==true)process.exit(9);fs.writeFileSync(o+'/voice.wav',Buffer.from(" +
+      "else {fs.writeFileSync(o+'/voice.wav',Buffer.from(" +
         JSON.stringify(bytes.toString('base64')) +
         ",'base64'));fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:1000000,timingSource:'native',words:[]}));}",
     ].join('');
@@ -239,7 +239,6 @@ describe('speech source saved-head binding', () => {
     ).toBe(0);
     expect(JSON.parse(readFileSync(marker, 'utf8'))).toMatchObject({
       type: 'speech.synthesize',
-      nonCommercial: true,
     });
     expect(readFileSync(binding.source.path)).toEqual(bytes);
     const unchangedStore = new SqliteProjectHeadStore(database);

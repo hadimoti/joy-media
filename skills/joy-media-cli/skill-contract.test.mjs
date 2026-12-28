@@ -13,6 +13,14 @@ const machineSchema = JSON.parse(
 const machineLogger = readFileSync(fromSkill('../../apps/cli/src/utils/logger.ts'), 'utf8');
 
 test('CLI skill examples, cross-platform recipes, and machine semantics stay tied to source contracts', () => {
+  assert.match(skill, /v1\.2\.3/);
+  assert.match(skill, /37,771/);
+  assert.match(skill, /2,477/);
+  assert.match(skill, /joy-media speech status --json/);
+  assert.match(skill, /joy-media speech presets/);
+  assert.match(skill, /joy-media scene validate/);
+  assert.match(skill, /joy-media scene write-html/);
+  assert.match(skill, /joy-media project inspect <id> --compact/);
   assert.match(skill, /joy-media operations --json/);
   assert.match(skill, /joy-media capabilities list --format json/);
   assert.match(skill, /joy-media schema --format json/);
@@ -34,6 +42,10 @@ test('CLI skill examples, cross-platform recipes, and machine semantics stay tie
   assert.match(recipes, /rc=\$\?/);
   assert.match(recipes, /joy-media skills install --local/);
   assert.match(recipes, /joy-media project create/);
+  assert.match(recipes, /joy-media project inspect/);
+  assert.match(recipes, /--compact/);
+  assert.match(recipes, /joy-media speech status --json/);
+  assert.match(recipes, /joy-media speech presets/);
   assert.match(recipes, /joy-media assets import/);
   assert.match(recipes, /joy-media edit prepare/);
   assert.match(recipes, /joy-media edit apply/);
@@ -42,6 +54,8 @@ test('CLI skill examples, cross-platform recipes, and machine semantics stay tie
   assert.match(recipes, /--idempotency-key/);
   assert.match(recipes, /joy-media caption import/);
   assert.match(recipes, /joy-media scene inspect/);
+  assert.match(recipes, /joy-media scene validate/);
+  assert.match(recipes, /joy-media scene write-html/);
   assert.match(recipes, /joy-media render headless/);
   assert.match(recipes, /joy-media verify export/);
   assert.match(recipes, /ffprobe -v error/);
@@ -51,10 +65,13 @@ test('CLI skill examples, cross-platform recipes, and machine semantics stay tie
     /Offscreen MP4 encoding \(`render encode`\) currently refuses 3D scene objects/,
   );
 
-  assert.match(cliSource, /usage: 'joy-media operations \[--json\]'/);
-  assert.match(cliSource, /usage: 'joy-media capabilities \[list\|show <capability-id>\]/);
-  assert.match(cliSource, /usage: 'joy-media schema \[--format json\]'/);
-  assert.match(cliSource, /usage: 'joy-media verify export <file\.mp4\|file\.mov>/);
+  assert.match(cliSource, /usage:\s+'joy-media operations \[--json\]'/);
+  assert.match(cliSource, /usage:\s+'joy-media capabilities \[list\|show <capability-id>\]/);
+  assert.match(cliSource, /usage:\s+'joy-media schema \[--format json\]'/);
+  assert.match(cliSource, /usage:\s+'joy-media verify export <file\.mp4\|file\.mov>/);
+  assert.match(cliSource, /usage:\s+'joy-media speech <status\|presets\|transcribe\|synthesize/);
+  assert.match(cliSource, /'validate <file-or-dir-or-payload\.json> \[--json\]'/);
+  assert.match(cliSource, /'inspect <id\|file\.json> \[--compact \[--budget 4k\|standard\]\]'/);
   assert.match(cliSource, /render headless --project <id>/);
   assert.match(cliSource, /joy-media skills install --local/);
   assert.match(cliSource, /joy-media mcp/);

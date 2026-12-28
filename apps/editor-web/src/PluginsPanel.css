@@ -1,9 +1,9 @@
-/* EXT-01 Plugins & Offline Personal Library panel styles — strictly LTR shell over dark-neutral #000000 / #232324 tokens. */
+/* EXT-01 Plugins & Offline Personal Library panel styles — strictly LTR shell over dark-neutral #000000 / #191919 tokens. */
 
 .plugins-panel {
   direction: ltr;
-  background: var(--joy-bg-panel, #232324);
-  color: var(--joy-text, #e4e4e6);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
 }
 
 .plugins-panel-canvas {
@@ -11,8 +11,8 @@
   display: grid;
   gap: 0.5rem;
   align-content: start;
-  background: var(--joy-bg-app, #000000);
-  border: 1px solid var(--joy-border, #2e2e32);
+  background: var(--joy-bg-app);
+  border: 1px solid var(--joy-border);
   border-radius: 0.35rem;
   padding: 0.55rem;
 }
@@ -23,8 +23,8 @@
   display: flex;
   gap: 0.35rem;
   padding: 0.25rem;
-  background: var(--joy-bg-panel, #232324);
-  border: 1px solid var(--joy-border, #2e2e32);
+  background: var(--joy-bg-panel);
+  border: 1px solid var(--joy-border);
   border-radius: var(--radius-sm);
 }
 
@@ -41,7 +41,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--joy-text-secondary, #a2a2a8);
+  color: var(--joy-text-secondary);
   font: inherit;
   font-size: var(--joy-type-xs, 0.72rem);
   font-weight: 600;
@@ -50,13 +50,13 @@
 }
 
 .plugins-section-tab:hover {
-  color: var(--joy-text, #e4e4e6);
+  color: var(--joy-text);
 }
 
 .plugins-section-tab[aria-selected='true'] {
   border-color: color-mix(in srgb, var(--joy-accent) 48%, var(--joy-border));
   background: color-mix(in srgb, var(--joy-accent) 11%, var(--joy-bg-surface));
-  color: var(--joy-text, #e4e4e6);
+  color: var(--joy-text);
 }
 
 .plugins-section-tabs.has-sliding-frame .plugins-section-tab[aria-selected='true'] {
@@ -69,7 +69,7 @@
 .plugins-category-chip:focus-visible:not([data-joy-pointer-focus]),
 .plugins-input:focus-visible:not([data-joy-pointer-focus]),
 .plugins-textarea:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }
 
@@ -97,9 +97,9 @@
 }
 
 .plugins-diagnostic-banner.is-status {
-  background: var(--joy-bg-panel, #232324);
-  border: 1px solid var(--joy-border, #2e2e32);
-  color: #d6d6dc;
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border);
+  color: var(--joy-text-secondary);
 }
 
 .plugins-card {
@@ -107,8 +107,8 @@
   display: grid;
   gap: 0.4rem;
   padding: 0.5rem;
-  background: var(--joy-bg-panel, #232324);
-  border: 1px solid var(--joy-border, #2e2e32);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border);
   border-radius: 0.3rem;
 }
 
@@ -125,7 +125,7 @@
   font-weight: 650;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: #9e9ea6;
+  color: var(--joy-text-faint);
 }
 
 .plugins-row-details {
@@ -133,8 +133,8 @@
   gap: 0.35rem;
   padding: 0.4rem 0.5rem;
   margin-top: 0.2rem;
-  background: var(--joy-bg-inset, #202022);
-  border: 1px solid #2b2b30;
+  background: var(--joy-bg-inset);
+  border: 1px solid var(--joy-border);
   border-radius: 0.25rem;
   font-size: var(--joy-type-xs, 0.72rem);
 }
@@ -144,7 +144,7 @@
   flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
-  color: #9e9ea6;
+  color: var(--joy-text-faint);
 }
 
 .plugins-pill {
@@ -153,9 +153,9 @@
   gap: 0.2rem;
   padding: 0.08rem 0.32rem;
   border-radius: 0.2rem;
-  border: 1px solid #35353a;
-  background: var(--joy-bg-app, #000000);
-  color: #d4d4da;
+  border: 1px solid var(--joy-border);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs, 0.75rem);
 }
 
@@ -179,17 +179,17 @@
   align-items: center;
   gap: 0.28rem;
   padding: 0.24rem 0.48rem;
-  border: 1px solid #3a3a40;
+  border: 1px solid var(--joy-border-strong);
   border-radius: 0.24rem;
-  background: var(--joy-bg-control, #333335);
-  color: #ececf0;
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font: inherit;
   font-size: var(--joy-type-xs, 0.75rem);
   cursor: pointer;
 }
 
 .plugins-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover, #3f3f42);
+  background: var(--joy-bg-hover);
 }
 
 .plugins-btn:disabled {
@@ -221,17 +221,17 @@
   gap: 0.25rem;
   padding: 0.14rem 0.34rem;
   border-radius: 0.22rem;
-  background: var(--joy-bg-app, #000000);
-  border: 1px solid #323238;
+  background: var(--joy-bg-inset);
+  border: 1px solid var(--joy-border);
   font-size: var(--joy-type-xs, 0.75rem);
 }
 
 .plugins-fallback-card {
   padding: 0.48rem 0.55rem;
   border-radius: 0.26rem;
-  border: 1px dashed #4a4a52;
-  background: var(--joy-bg-inset, #202022);
-  color: #b7b7be;
+  border: 1px dashed var(--joy-border-strong);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs, 0.72rem);
 }
 
@@ -246,10 +246,10 @@
   width: 100%;
   box-sizing: border-box;
   padding: 0.32rem 0.48rem;
-  border: 1px solid #36363c;
+  border: 1px solid var(--joy-border-input);
   border-radius: 0.24rem;
-  background: var(--joy-bg-input, #1a1a1b);
-  color: #ececf0;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
   font: inherit;
   font-size: var(--joy-type-xs, 0.72rem);
 }
@@ -257,7 +257,7 @@
 .plugins-textarea {
   min-height: 4.5rem;
   resize: vertical;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--joy-font-mono);
 }
 
 .plugins-category-bar {
@@ -269,17 +269,17 @@
 
 .plugins-category-chip {
   padding: 0.2rem 0.44rem;
-  border: 1px solid #34343a;
+  border: 1px solid var(--joy-border);
   border-radius: 999px;
-  background: var(--joy-bg-panel, #232324);
-  color: #b5b5bd;
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   font: inherit;
   font-size: var(--joy-type-xs, 0.75rem);
   cursor: pointer;
 }
 
 .plugins-category-chip[aria-pressed='true'] {
-  border-color: var(--joy-accent, #e9b949);
+  border-color: var(--joy-accent);
   background: #332a17;
   color: #f7da84;
 }
@@ -296,8 +296,8 @@
   display: grid;
   gap: 0.3rem;
   padding: 0.46rem 0.52rem;
-  background: var(--joy-bg-panel, #232324);
-  border: 1px solid var(--joy-border, #2e2e32);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border);
   border-radius: 0.28rem;
 }
 
@@ -328,7 +328,7 @@
   width: 0.9rem;
   height: 0.9rem;
   border-radius: 0.16rem;
-  border: 1px solid #44444a;
+  border: 1px solid var(--joy-border-strong);
 }
 
 .plugins-toolbar-row {

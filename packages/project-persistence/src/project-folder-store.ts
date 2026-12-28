@@ -107,6 +107,41 @@ function immutablePath(path: string): string {
   return pathToFileURL(path).href + '?immutable=1';
 }
 
+const qualifiedWin32DriveCache = new Map<string, boolean>();
+
+function probeWin32DriveInfo(device: string): string {
+  const command = `$ErrorActionPreference='Stop';$d=[System.IO.DriveInfo]'${device}';"$($d.DriveFormat):$([int]$d.DriveType)"`;
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    timeout: 10000,
+    windowsHide: true,
+  }).trim();
+}
+
+export function qualifyWin32Drive(
+  device: string,
+  probe: (targetDevice: string) => string = probeWin32DriveInfo,
+  cache: Map<string, boolean> = qualifiedWin32DriveCache,
+): boolean {
+  const normalizedDevice = device.toUpperCase();
+  const cached = cache.get(normalizedDevice);
+  if (cached !== undefined) return cached;
+  try {
+    const output = probe(normalizedDevice).trim();
+    const sepIndex = output.indexOf(':');
+    const driveFormat = sepIndex === -1 ? '' : output.slice(0, sepIndex).trim();
+    const driveType = sepIndex === -1 ? '' : output.slice(sepIndex + 1).trim();
+    if (driveFormat.length === 0) {
+      return false;
+    }
+    const ok = driveFormat === 'NTFS' && driveType === '3';
+    cache.set(normalizedDevice, ok);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Restrict the implementation to the host/filesystem combination with a tested anchor. */
 function qualified(root: string): boolean {
   if (process.platform === 'linux') {
@@ -142,19 +177,59 @@ function qualified(root: string): boolean {
   if (process.platform !== 'win32') return false;
   const drive = parse(root).root;
   if (!/^[A-Za-z]:\\$/u.test(drive)) return false;
-  try {
-    const device = drive.slice(0, 2).toUpperCase();
-    const command = `Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${device}'" | Select-Object FileSystem,DriveType | ConvertTo-Json -Compress`;
-    const result = JSON.parse(
-      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-        encoding: 'utf8',
-        timeout: 10000,
-      }),
-    ) as { FileSystem?: string; DriveType?: number };
-    return result.FileSystem === 'NTFS' && result.DriveType === 3;
-  } catch {
-    return false;
+  return qualifyWin32Drive(drive.slice(0, 2).toUpperCase());
+}
+
+export function sameCanonicalRealPath(left: string, right: string): boolean {
+  const norm = (value: string): string => {
+    const resolved = resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(left) === norm(right);
+}
+
+/**
+ * Walk every ancestor from filesystem root using lstatSync (rejecting symlinks and
+ * Windows junctions) and return the canonical native realpath, safely handling
+ * Windows drive/folder casing and 8.3 short names (e.g. `USERNA~1`).
+ */
+export function resolveNonSymlinkRealPath(rawPath: string): string {
+  const resolved = resolve(rawPath);
+  const parts: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    parts.push(cursor);
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
   }
+  parts.reverse();
+  let canonicalParent: string | undefined;
+  for (let i = 0; i < parts.length; i++) {
+    const segment = basename(parts[i]!);
+    const candidate = canonicalParent === undefined ? parts[i]! : join(canonicalParent, segment);
+    const stat = lstatSync(candidate);
+    if (stat.isSymbolicLink()) {
+      throw new Error('Unsafe path');
+    }
+    if (i < parts.length - 1 && !stat.isDirectory()) {
+      throw new Error('Unsafe path');
+    }
+    const real = realpathSync.native(candidate);
+    const isWin32ShortName = process.platform === 'win32' && /~\d+/u.test(segment);
+    if (
+      !sameCanonicalRealPath(real, candidate) &&
+      !(
+        isWin32ShortName &&
+        canonicalParent !== undefined &&
+        sameCanonicalRealPath(dirname(real), canonicalParent)
+      )
+    ) {
+      throw new Error('Unsafe path');
+    }
+    canonicalParent = real;
+  }
+  return canonicalParent!;
 }
 
 function readIdentity(path: string, directory: boolean): Identity {
@@ -164,10 +239,10 @@ function readIdentity(path: string, directory: boolean): Identity {
     (directory && !info.isDirectory()) ||
     info.ino === 0n ||
     info.dev === 0n ||
-    info.birthtimeNs <= 0n ||
-    realpathSync(path) !== resolve(path)
+    info.birthtimeNs <= 0n
   )
     throw new Error('Unsafe path');
+  resolveNonSymlinkRealPath(path);
   return { dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs };
 }
 function identity(path: string): Identity {
@@ -438,18 +513,22 @@ export async function createProjectFolder(
 ): Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId) || typeof title !== 'string' || !parent || !validCreation(creation))
     return folderError('invalid-input', 'Invalid folder input');
-  const base = resolve(parent),
-    root = join(base, projectFolderName(title, projectId));
-  if (!qualified(base))
+  const baseInput = resolve(parent);
+  if (!qualified(baseInput))
     return folderError('unsupported', 'This drive is not qualified for project editing');
+  let base: string;
+  try {
+    base = resolveNonSymlinkRealPath(baseInput);
+  } catch {
+    return folderError('unsafe-path', 'Project parent is an alias');
+  }
+  const root = join(base, projectFolderName(title, projectId));
   let stage = '';
   let stageFd: number | undefined;
   let assetsFd: number | undefined;
   let parentFd: number | undefined;
   let published = false;
   try {
-    if (realpathSync(base) !== base)
-      return folderError('unsafe-path', 'Project parent is an alias');
     const parentIdentity = readIdentity(base, true);
     if (
       expectedParentIdentity !== undefined &&
@@ -707,6 +786,7 @@ async function attach(
       mode === 'read-only' ? immutablePath(databasePath) : databasePath,
       { readOnly: mode === 'read-only' },
     );
+    projectDb.exec('PRAGMA busy_timeout = 5000');
     if (process.platform === 'linux' && mode === 'write') {
       const dbMode = projectDb.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
       const leaseMode = lease.prepare('PRAGMA journal_mode').get() as { journal_mode: string };

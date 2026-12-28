@@ -59,7 +59,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '9:16',
     size: { width: 1080, height: 1920 },
     frameRate: 30,
-    videoBitrate: 62_208_000,
+    videoBitrate: 15_000_000,
     audio: AUDIO,
   },
   'instagram-feed-4x5': {
@@ -68,7 +68,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '4:5',
     size: { width: 1080, height: 1350 },
     frameRate: 30,
-    videoBitrate: 43_740_000,
+    videoBitrate: 12_000_000,
     audio: AUDIO,
   },
   'square-1080': {
@@ -77,7 +77,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '1:1',
     size: { width: 1080, height: 1080 },
     frameRate: 30,
-    videoBitrate: 34_992_000,
+    videoBitrate: 10_000_000,
     audio: AUDIO,
   },
   'landscape-4k': {
@@ -86,7 +86,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '16:9',
     size: { width: 3840, height: 2160 },
     frameRate: 30,
-    videoBitrate: 248_832_000,
+    videoBitrate: 45_000_000,
     audio: AUDIO,
   },
   custom: {
@@ -113,7 +113,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '9:16',
     size: { width: 1080, height: 1920 },
     frameRate: 30,
-    videoBitrate: 62_208_000,
+    videoBitrate: 15_000_000,
     audio: AUDIO,
   },
   'shorts-1080': {
@@ -122,7 +122,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '9:16',
     size: { width: 1080, height: 1920 },
     frameRate: 30,
-    videoBitrate: 62_208_000,
+    videoBitrate: 15_000_000,
     audio: AUDIO,
   },
   'youtube-1080': {
@@ -131,7 +131,7 @@ export const EXPORT_PRESETS: Readonly<Record<ExportPresetId, ExportPresetDefinit
     shape: '16:9',
     size: { width: 1920, height: 1080 },
     frameRate: 30,
-    videoBitrate: 62_208_000,
+    videoBitrate: 15_000_000,
     audio: AUDIO,
   },
   'high-bitrate': {
@@ -248,8 +248,8 @@ export function resolveExportSettings(
     typeof preset.videoBitrate === 'number'
       ? preset.videoBitrate
       : preset.videoBitrate === 'canvas-high'
-        ? Math.max(canvas.width, 1920) * Math.max(canvas.height, 1080) * preset.frameRate
-        : canvas.width * canvas.height * preset.frameRate;
+        ? Math.max(canvas.width, 1920) * Math.max(canvas.height, 1080) * preset.frameRate * 0.4
+        : canvas.width * canvas.height * preset.frameRate * 0.24;
   const videoBitrate = Math.round(
     Math.min(Math.max(rawBitrate, DEFAULT_MIN_VIDEO_BITRATE), MAX_VIDEO_BITRATE),
   );

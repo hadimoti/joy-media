@@ -9,6 +9,7 @@ import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { acpSelectionStore } from './joy-agent/acp-selection-store.js';
+import { acpLiveTurnStore } from './joy-agent/acp-live-turn-store.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -90,6 +91,7 @@ afterEach(() => {
   root = undefined;
   container = undefined;
   acpSelectionStore.select(null);
+  acpLiveTurnStore.resetForTest();
   delete (window as unknown as { joyDesktop?: unknown }).joyDesktop;
 });
 
@@ -206,7 +208,7 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
       'Thought',
     );
     expect(liveTurn?.querySelector('[data-part-kind="active-tool"]')?.textContent).toContain(
-      'joy_project_inspect',
+      'Inspect live project',
     );
 
     // 2. Complete tool call and stream token deltas while prompt is STILL pending
@@ -236,6 +238,9 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
         kind: 'text',
         text: 'سلام دنیا!',
       });
+    });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
     });
 
     expect(liveTurn?.querySelector('[data-part-kind="completed-tools"]')?.textContent).toContain(
@@ -642,5 +647,123 @@ describe('AgentPanel ACP live streaming, tool/plan cards, model override, and St
       harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
     });
     coordinator.dispose();
+  });
+
+  it('wires dailies-frame, scouted asset chips, Option B retention, export-completed attachment card, and empty-reply fallback', async () => {
+    const harness = installMockAcpDesktop();
+    const revealSpy = vi.fn().mockResolvedValue({ ok: true });
+    (
+      window as unknown as { joyDesktop: { acpRevealExport?: typeof revealSpy } }
+    ).joyDesktop.acpRevealExport = revealSpy;
+
+    acpSelectionStore.select({
+      agentId: 'qwen',
+      agentName: 'Qwen Code',
+      modelOptionId: 'qwen4-max',
+      modelName: 'Qwen4-Max',
+      writeApprovalPolicy: 'staged-proposal',
+    });
+
+    const project = { ...buildReferenceSpikeProject(), id: 'tl-dailies-1' };
+    const storage = memoryStorage();
+    const session = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <AgentPanel
+          project={project}
+          selectedClipIds={[]}
+          playheadUs={0}
+          agentContext={buildEditorContext(project)}
+          onUndo={() => undefined}
+          session={session}
+          settings={DEFAULT_AGENT_POLICY}
+          storage={storage as never}
+          joyAgentRunProjectId="cat-dailies-1"
+          creativeBriefOptedIn
+        />,
+      );
+    });
+
+    typeAndSend('Scout 3D asset, capture proof frame, and export final MP4');
+    const promptCall = harness.invokeCalls.find((c) => c.channel === 'desktop.acp.prompt');
+    const payload = promptCall!.payload as { requestId: string; conversationId: string };
+
+    act(() => {
+      harness.emitUi({
+        kind: 'tool-call',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        toolCall: {
+          callId: 'tc-scout',
+          title: 'Read',
+          kind: 'read',
+          status: 'completed',
+          input: { file_path: 'C:/Users/HadiMoti/joy-media-assets/obsidian-compass.glb' },
+        },
+      });
+      harness.emitUi({
+        kind: 'dailies-frame',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        frameId: 'frame-proof-1',
+        revision: 1,
+        previewUrl: 'joy-acp-peek://frame/aaaa-bbbb',
+        displayName: 'sc1_4.0s.png',
+        folderLabel: 'proofs',
+        sourceKind: 'proof',
+        width: 1080,
+        height: 1920,
+        capturedAtMs: Date.now(),
+      });
+      harness.emitUi({
+        kind: 'export-completed',
+        conversationId: payload.conversationId,
+        requestId: payload.requestId,
+        exportReceipt: {
+          exportId: 'exp_live_01',
+          fileName: 'project15-reel.mp4',
+          bytes: 15_728_640,
+          durationSec: 22,
+          width: 1080,
+          height: 1920,
+          fps: 30,
+        },
+      });
+    });
+
+    const liveTurn = acpLiveTurnStore.getActiveTurn(payload.conversationId);
+    expect(liveTurn?.catalogProjectId).toBe('cat-dailies-1');
+    expect(liveTurn?.dailies).toHaveLength(1);
+    expect(liveTurn?.scoutedAssets?.[0]).toMatchObject({
+      department: '3D',
+      label: 'obsidian-compass.glb',
+    });
+    expect(liveTurn?.exports?.[0]?.exportId).toBe('exp_live_01');
+
+    // Resolve turn with zero streamed assistant text -> empty-reply defense-in-depth + export card + Option B retained dailies!
+    await act(async () => {
+      harness.resolvePrompt({ accepted: true, stopReason: 'end_turn' });
+    });
+
+    const assistantTurn = container?.querySelector('[data-turn-role="assistant"]');
+    expect(assistantTurn?.textContent).toContain('Export ready: project15-reel.mp4');
+
+    const exportCard = assistantTurn?.querySelector('[data-testid="joy-export-attachment-card"]');
+    expect(exportCard?.textContent).toContain('project15-reel.mp4');
+    expect(exportCard?.textContent).toContain('0:22 · 1080×1920 · 15.0 MB');
+    await act(async () => {
+      exportCard?.querySelector<HTMLButtonElement>('button.joy-public-export-reveal-btn')?.click();
+    });
+    expect(revealSpy).toHaveBeenCalledWith('exp_live_01');
+
+    // Option B retained dailies persisted for exact dual-key project until dismissed or new turn starts.
+    const retainedEntries = Object.values(acpLiveTurnStore.getSnapshot().retainedDailiesByProject);
+    expect(retainedEntries).toHaveLength(1);
+    expect(retainedEntries[0]?.catalogProjectId).toBe('cat-dailies-1');
+    expect(retainedEntries[0]?.projectId).toBe('tl-dailies-1');
+    expect(retainedEntries[0]?.dailies).toHaveLength(1);
   });
 });

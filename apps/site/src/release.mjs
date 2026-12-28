@@ -5,10 +5,10 @@
 export const REPOSITORY_URL = 'https://github.com/hadimoti/joy-media';
 
 /** Current release tag described by the site when SITE_RELEASE_TAG is unset. */
-export const DEFAULT_RELEASE_TAG = 'v1.2.2';
+export const DEFAULT_RELEASE_TAG = 'v1.2.3';
 
 /** Historical tagged releases whose committed SHA256SUMS.txt records must remain intact. */
-export const HISTORICAL_RELEASE_TAGS = ['v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.2.1'];
+export const HISTORICAL_RELEASE_TAGS = ['v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.2.1', 'v1.2.2'];
 
 /** Shown in place of a hash until a tag's SHA256SUMS.txt is supplied. It is never a real digest. */
 export const PLACEHOLDER_HASH = 'PENDING';

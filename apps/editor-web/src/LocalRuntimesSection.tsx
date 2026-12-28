@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   LOCAL_RUNTIME_CATALOG,
   defaultUnavailableRuntimeStates,
@@ -16,6 +16,8 @@ export interface LocalRuntimesSectionProps {
   readonly focusedRuntimeId?: LocalRuntimeId | undefined;
   readonly pendingTaskIntent?: string | undefined;
   readonly onJobCancelled?: ((outcome: LocalRuntimeCancelOutcome) => void) | undefined;
+  /** When true, omits the outer section wrapper & h3 header so a parent tab header owns them. */
+  readonly embedded?: boolean | undefined;
 }
 
 export function LocalRuntimesSection({
@@ -24,12 +26,22 @@ export function LocalRuntimesSection({
   focusedRuntimeId,
   pendingTaskIntent,
   onJobCancelled,
+  embedded = false,
 }: LocalRuntimesSectionProps) {
+  const listRef = useRef<HTMLDivElement | null>(null);
   const [states, setStates] = useState<readonly LocalRuntimeState[]>(() =>
     defaultUnavailableRuntimeStates(),
   );
   const [busyId, setBusyId] = useState<LocalRuntimeId | undefined>(undefined);
   const [statusNotice, setStatusNotice] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (focusedRuntimeId === undefined) return;
+    const row = listRef.current?.querySelector<HTMLElement>(
+      `[data-runtime-id="${focusedRuntimeId}"]`,
+    );
+    row?.scrollIntoView?.({ block: 'nearest' });
+  }, [focusedRuntimeId]);
 
   useEffect(() => {
     if (authority === undefined) {
@@ -134,13 +146,22 @@ export function LocalRuntimesSection({
     }
   };
 
-  return (
-    <div className="unified-settings-section" data-settings-section="local-runtimes">
-      <div className="unified-settings-section-head">
-        <h3>Local Models &amp; Runtimes</h3>
-        <span className="unified-settings-scope-badge">On-device only · No remote trial</span>
-      </div>
-      {pendingTaskIntent !== undefined && (
+  const content = (
+    <>
+      {embedded ? (
+        <div className="local-bridges-head">
+          <h4>On-Device Media Runtimes</h4>
+          <span className="local-bridges-subtitle">
+            On-device only · Whisper, Voices, Demucs, Real-ESRGAN, SAM 2
+          </span>
+        </div>
+      ) : (
+        <div className="unified-settings-section-head">
+          <h3>Local Models &amp; Runtimes</h3>
+          <span className="unified-settings-scope-badge">On-device only · No remote trial</span>
+        </div>
+      )}
+      {!embedded && pendingTaskIntent !== undefined && (
         <div
           className="unified-settings-intent-banner"
           data-pending-task-intent={pendingTaskIntent}
@@ -154,7 +175,12 @@ export function LocalRuntimesSection({
           {statusNotice}
         </div>
       )}
-      <div className="unified-runtime-list" role="list" aria-label="Local AI runtimes">
+      <div
+        ref={listRef}
+        className="unified-runtime-list"
+        role="list"
+        aria-label="Local AI runtimes"
+      >
         {LOCAL_RUNTIME_CATALOG.map((descriptor) => {
           const state = stateFor(descriptor.id);
           const trackedActiveJob = jobTracker
@@ -247,6 +273,13 @@ export function LocalRuntimesSection({
           );
         })}
       </div>
+    </>
+  );
+
+  if (embedded) return content;
+  return (
+    <div className="unified-settings-section" data-settings-section="local-runtimes">
+      {content}
     </div>
   );
 }

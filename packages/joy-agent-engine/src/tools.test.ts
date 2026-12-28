@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_JOY_AGENT_LIMITS } from './limits.js';
+import { createJoyAgentPermissionPolicy } from './policy.js';
 import {
   JOY_AGENT_TOOL_METADATA,
   createJoyAgentTools,
@@ -125,5 +126,123 @@ describe('JOY Agent tool catalog', () => {
     await expect(propose({ assetId: 'asset-1', summary: 'retime' })).rejects.toThrow(
       'JOY_AGENT_UNAVAILABLE',
     );
+  });
+
+  it('registers local_visual_* tools under local-generation permission class and allows them in local-only privacy mode', async () => {
+    const listModels = vi.fn(async () => ({ models: [{ modelId: 'wan22_i2v_14b' }] }));
+    const generateLocal = vi.fn(async () => ({ jobId: 'job-1', phase: 'queued' }));
+    const getStatus = vi.fn(async () => ({ jobId: 'job-1', phase: 'completed' }));
+    const searchStock = vi.fn(async () => ({ items: [] }));
+
+    expect(JOY_AGENT_TOOL_METADATA.local_visual_models?.permissionClass).toBe('local-generation');
+    expect(JOY_AGENT_TOOL_METADATA.local_visual_generate?.permissionClass).toBe('local-generation');
+    expect(JOY_AGENT_TOOL_METADATA.local_visual_status?.permissionClass).toBe('local-generation');
+    expect(JOY_AGENT_TOOL_METADATA.local_visual_models?.parallel).toBe(true);
+    expect(JOY_AGENT_TOOL_METADATA.local_visual_status?.parallel).toBe(true);
+    expect(JOY_AGENT_TOOL_METADATA.local_visual_generate?.parallel).toBe(false);
+
+    const localOnlyPolicy = createJoyAgentPermissionPolicy({
+      executionMode: 'preview-and-approve',
+      privacyMode: 'local-only',
+    });
+
+    const tools = createJoyAgentTools(
+      bridge({
+        listLocalVisualModels: listModels,
+        generateLocalVisual: generateLocal,
+        getLocalVisualStatus: getStatus,
+        searchStock,
+      }),
+      DEFAULT_JOY_AGENT_LIMITS,
+      {
+        permissionPolicy: localOnlyPolicy,
+        isApproved: ({ permissionClass }) => permissionClass === 'local-generation',
+      },
+    );
+
+    await expect(
+      (tools.local_visual_models as { execute: (input: unknown) => Promise<unknown> }).execute({
+        kind: 'video',
+      }),
+    ).resolves.toEqual({ models: [{ modelId: 'wan22_i2v_14b' }] });
+
+    await expect(
+      (tools.local_visual_generate as { execute: (input: unknown) => Promise<unknown> }).execute({
+        mediaKind: 'video',
+        prompt: 'Golden hour skyline',
+        modelId: 'wan22_i2v_14b',
+        resolution: '720x1280',
+        durationSeconds: 4,
+      }),
+    ).resolves.toEqual({ jobId: 'job-1', phase: 'queued' });
+
+    await expect(
+      (tools.local_visual_status as { execute: (input: unknown) => Promise<unknown> }).execute({
+        jobId: 'job-1',
+        action: 'status',
+      }),
+    ).resolves.toEqual({ jobId: 'job-1', phase: 'completed' });
+
+    // Network stock_search stays blocked in local-only privacy mode.
+    await expect(
+      (tools.stock_search as { execute: (input: unknown) => Promise<unknown> }).execute({
+        query: 'skyline',
+      }),
+    ).rejects.toThrow('JOY_AGENT_PERMISSION_DENIED');
+
+    // Schema strictly rejects malformed resolution and extra keys.
+    const genSchema = (
+      tools.local_visual_generate as { inputSchema: { parse: (input: unknown) => unknown } }
+    ).inputSchema;
+    expect(() =>
+      genSchema.parse({ mediaKind: 'video', prompt: 'ok', resolution: 'bad-res' }),
+    ).toThrow();
+    expect(() =>
+      genSchema.parse({ mediaKind: 'video', prompt: 'ok', endpoint: 'https://evil.invalid' }),
+    ).toThrow();
+
+    // local-only privacy mode rejects LAN local visual targets even when approved.
+    const lanTools = createJoyAgentTools(
+      bridge({
+        listLocalVisualModels: listModels,
+        generateLocalVisual: generateLocal,
+        getLocalVisualStatus: getStatus,
+      }),
+      DEFAULT_JOY_AGENT_LIMITS,
+      {
+        permissionPolicy: localOnlyPolicy,
+        isApproved: ({ permissionClass }) => permissionClass === 'local-generation',
+        localVisualTarget: { isLanBridge: true, dataLeavesDevice: true },
+      },
+    );
+    await expect(
+      (lanTools.local_visual_generate as { execute: (input: unknown) => Promise<unknown> }).execute(
+        {
+          mediaKind: 'video',
+          prompt: 'Golden hour skyline',
+        },
+      ),
+    ).rejects.toThrow('local-only-blocks-lan-generation');
+
+    const dynamicLanTools = createJoyAgentTools(
+      bridge({
+        generateLocalVisual: generateLocal,
+      }),
+      DEFAULT_JOY_AGENT_LIMITS,
+      {
+        permissionPolicy: localOnlyPolicy,
+        isApproved: ({ permissionClass }) => permissionClass === 'local-generation',
+        resolvePermissionTarget: ({ permissionClass }) =>
+          permissionClass === 'local-generation' ? { dataLeavesDevice: true } : undefined,
+      },
+    );
+    await expect(
+      (
+        dynamicLanTools.local_visual_generate as { execute: (input: unknown) => Promise<unknown> }
+      ).execute({
+        mediaKind: 'image',
+        prompt: 'Portrait',
+      }),
+    ).rejects.toThrow('local-only-blocks-lan-generation');
   });
 });

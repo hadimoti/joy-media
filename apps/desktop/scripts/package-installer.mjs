@@ -195,16 +195,32 @@ await cp(process.execPath, cliNode);
 await cp(nodeLicense, resolve(cliBinDir, 'NODE-LICENSE.txt'));
 
 // Keep the shims on the installed PATH in bin\, away from the GUI with the same base name.
+// Resolve %~dp0 into a quoted variable with delayed expansion disabled so paths containing
+// spaces or exclamation marks work reliably, and ship .ps1 wrappers free of cmd.exe quote stripping.
 const cliCmdContent = [
   '@echo off',
-  'setlocal',
+  'setlocal DisableDelayedExpansion',
   'set "ELECTRON_RUN_AS_NODE="',
-  '"%~dp0joy-cli-node.exe" "%~dp0..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
+  'if not defined NODE_COMPILE_CACHE if defined LOCALAPPDATA set "NODE_COMPILE_CACHE=%LOCALAPPDATA%\\JOYMedia\\cli-compile-cache"',
+  'set "JOY_BIN_DIR=%~dp0"',
+  '"%JOY_BIN_DIR%joy-cli-node.exe" "%JOY_BIN_DIR%..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
+  'exit /b %ERRORLEVEL%',
+  '',
+].join('\r\n');
+const cliPs1Content = [
+  '$ErrorActionPreference = "Stop"',
+  'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
+  'if (-not $env:NODE_COMPILE_CACHE -and $env:LOCALAPPDATA) { $env:NODE_COMPILE_CACHE = Join-Path $env:LOCALAPPDATA "JOYMedia\\cli-compile-cache" }',
+  '$joyBin = $PSScriptRoot',
+  '& (Join-Path $joyBin "joy-cli-node.exe") (Join-Path $joyBin "..\\resources\\app\\cli\\joy-media-bundle.mjs") @args',
+  'exit $LASTEXITCODE',
   '',
 ].join('\r\n');
 await writeFile(resolve(cliBinDir, 'joy.cmd'), cliCmdContent, 'utf8');
 await writeFile(resolve(cliBinDir, 'joy-media.cmd'), cliCmdContent, 'utf8');
-console.log('Generated bin\\joy.cmd and bin\\joy-media.cmd launchers');
+await writeFile(resolve(cliBinDir, 'joy.ps1'), cliPs1Content, 'utf8');
+await writeFile(resolve(cliBinDir, 'joy-media.ps1'), cliPs1Content, 'utf8');
+console.log('Generated bin\\joy.{cmd,ps1} and bin\\joy-media.{cmd,ps1} launchers');
 // 3. Generate Windows installer setup script and uninstaller
 console.log('3. Generating Windows installer setup script...');
 const setupPs1 = buildSetupJoyMediaPs1(version);
@@ -389,6 +405,14 @@ const releaseManifest = {
     },
     {
       fileName: 'bin/joy-media.cmd',
+      type: 'cli-launcher',
+    },
+    {
+      fileName: 'bin/joy.ps1',
+      type: 'cli-launcher',
+    },
+    {
+      fileName: 'bin/joy-media.ps1',
       type: 'cli-launcher',
     },
   ],

@@ -5,6 +5,7 @@
   bottom: 4px;
   min-height: 54px;
   overflow: clip;
+  box-shadow: none;
 }
 
 .timeline-clip[data-clip-chrome-v116='true'] .timeline-clip-filmstrip {
@@ -29,7 +30,7 @@
 
 .timeline-clip[data-clip-chrome-v116='true'] .timeline-clip-name-sticky {
   position: sticky;
-  left: 6px;
+  left: calc(var(--timeline-track-gutter-width, 192px) + 6px);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -40,7 +41,7 @@
   white-space: nowrap;
   font-size: 12px;
   font-weight: 500;
-  color: #f4f4f5;
+  color: var(--joy-text);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 
@@ -53,7 +54,7 @@
   flex: none;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: rgba(244, 244, 245, 0.78);
+  color: var(--joy-text-secondary);
 }
 
 .timeline-clip[data-clip-chrome-v116='true']:focus-visible:not([data-joy-pointer-focus]) {

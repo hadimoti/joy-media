@@ -5,11 +5,11 @@ import {
 
 /** Browser-safe strict shape validation for the v3 Joy Code session contract. */
 export const JOY_CODE_SESSION_CONTRACT_VERSION = 3 as const;
-export const JOY_CODE_SESSION_VALIDATION_MAX_BYTES = 512 * 1024;
+export const JOY_CODE_SESSION_VALIDATION_MAX_BYTES = 2 * 1024 * 1024;
 export const JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS = 20;
 export const JOY_CODE_SESSION_VALIDATION_MAX_EVENTS = 200;
 export const JOY_CODE_SESSION_VALIDATION_MAX_MESSAGES = 120;
-export const JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS = 8_000;
+export const JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS = 64_000;
 export const JOY_CODE_SESSION_RECEIPT_LIMIT = 256 as const;
 const MAX_MESSAGES = JOY_CODE_SESSION_VALIDATION_MAX_MESSAGES;
 const UTF8_ENCODER = new TextEncoder();
@@ -92,6 +92,17 @@ export type JoyCodeSessionJobState =
   | 'abandoned-locally'
   | 'timed-out';
 
+export interface JoyCodeSessionExportReceipt {
+  readonly exportId: string;
+  readonly fileName: string;
+  readonly bytes: number;
+  readonly durationSec: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly createdAtMs?: number;
+}
+
 export type JoyCodeSessionConversationPart =
   | {
       readonly kind: 'edit-receipt';
@@ -110,6 +121,18 @@ export type JoyCodeSessionConversationPart =
       readonly startedAt: string;
       readonly endedAt?: string;
       readonly reason?: string;
+    }
+  | {
+      readonly kind: 'acp-activity';
+      readonly version: 1;
+      readonly outcome?: 'completed' | 'failed' | 'cancelled';
+      readonly toolCount: number;
+      readonly tools: readonly {
+        readonly label: string;
+        readonly status: 'completed' | 'failed';
+      }[];
+      readonly reasoning?: string;
+      readonly exports?: readonly JoyCodeSessionExportReceipt[];
     };
 
 export interface JoyCodeSessionMessage {
@@ -445,7 +468,8 @@ function isJoyCodeProjectSession(
     !isTimestamp(value.updatedAt) ||
     (value.archivedAt !== undefined && !isTimestamp(value.archivedAt)) ||
     (value.draft !== undefined &&
-      (typeof value.draft !== 'string' || value.draft.length > 8_000)) ||
+      (typeof value.draft !== 'string' ||
+        value.draft.length > JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS)) ||
     !isJoyCodeSessionConversation(value.conversation, expectedProjectId)
   )
     return false;
@@ -508,7 +532,7 @@ function isJoyCodeSessionMessage(value: unknown): value is JoyCodeSessionMessage
     isBoundedId(value.id) &&
     (value.role === 'user' || value.role === 'assistant') &&
     typeof value.body === 'string' &&
-    value.body.length <= 8_000 &&
+    value.body.length <= JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS &&
     isTimestamp(value.createdAt) &&
     (value.failureKey === undefined ||
       (typeof value.failureKey === 'string' && value.failureKey.length <= 64)) &&
@@ -537,7 +561,7 @@ function isJoyCodeSessionConversationPart(value: unknown): value is JoyCodeSessi
       return (
         hasExactKeys(value, ['kind', 'text']) &&
         typeof value.text === 'string' &&
-        value.text.length <= 8_000
+        value.text.length <= JOY_CODE_SESSION_VALIDATION_MAX_BODY_CHARS
       );
     case 'image':
     case 'video':
@@ -566,9 +590,94 @@ function isJoyCodeSessionConversationPart(value: unknown): value is JoyCodeSessi
         (value.reason === undefined ||
           (typeof value.reason === 'string' && value.reason.length <= 200))
       );
+    case 'acp-activity':
+      return (
+        hasOnlyKeys(value, [
+          'kind',
+          'version',
+          'outcome',
+          'toolCount',
+          'tools',
+          'reasoning',
+          'exports',
+        ]) &&
+        value.version === 1 &&
+        (value.outcome === undefined ||
+          value.outcome === 'completed' ||
+          value.outcome === 'failed' ||
+          value.outcome === 'cancelled') &&
+        typeof value.toolCount === 'number' &&
+        Number.isSafeInteger(value.toolCount) &&
+        value.toolCount >= 0 &&
+        value.toolCount <= 2000 &&
+        Array.isArray(value.tools) &&
+        value.tools.length <= 32 &&
+        value.tools.every(
+          (item) =>
+            isRecord(item) &&
+            hasExactKeys(item, ['label', 'status']) &&
+            typeof item.label === 'string' &&
+            item.label.length > 0 &&
+            item.label.length <= 160 &&
+            (item.status === 'completed' || item.status === 'failed'),
+        ) &&
+        (value.reasoning === undefined ||
+          (typeof value.reasoning === 'string' && value.reasoning.length <= 2_000)) &&
+        (value.exports === undefined ||
+          (Array.isArray(value.exports) &&
+            value.exports.length <= 8 &&
+            value.exports.every(isJoyCodeSessionExportReceipt)))
+      );
     default:
       return false;
   }
+}
+
+function isJoyCodeSessionExportReceipt(value: unknown): value is JoyCodeSessionExportReceipt {
+  if (!isRecord(value)) return false;
+  return (
+    hasOnlyKeys(value, [
+      'exportId',
+      'fileName',
+      'bytes',
+      'durationSec',
+      'width',
+      'height',
+      'fps',
+      'createdAtMs',
+    ]) &&
+    isSafeId(value.exportId) &&
+    typeof value.fileName === 'string' &&
+    value.fileName.length > 0 &&
+    value.fileName.length <= 200 &&
+    !value.fileName.includes('/') &&
+    !value.fileName.includes('\\') &&
+    [...value.fileName].every((character) => character.charCodeAt(0) >= 32) &&
+    typeof value.bytes === 'number' &&
+    Number.isSafeInteger(value.bytes) &&
+    value.bytes >= 0 &&
+    value.bytes <= 100 * 1024 * 1024 * 1024 &&
+    typeof value.durationSec === 'number' &&
+    Number.isFinite(value.durationSec) &&
+    value.durationSec >= 0 &&
+    value.durationSec <= 86_400 &&
+    typeof value.width === 'number' &&
+    Number.isSafeInteger(value.width) &&
+    value.width >= 0 &&
+    value.width <= 16_384 &&
+    typeof value.height === 'number' &&
+    Number.isSafeInteger(value.height) &&
+    value.height >= 0 &&
+    value.height <= 16_384 &&
+    typeof value.fps === 'number' &&
+    Number.isFinite(value.fps) &&
+    value.fps >= 0 &&
+    value.fps <= 240 &&
+    (value.createdAtMs === undefined ||
+      (typeof value.createdAtMs === 'number' &&
+        Number.isSafeInteger(value.createdAtMs) &&
+        value.createdAtMs >= 0))
+  );
 }
 
 function isJoyCodeSessionEntityReference(

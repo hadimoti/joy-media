@@ -7,9 +7,11 @@ import {
   JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS,
   JOY_AGENT_PERMISSION_CLASSES,
   JOY_AGENT_POLICY_VERSION,
+  STRATA_LOCAL_HARD_MAX_OUTPUT_TOKENS,
   SUGGEST_ONLY_PERMISSION_POLICY,
   JoyAgentApprovalClock,
   JoyAgentPolicyError,
+  adapterOutputTokenCeiling,
   assertJoyAgentPermission,
   clampOutputTokensForAdapter,
   classifyPermissionClassByName,
@@ -82,12 +84,13 @@ describe('6B.1-03 C01: versioned default vs ceiling policy and adapter ceilings'
     expect(DEFAULT_JOY_AGENT_LIMITS.idleTimeoutMs).toBe(90_000);
   });
 
-  it('clamps maxOutputTokensPerResponse by per-adapter ceilings across all 4 adapters', () => {
+  it('clamps maxOutputTokensPerResponse by per-adapter ceilings across all 5 adapters', () => {
     expect(JOY_AGENT_ADAPTER_KINDS).toEqual([
       'chat-completions',
       'anthropic-messages',
       'chatgpt-responses',
       'local-loopback',
+      'strata-local',
     ]);
     for (const adapter of JOY_AGENT_ADAPTER_KINDS) {
       const ceiling = JOY_AGENT_ADAPTER_OUTPUT_TOKEN_CEILINGS[adapter];
@@ -106,6 +109,28 @@ describe('6B.1-03 C01: versioned default vs ceiling policy and adapter ceilings'
     expect(
       resolveJoyAgentPolicy(undefined, { adapter: 'local-loopback' }).maxOutputTokensPerResponse,
     ).toBe(4_096);
+    expect(
+      resolveJoyAgentPolicy(undefined, { adapter: 'strata-local' }).maxOutputTokensPerResponse,
+    ).toBe(16_384);
+    expect(STRATA_LOCAL_HARD_MAX_OUTPUT_TOKENS).toBe(32_768);
+    expect(adapterOutputTokenCeiling('strata-local')).toBe(16_384);
+    expect(adapterOutputTokenCeiling('strata-local', 8_192)).toBe(8_192);
+    expect(adapterOutputTokenCeiling('strata-local', 24_576)).toBe(24_576);
+    expect(adapterOutputTokenCeiling('strata-local', 131_072)).toBe(32_768);
+    expect(clampOutputTokensForAdapter(24_576, 'strata-local', 32_768)).toBe(24_576);
+    expect(clampOutputTokensForAdapter(999_999, 'strata-local', 65_536)).toBe(32_768);
+    expect(
+      resolveJoyAgentPolicy(
+        { maxOutputTokensPerResponse: 32_768 },
+        { adapter: 'strata-local', modelMaxOutputTokens: 32_768 },
+      ).maxOutputTokensPerResponse,
+    ).toBe(32_768);
+    expect(
+      resolveJoyAgentPolicy(
+        { maxOutputTokensPerResponse: 32_768 },
+        { adapter: 'strata-local', modelMaxOutputTokens: 12_000 },
+      ).maxOutputTokensPerResponse,
+    ).toBe(12_000);
   });
 
   it('falls back safely on invalid, negative, fractional, or non-finite values', () => {
@@ -356,35 +381,37 @@ describe('6B.1-03 C03: expiring approval clock, 5-class permissions, and ReadCon
     expect(approvalClock.isPending()).toBe(false);
   });
 
-  it('keeps Suggest (suggest-only), Preview (preview-and-approve), and all 5 permission classes distinct', () => {
+  it('keeps Suggest (suggest-only), Preview (preview-and-approve), and all 6 permission classes distinct', () => {
     expect(JOY_AGENT_PERMISSION_CLASSES).toEqual([
       'local-read',
+      'local-generation',
       'upload',
       'network',
       'generation',
       'edit',
     ]);
 
-    // Suggest mode allows local-read and always denies edit & generation
+    // Suggest mode allows local-read and always denies edit, remote generation, and local-generation
     expect(evaluateJoyAgentPermission(SUGGEST_ONLY_PERMISSION_POLICY, 'local-read').decision).toBe(
       'allow',
     );
-    for (const cls of ['upload', 'network', 'generation', 'edit'] as const) {
+    for (const cls of ['local-generation', 'upload', 'network', 'generation', 'edit'] as const) {
       expect(evaluateJoyAgentPermission(SUGGEST_ONLY_PERMISSION_POLICY, cls)).toMatchObject({
         decision: 'deny',
         code: 'JOY_AGENT_PERMISSION_DENIED',
       });
     }
-    // Even if someone passes allowedClasses with edit/generation under suggest-only, they stay denied
+    // Even if someone passes allowedClasses with edit/generation/local-generation under suggest-only, they stay denied
     const forcedSuggest = createJoyAgentPermissionPolicy({
       executionMode: 'suggest-only',
-      allowedClasses: ['local-read', 'edit', 'generation'],
+      allowedClasses: ['local-read', 'local-generation', 'edit', 'generation'],
       approvalRequiredClasses: [],
     });
     expect(evaluateJoyAgentPermission(forcedSuggest, 'edit').decision).toBe('deny');
     expect(evaluateJoyAgentPermission(forcedSuggest, 'generation').decision).toBe('deny');
+    expect(evaluateJoyAgentPermission(forcedSuggest, 'local-generation').decision).toBe('deny');
 
-    // Preview mode allows local-read and requires approval for edit, upload, network, generation
+    // Preview mode allows local-read and requires approval for edit, upload, network, generation, local-generation
     expect(
       evaluateJoyAgentPermission(DEFAULT_PREVIEW_PERMISSION_POLICY, 'local-read').decision,
     ).toBe('allow');
@@ -393,25 +420,31 @@ describe('6B.1-03 C03: expiring approval clock, 5-class permissions, and ReadCon
       reason: 'preview-requires-approval',
     });
 
-    // Selective allow-list proves all 5 classes are independently gated
+    // Selective allow-list proves all 6 classes are independently gated
     const networkOnlyPreview = createJoyAgentPermissionPolicy({
       executionMode: 'preview-and-approve',
       allowedClasses: ['local-read', 'network'],
-      approvalRequiredClasses: ['upload', 'generation', 'edit'],
+      approvalRequiredClasses: ['local-generation', 'upload', 'generation', 'edit'],
     });
     expect(evaluateJoyAgentPermission(networkOnlyPreview, 'local-read').decision).toBe('allow');
     expect(evaluateJoyAgentPermission(networkOnlyPreview, 'network').decision).toBe('allow');
+    expect(evaluateJoyAgentPermission(networkOnlyPreview, 'local-generation').decision).toBe(
+      'deny',
+    );
     expect(evaluateJoyAgentPermission(networkOnlyPreview, 'upload').decision).toBe('deny');
     expect(evaluateJoyAgentPermission(networkOnlyPreview, 'generation').decision).toBe('deny');
     expect(evaluateJoyAgentPermission(networkOnlyPreview, 'edit').decision).toBe('deny');
 
-    // Local-only privacy blocks upload, network, and generation while keeping local-read & edit governed locally
+    // Local-only privacy blocks remote upload, network, and generation while keeping local-read, local-generation & edit permitted
     const localOnlyPreview = createJoyAgentPermissionPolicy({
       executionMode: 'preview-and-approve',
-      allowedClasses: ['local-read', 'upload', 'network', 'generation', 'edit'],
+      allowedClasses: ['local-read', 'local-generation', 'upload', 'network', 'generation', 'edit'],
       privacyMode: 'local-only',
     });
     expect(evaluateJoyAgentPermission(localOnlyPreview, 'local-read').decision).toBe('allow');
+    expect(evaluateJoyAgentPermission(localOnlyPreview, 'local-generation').decision).toBe(
+      'require-approval',
+    );
     expect(evaluateJoyAgentPermission(localOnlyPreview, 'edit').decision).toBe('require-approval');
     for (const remote of ['upload', 'network', 'generation'] as const) {
       expect(evaluateJoyAgentPermission(localOnlyPreview, remote)).toMatchObject({
@@ -420,6 +453,33 @@ describe('6B.1-03 C03: expiring approval clock, 5-class permissions, and ReadCon
         reason: 'local-only-blocks-remote',
       });
     }
+
+    // Local-only with auto-allowed local-generation executes seamlessly with zero remote egress
+    const localOnlyAuto = createJoyAgentPermissionPolicy({
+      executionMode: 'auto-apply-low-risk',
+      allowedClasses: ['local-read', 'local-generation', 'edit'],
+      approvalRequiredClasses: ['edit'],
+      privacyMode: 'local-only',
+    });
+    expect(evaluateJoyAgentPermission(localOnlyAuto, 'local-generation').decision).toBe('allow');
+    expect(
+      evaluateJoyAgentPermission(localOnlyAuto, 'local-generation', { isLanBridge: false })
+        .decision,
+    ).toBe('allow');
+    expect(
+      evaluateJoyAgentPermission(localOnlyAuto, 'local-generation', { isLanBridge: true }),
+    ).toMatchObject({
+      decision: 'deny',
+      code: 'JOY_AGENT_PERMISSION_DENIED',
+      reason: 'local-only-blocks-lan-generation',
+    });
+    expect(
+      evaluateJoyAgentPermission(localOnlyAuto, 'local-generation', { dataLeavesDevice: true }),
+    ).toMatchObject({
+      decision: 'deny',
+      code: 'JOY_AGENT_PERMISSION_DENIED',
+      reason: 'local-only-blocks-lan-generation',
+    });
 
     expect(() => assertJoyAgentPermission(DEFAULT_PREVIEW_PERMISSION_POLICY, 'edit')).toThrow(
       'JOY_AGENT_PERMISSION_DENIED',
@@ -441,6 +501,8 @@ describe('6B.1-03 C03: expiring approval clock, 5-class permissions, and ReadCon
     expect(JOY_AGENT_TOOL_METADATA.propose_timeline_operations?.permissionClass).toBe('edit');
     expect(JOY_AGENT_TOOL_METADATA.submit_plan?.permissionClass).toBe('edit');
     expect(classifyPermissionClassByName('generate_image')).toBe('generation');
+    expect(classifyPermissionClassByName('local_visual_generate')).toBe('local-generation');
+    expect(classifyPermissionClassByName('local_visual_models')).toBe('local-generation');
     expect(classifyPermissionClassByName('upload_frame')).toBe('upload');
 
     const proposeSpy = vi.fn(async () => ({ accepted: true }));

@@ -48,8 +48,8 @@ import {
   type UsageRouteKind,
 } from './transfer-controls.js';
 
-export const MAX_CONVERSATION_TURN_PROMPT_CHARS = 8_000;
-const MAX_CONVERSATION_TURN_REPLY_CHARS = 8_000;
+export const MAX_CONVERSATION_TURN_PROMPT_CHARS = 64_000;
+const MAX_CONVERSATION_TURN_REPLY_CHARS = 64_000;
 const MAX_ACP_HISTORY_CONTEXT_CHARS = 48_000;
 
 export interface ActiveConversationConnectionRoute {

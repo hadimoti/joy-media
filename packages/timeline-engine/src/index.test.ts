@@ -3,6 +3,8 @@ import { applyRecordedTransaction } from '@joy-media/commands';
 import { frameIndexAtUs, frameStartUs, type SpikeProject } from '@joy-media/project-schema';
 import {
   applyFrameTrim,
+  applyRationalClipRate,
+  applyRationalFreezeFrame,
   applyRippleTrim,
   applyRollEdit,
   applySlideEdit,
@@ -864,4 +866,90 @@ describe('EDIT-01-T1 rational-tick ripple, roll, slip and slide', () => {
       roundTrip(project, legalSlip);
     });
   }
+});
+
+describe('NTSC 29.97 fps full-duration rational freeze-frame and clip-rate edits', () => {
+  it('avoids +1us source-boundary overrun on full-duration freeze-frame and clip-rate changes', () => {
+    const rate = { num: 30000, den: 1001 };
+    const frame = (index: number) => frameStartUs(index, rate);
+    // 11-frame clip: split at frame 1 leaves [33367, 367033) dur=333666;
+    // shifting +1 or +2 frames lands on dur=333667 (+1us over mediaUs=367033).
+    const fullDurationUs = frame(11);
+    const project: SpikeProject = {
+      id: 'ntsc-test',
+      schemaVersion: 0,
+      rootCompositionId: 'root',
+      compositions: {
+        root: {
+          id: 'root',
+          name: 'NTSC',
+          width: 1920,
+          height: 1080,
+          frameRate: rate,
+          durationUs: frame(300),
+          tracks: [
+            {
+              id: 'v1',
+              kind: 'video',
+              name: 'V1',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  kind: 'video',
+                  id: 'a',
+                  assetId: 'asset-a',
+                  startUs: 0,
+                  durationUs: fullDurationUs,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const assets = {
+      'asset-a': {
+        id: 'asset-a',
+        kind: 'video' as const,
+        displayName: 'A',
+        descriptor: {
+          mimeType: 'video/mp4',
+          durationUs: fullDurationUs,
+        },
+      },
+    };
+    const target = { compositionId: 'root', trackId: 'v1' };
+
+    const frozen = applyRationalFreezeFrame(
+      project,
+      target,
+      'a',
+      1,
+      1,
+      { freezeClipId: 'a-hold', rightClipId: 'a-right' },
+      assets,
+    );
+    const frozenClips = frozen.project.compositions
+      .root!.tracks[0]!.clips.slice()
+      .sort((l, r) => l.startUs - r.startUs);
+    expect(frozenClips.map((c) => c.id)).toEqual(['a', 'a-hold', 'a-right']);
+    const rightHalf = frozenClips[2]!;
+    if (rightHalf.kind === 'video') {
+      expect(rightHalf.sourceInUs + rightHalf.durationUs).toBeLessThanOrEqual(fullDurationUs);
+    }
+    expect(frozenClips[1]!.startUs).toBe(frozenClips[0]!.startUs + frozenClips[0]!.durationUs);
+    expect(frozenClips[2]!.startUs).toBe(frozenClips[1]!.startUs + frozenClips[1]!.durationUs);
+
+    // Clip rate change forwarding assets must also succeed without +1us overrun.
+    const slowed = applyRationalClipRate(project, target, 'a', 0.5, assets);
+    const slowedClip = slowed.project.compositions.root!.tracks[0]!.clips[0]!;
+    expect(slowedClip.kind).toBe('video');
+    if (slowedClip.kind === 'video') {
+      expect(
+        slowedClip.sourceInUs + Math.round(slowedClip.durationUs * (slowedClip.playbackRate ?? 1)),
+      ).toBeLessThanOrEqual(fullDurationUs);
+    }
+  });
 });

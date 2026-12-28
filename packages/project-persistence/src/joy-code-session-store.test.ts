@@ -567,7 +567,7 @@ describe('SqliteJoyCodeSessionStore', () => {
           operationId: 'oversize',
           expectedRevision: null,
           revision: 'opaque:rev-1',
-          payload: 'x'.repeat(600 * 1024),
+          payload: 'x'.repeat(2 * 1024 * 1024 + 1024),
         }),
       ).toThrow(/payload.*bound/i);
       expect(() =>
@@ -1071,12 +1071,12 @@ describe('SqliteJoyCodeSessionStore', () => {
         }),
       ).toThrow(/INVALID_PROJECT_RECORD/);
 
-      // Over 8,000 chars -> rejected.
+      // Over 64,000 chars -> rejected.
       const overChars = {
         ...exactMaxRecord,
         sessions: [
           makeSession('session-1', [
-            { id: 'msg-big', role: 'user', body: 'a'.repeat(8_001), createdAt: at },
+            { id: 'msg-big', role: 'user', body: 'a'.repeat(64_001), createdAt: at },
           ]),
         ],
       };
@@ -1108,12 +1108,12 @@ describe('SqliteJoyCodeSessionStore', () => {
         }),
       ).toThrow(/INVALID_PROJECT_RECORD/);
 
-      // 3-byte UTF-8 characters (e.g., U+2014 em-dash): length*2 <= 512 KiB, yet UTF-8 bytes > 512 KiB.
-      // 24 messages * 8000 chars = 192,000 chars -> length*2 ≈ 390 KiB <= 512 KiB, UTF-8 ≈ 576 KiB > 512 KiB.
-      const utf8HeavyMessages = Array.from({ length: 24 }, (_, idx) => ({
+      // 3-byte UTF-8 characters (e.g., U+2014 em-dash): length*2 <= 2 MiB, yet UTF-8 bytes > 2 MiB.
+      // 13 messages * 60,000 chars = 780,000 chars -> length*2 ≈ 1.56 MiB <= 2 MiB, UTF-8 ≈ 2.34 MiB > 2 MiB.
+      const utf8HeavyMessages = Array.from({ length: 13 }, (_, idx) => ({
         id: `utf8-${idx + 1}`,
         role: idx % 2 === 0 ? 'user' : 'assistant',
-        body: '\u2014'.repeat(8_000),
+        body: '\u2014'.repeat(60_000),
         createdAt: at,
       }));
       const utf8HeavyRecord = {
@@ -1125,8 +1125,8 @@ describe('SqliteJoyCodeSessionStore', () => {
         events: [],
       };
       const utf8HeavyJson = JSON.stringify(utf8HeavyRecord);
-      expect(utf8HeavyJson.length * 2).toBeLessThanOrEqual(512 * 1024);
-      expect(Buffer.byteLength(utf8HeavyJson, 'utf8')).toBeGreaterThan(512 * 1024);
+      expect(utf8HeavyJson.length * 2).toBeLessThanOrEqual(2 * 1024 * 1024);
+      expect(Buffer.byteLength(utf8HeavyJson, 'utf8')).toBeGreaterThan(2 * 1024 * 1024);
       // Both validator AND SQLite must reject it (validator must not approve a payload SQLite rejects).
       expect(
         validateJoyCodeProjectSessionRecord(utf8HeavyRecord, 'project-limits', 'session-1'),

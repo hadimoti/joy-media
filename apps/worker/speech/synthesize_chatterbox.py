@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import wave
@@ -62,8 +63,6 @@ def _validate_request(request: dict[str, Any]) -> tuple[str, str, Path, Path | N
             raise ValueError("referencePath must be a local audio file path")
         reference_path = Path(raw_reference).expanduser()
 
-    if language == "fa-IR" and request.get("nonCommercial") is not True:
-        raise ValueError("Persian Chatterbox requires the trusted non-commercial flag")
     base_path = None
     raw_base = request.get("basePath")
     if raw_base is not None:
@@ -269,12 +268,25 @@ def _pcm16(samples: list[float]) -> array.array:
 
 
 def _generate_audio(
-    engine: Any, text: str, language: str, reference_path: Path | None
+    engine: Any,
+    text: str,
+    language: str,
+    reference_path: Path | None,
+    conds_path: Path | None = None,
+    default_exaggeration: float = 0.45,
 ) -> tuple[list[float], int]:
+    exaggeration = max(0.0, min(2.0, float(default_exaggeration)))
+    if conds_path is not None and conds_path.is_file() and hasattr(engine, "load_conds"):
+        try:
+            engine.load_conds(str(conds_path))
+        except Exception:
+            pass
     if language == "fa-IR":
-        audio = engine.synthesize(text, str(reference_path), exaggeration=0.45, seed=7, auto_ezafe=False)
+        audio = engine.synthesize(
+            text, str(reference_path), exaggeration=exaggeration, seed=7, auto_ezafe=False
+        )
     else:
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"exaggeration": exaggeration}
         if reference_path is not None:
             kwargs["audio_prompt_path"] = str(reference_path)
         audio = engine.generate(text, **kwargs)
@@ -284,9 +296,116 @@ def _generate_audio(
     return _as_mono_samples(audio), sample_rate
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction) and is_junction():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
+def _resolve_preset_reference(
+    model_dir: Path, model_id: str, voice_id: Any, presets_dir: Path | None = None
+) -> Path | None:
+    if model_id not in MODEL_LANGUAGE or not isinstance(voice_id, str):
+        return None
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", voice_id):
+        return None
+    presets_root = presets_dir if presets_dir is not None else (model_dir.parent / "presets")
+    aliases = (
+        ("chatterbox-fa", "chatterbox-persian")
+        if model_id == "chatterbox-fa"
+        else ("chatterbox-en", "chatterbox-english")
+    )
+    for alias in aliases:
+        model_presets = presets_root / alias
+        preset_dir = model_presets / voice_id
+        candidate = preset_dir / "reference_24k.wav"
+        if any(_is_symlink_or_junction(segment) for segment in (presets_root, model_presets, preset_dir, candidate)):
+            continue
+        if not _nonempty_file(candidate):
+            continue
+        try:
+            resolved_root = presets_root.resolve(strict=True)
+            resolved_candidate = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        if resolved_candidate.is_relative_to(resolved_root):
+            return candidate
+    return None
+
+
+def _validate_conds_path(
+    conds_path: Path, model_dir: Path, presets_dir: Path | None = None
+) -> Path | None:
+    presets_root = presets_dir if presets_dir is not None else (model_dir.parent / "presets")
+    if _is_symlink_or_junction(presets_root):
+        raise ValueError("Speech presets root must not be a symlink or junction")
+    try:
+        resolved_root = presets_root.resolve(strict=True)
+    except OSError:
+        return None
+    if not conds_path.is_absolute():
+        candidate = presets_root / conds_path
+    else:
+        candidate = conds_path
+    try:
+        rel_parts = candidate.relative_to(presets_root).parts
+    except ValueError as error:
+        raise ValueError("condsPath must stay inside the speech presets directory") from error
+    current = presets_root
+    for part in rel_parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("condsPath must not contain path traversal segments")
+        current = current / part
+        if _is_symlink_or_junction(current):
+            raise ValueError("condsPath must not traverse symlinks or junctions")
+    if not _nonempty_file(candidate):
+        return None
+    try:
+        resolved_candidate = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved_candidate.is_relative_to(resolved_root):
+        raise ValueError("condsPath escapes the speech presets directory")
+    return resolved_candidate
+
+
 def synthesize(request: dict[str, Any], output_dir: Path) -> None:
     text, language, model_dir, reference_path, base_path = _validate_request(request)
     resolved_base = _verify_local_setup(model_dir, language, base_path)
+    raw_presets_dir = request.get("presetsDir")
+    presets_dir = (
+        Path(raw_presets_dir).expanduser()
+        if isinstance(raw_presets_dir, str) and raw_presets_dir.strip()
+        else None
+    )
+    raw_conds_path = request.get("condsPath")
+    conds_path = (
+        _validate_conds_path(Path(raw_conds_path).expanduser(), model_dir, presets_dir)
+        if isinstance(raw_conds_path, str) and raw_conds_path.strip()
+        else None
+    )
+    raw_exaggeration = request.get("defaultExaggeration")
+    default_exaggeration = (
+        float(raw_exaggeration)
+        if isinstance(raw_exaggeration, (int, float))
+        and not isinstance(raw_exaggeration, bool)
+        and math.isfinite(float(raw_exaggeration))
+        else 0.45
+    )
+    if reference_path is None:
+        reference_path = _resolve_preset_reference(
+            model_dir, str(request.get("modelId", "")), request.get("voiceId"), presets_dir
+        )
     if language == "fa-IR" and reference_path is None:
         raise ValueError("Persian Chatterbox requires a staged reference audio file")
     if reference_path is not None and (
@@ -295,22 +414,36 @@ def synthesize(request: dict[str, Any], output_dir: Path) -> None:
         raise FileNotFoundError(f"Staged reference audio is missing or empty: {reference_path}")
 
     if language == "en-US":
-        samples, sample_rate = _generate_audio(_load_engine(model_dir), text, language, reference_path)
+        samples, sample_rate = _generate_audio(
+            _load_engine(model_dir), text, language, reference_path, conds_path, default_exaggeration
+        )
     else:
-        with _persian_package_overlay(model_dir, output_dir.parent) as package:
+        with _persian_package_overlay(model_dir, output_dir) as package:
             engine = _load_persian_engine(model_dir, resolved_base, package)
-            samples, sample_rate = _generate_audio(engine, text, language, reference_path)
+            samples, sample_rate = _generate_audio(
+                engine, text, language, reference_path, conds_path, default_exaggeration
+            )
     pcm = _pcm16(samples)
     duration_us = round(len(pcm) * 1_000_000 / sample_rate)
     if duration_us > MAX_SAFE_INTEGER:
         raise ValueError("Audio duration exceeds the safe integer limit")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(output_dir / "voice.wav"), "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(sample_rate)
-        wav_file.writeframes(pcm.tobytes())
+    voice_path = output_dir / "voice.wav"
+    temp_voice = output_dir / f"voice.wav.tmp.{os.getpid()}"
+    try:
+        with wave.open(str(temp_voice), "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(sample_rate)
+            wav_file.writeframes(pcm.tobytes())
+        os.replace(temp_voice, voice_path)
+    finally:
+        if temp_voice.exists():
+            try:
+                temp_voice.unlink()
+            except OSError:
+                pass
     (output_dir / "timings.json").write_text(
         json.dumps(
             {"durationUs": duration_us, "timingSource": "unavailable", "words": []},

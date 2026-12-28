@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,7 +38,11 @@ import {
   WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import type { IpcChannel, IpcRequest } from '../ipc.js';
-import type { DerivativeKind, OpaqueFileRef } from '../file-boundary.js';
+import {
+  isSafeLocalPathSyntax,
+  type DerivativeKind,
+  type OpaqueFileRef,
+} from '../file-boundary.js';
 import { normalizeStartupPreference } from '../worker-status.js';
 import type { WorkerStatus } from '../worker-status.js';
 import type { FileRegistry } from './file-registry.js';
@@ -97,9 +101,20 @@ import type {
   PersonalGenerationSubmitPayload,
 } from './providers/generation/personal-generation-orchestrator.js';
 import type { GenerationJobRecord } from '../store/generation-job-store.js';
+import type { LocalBridgesStore } from './store/local-bridges-store.js';
+import {
+  controlStrataModel,
+  inspectStrataBridge,
+  type ControlStrataModelOptions,
+  type InspectStrataBridgeOptions,
+  type StrataControlAction,
+  type StrataControlResult,
+  type StrataInspectResult,
+} from './providers/strata-bridge.js';
 import { validateJoyCodeProjectSessionRecord } from '@joy-media/project-persistence';
 import { MEDIA_CHANNELS, type MediaChannel, type MediaResult } from './media-channel.js';
 import {
+  STRATA_PROVIDER_ID,
   isAgentSlotConfigured,
   isSignInProvider,
   parseAgentSlotId,
@@ -266,6 +281,7 @@ export interface IpcHandlerDeps {
   readonly workerSupervisor: WorkerSupervisor;
   /** The provider calls in progress. The entry point shares it with the window, which ends them on reload. */
   readonly agentRequests?: AgentRequestRegistry;
+  readonly onRegisterCancelHandler?: (cancel: () => void) => void;
   /** The `desktop.media.*` handlers (media-channel.ts). Absent means every media call is refused. */
   readonly mediaChannel?: Readonly<
     Record<MediaChannel, (payload: unknown) => MediaResult | Promise<MediaResult>>
@@ -292,8 +308,22 @@ export interface IpcHandlerDeps {
   readonly generationJobs?: GenerationJobs;
   /** Personal AI media-generation OAuth + MCP service (Runway & Kling). */
   readonly personalMcpService?: PersonalMcpService;
-  /** Personal AI media-generation orchestrator (Runway & Kling adapters + durable jobs). */
+  /** Personal AI media-generation orchestrator (Runway, Kling & WanGP adapters + durable jobs). */
   readonly personalGenerationOrchestrator?: PersonalGenerationOrchestrator;
+  /** Main-process directory for staged monitor frame PNGs (`<userData>/generated/frames`). */
+  readonly stagedFramesDirectory?: string | undefined;
+  /** Persistent local open-weight bridge store (Strata + WanGP, non-secret mirror + DPAPI keys). */
+  readonly localBridgesStore?: LocalBridgesStore;
+  /** Optional override for inspecting a Strata bridge (used by unit tests). */
+  readonly inspectStrataBridgeFn?: (
+    options: InspectStrataBridgeOptions,
+  ) => Promise<StrataInspectResult>;
+  /** Optional override for controlling a Strata bridge model (used by unit tests). */
+  readonly controlStrataModelFn?: (
+    options: ControlStrataModelOptions,
+  ) => Promise<StrataControlResult>;
+  /** Optional Main-process `local-only` privacy flag; blocks non-loopback local bridge probes/controls. */
+  readonly isLocalOnly?: (() => boolean) | undefined;
   /** External ACP coding-agent harness bridge (WP-1.2). Absent means ACP harness is unavailable. */
   readonly acpBridge?: JoyAcpBridge;
   /** Desktop-local Telegram continuation gateway (off by default). Absent means unavailable. */
@@ -424,6 +454,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   const workhorseProbe: { current?: AbortController | undefined } = {};
   const providerSpeechRequests = new Map<string, AbortController>();
   const activeStockDownloads = new Map<string, AbortController>();
+  const abortTransientRequests = (): void => {
+    for (const controller of providerSpeechRequests.values()) {
+      controller.abort();
+    }
+    providerSpeechRequests.clear();
+    for (const controller of activeStockDownloads.values()) {
+      controller.abort();
+    }
+    activeStockDownloads.clear();
+  };
+  deps.onRegisterCancelHandler?.(abortTransientRequests);
 
   /** The kind of drive a folder is on, asked for gently: a failure means "unknown",
    * never a broken settings dialog. */
@@ -815,8 +856,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       };
 
       // Validation already refused any URL the policy would not allow, so the verdict is allowed here.
+      const allowLanBridge =
+        request.provider === STRATA_PROVIDER_ID &&
+        (request.allowExplicitLanBridge === true ||
+          deps.localBridgesStore?.getConfig().strata.allowLan === true);
       const verdict = evaluateEndpoint(request.provider, request.baseUrl, {
         consentToPublicEndpoint: request.acknowledgedPublicEndpoint === true,
+        allowExplicitLanBridge: allowLanBridge,
       });
       if (!verdict.allowed) return { ok: false, error: verdict.reason };
 
@@ -828,8 +874,12 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         wroteSecret = true;
         if (saveContext?.signal?.aborted) await cleanCancelledSecret();
       } else if (existing === undefined) {
-        // A keyless local model stores the placeholder, so its profile still reads as present.
-        if (verdict.kind !== 'loopback') {
+        // A keyless local model (loopback or opted-in Strata LAN bridge) stores the placeholder,
+        // so its profile still reads as present.
+        const keylessAllowed =
+          verdict.kind === 'loopback' ||
+          (request.provider === STRATA_PROVIDER_ID && verdict.kind === 'lan-bridge');
+        if (!keylessAllowed) {
           return { ok: false, error: 'An API key is required for this endpoint' };
         }
         await deps.secretStore.set(secretHandleId, 'not-provided');
@@ -1253,12 +1303,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         }),
       };
     },
-    'desktop.acp.list-agents': async (): Promise<IpcResult> => {
+    'desktop.acp.list-agents': async (payload): Promise<IpcResult> => {
       if (deps.acpBridge === undefined) {
         return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
       }
+      const forceRefresh = isRecord(payload) && payload['forceRefresh'] === true;
       try {
-        return { ok: true, data: await deps.acpBridge.listAgents() };
+        return { ok: true, data: await deps.acpBridge.listAgents({ forceRefresh }) };
       } catch (error) {
         return {
           ok: false,
@@ -1318,6 +1369,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           ? { configOverrides: payload['configOverrides'] as Record<string, string> }
           : {}),
         ...(bindingScope !== undefined ? { bindingScope } : {}),
+        ...(typeof payload['autoApprove'] === 'boolean'
+          ? { autoApprove: payload['autoApprove'] }
+          : {}),
       };
       const resolvedBindingScope =
         bindingScope !== undefined
@@ -1356,6 +1410,21 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           error: error instanceof Error ? error.message : 'ACP prompt execution failed.',
         };
       }
+    },
+    'desktop.acp.set-auto-approve': async (payload): Promise<IpcResult> => {
+      if (deps.acpBridge === undefined) {
+        return { ok: false, error: 'ACP agent harness is unavailable in this build.' };
+      }
+      if (
+        !isRecord(payload) ||
+        typeof payload['conversationId'] !== 'string' ||
+        payload['conversationId'].trim().length === 0 ||
+        typeof payload['enabled'] !== 'boolean'
+      ) {
+        return { ok: false, error: 'Invalid ACP auto-approve request.' };
+      }
+      deps.acpBridge.setAutoApprove?.(payload['conversationId'], payload['enabled']);
+      return { ok: true, data: { ok: true } };
     },
     'desktop.acp.steer': async (payload): Promise<IpcResult> => {
       if (deps.acpBridge === undefined) {
@@ -1417,7 +1486,9 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         !isRecord(payload) ||
         typeof payload['permissionId'] !== 'string' ||
         payload['permissionId'].trim().length === 0 ||
-        (payload['outcome'] !== 'allow_once' && payload['outcome'] !== 'reject_once')
+        (payload['outcome'] !== 'allow_once' &&
+          payload['outcome'] !== 'allow_always' &&
+          payload['outcome'] !== 'reject_once')
       ) {
         return { ok: false, error: 'Invalid ACP permission resolution request.' };
       }
@@ -2633,7 +2704,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         payload === undefined
           ? deps.localDatabase.getAssetLibraryDirectory()
           : (payload as { directory: string }).directory;
-      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir))
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir))
         return { ok: false, error: 'Library root is not configured.' };
       const catalogPath = path.join(dir, 'catalog.json');
       try {
@@ -2650,6 +2727,21 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
                 : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
           }
         }
+        const readModels3dTotal = async (): Promise<number> => {
+          try {
+            const index = await readAssetLibrary3dIndex(dir);
+            if (typeof index === 'object' && index !== null && !Array.isArray(index)) {
+              const rec = index as Record<string, unknown>;
+              if (Array.isArray(rec['models'])) return rec['models'].length;
+              if (typeof rec['total'] === 'number' && Number.isFinite(rec['total'])) {
+                return Math.max(0, Math.floor(rec['total']));
+              }
+            }
+          } catch {
+            /* 3D index count is best-effort metadata alongside catalog read */
+          }
+          return 0;
+        };
         const withIdentity = async (
           record: Record<string, unknown>,
         ): Promise<Record<string, unknown>> => {
@@ -2657,6 +2749,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           delete safe['libraryWitness'];
           delete safe['libraryIdentityError'];
           safe['libraryRoot'] = dir;
+          const models3dTotal = await readModels3dTotal();
+          if (models3dTotal > 0) {
+            safe['models3dTotal'] = models3dTotal;
+          }
           if (read !== undefined) {
             safe['libraryWitness'] = await deps.assetLibraryWitnesses!.finishRead(read);
           } else if (identityError !== undefined) {
@@ -3095,6 +3191,11 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: false, error: 'Invalid personal generation quote request.' };
       }
       try {
+        const refList = Array.isArray(req.referenceAssetRefs)
+          ? req.referenceAssetRefs.filter(
+              (r): r is string => typeof r === 'string' && r.trim().length > 0,
+            )
+          : undefined;
         const quoted = await deps.personalGenerationOrchestrator.quote({
           projectId: req.projectId,
           ...(typeof req.approvedRootId === 'string' ? { approvedRootId: req.approvedRootId } : {}),
@@ -3106,6 +3207,18 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             ? { durationSeconds: req.durationSeconds }
             : {}),
           ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
+          ...(typeof req.resolution === 'string' ? { resolution: req.resolution } : {}),
+          ...(typeof req.fps === 'number' ? { fps: req.fps } : {}),
+          ...(typeof req.seed === 'number' && Number.isInteger(req.seed) ? { seed: req.seed } : {}),
+          ...(typeof req.templateId === 'string' ? { templateId: req.templateId } : {}),
+          ...(typeof req.steps === 'number' && Number.isInteger(req.steps)
+            ? { steps: req.steps }
+            : {}),
+          ...(typeof req.negativePrompt === 'string' ? { negativePrompt: req.negativePrompt } : {}),
+          ...(typeof req.loraPreset === 'string' ? { loraPreset: req.loraPreset } : {}),
+          ...(typeof req.startImageRef === 'string' ? { startImageRef: req.startImageRef } : {}),
+          ...(typeof req.endImageRef === 'string' ? { endImageRef: req.endImageRef } : {}),
+          ...(refList && refList.length > 0 ? { referenceAssetRefs: refList } : {}),
         });
         return { ok: true, data: quoted };
       } catch (error) {
@@ -3140,6 +3253,18 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: false, error: 'Invalid approved personal generation submit request.' };
       }
       try {
+        const refList = Array.isArray(req.referenceAssetRefs)
+          ? req.referenceAssetRefs.filter(
+              (r): r is string => typeof r === 'string' && r.trim().length > 0,
+            )
+          : undefined;
+        const pricingSource =
+          req.pricingSource === 'provider-quote' ||
+          req.pricingSource === 'provider-upper-bound' ||
+          req.pricingSource === 'free-local' ||
+          req.pricingSource === 'unknown'
+            ? req.pricingSource
+            : undefined;
         const submitPayload: PersonalGenerationSubmitPayload = {
           durableJobId: req.durableJobId,
           projectId: req.projectId,
@@ -3154,10 +3279,24 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             ? { durationSeconds: req.durationSeconds }
             : {}),
           ...(typeof req.aspectRatio === 'string' ? { aspectRatio: req.aspectRatio } : {}),
+          ...(typeof req.resolution === 'string' ? { resolution: req.resolution } : {}),
+          ...(typeof req.fps === 'number' ? { fps: req.fps } : {}),
+          ...(typeof req.seed === 'number' && Number.isInteger(req.seed) ? { seed: req.seed } : {}),
+          ...(typeof req.templateId === 'string' ? { templateId: req.templateId } : {}),
+          ...(typeof req.steps === 'number' && Number.isInteger(req.steps)
+            ? { steps: req.steps }
+            : {}),
+          ...(typeof req.negativePrompt === 'string' ? { negativePrompt: req.negativePrompt } : {}),
+          ...(typeof req.loraPreset === 'string' ? { loraPreset: req.loraPreset } : {}),
+          ...(typeof req.startImageRef === 'string' ? { startImageRef: req.startImageRef } : {}),
+          ...(typeof req.endImageRef === 'string' ? { endImageRef: req.endImageRef } : {}),
+          ...(refList && refList.length > 0 ? { referenceAssetRefs: refList } : {}),
           ...(typeof req.quoteId === 'string' ? { quoteId: req.quoteId } : {}),
           ...(typeof req.estimatedCredits === 'number'
             ? { estimatedCredits: req.estimatedCredits }
             : {}),
+          ...(pricingSource !== undefined ? { pricingSource } : {}),
+          ...(typeof req.blocksCharge === 'boolean' ? { blocksCharge: req.blocksCharge } : {}),
           approvalDigest: req.approvalDigest,
         };
         const job = await deps.personalGenerationOrchestrator.submitApproved(submitPayload);
@@ -3246,6 +3385,359 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           error: error instanceof Error ? error.message : 'Could not reconcile job.',
         };
       }
+    },
+    'desktop.personal-generation.stage-frame': async (payload): Promise<IpcResult> => {
+      if (!deps.stagedFramesDirectory || !isSafeLocalPathSyntax(deps.stagedFramesDirectory)) {
+        return { ok: false, error: 'Monitor frame staging is unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
+      const dataUrl = typeof req?.dataUrl === 'string' ? req.dataUrl : undefined;
+      const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+      if (!dataUrl || !dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
+        return { ok: false, error: 'Frame payload must be a PNG base64 data URL.' };
+      }
+      const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+      const MAX_BASE64_LENGTH = Math.ceil(MAX_FRAME_BYTES / 3) * 4;
+      const base64Body = dataUrl.slice(PNG_DATA_URL_PREFIX.length);
+      if (
+        base64Body.length === 0 ||
+        base64Body.length > MAX_BASE64_LENGTH ||
+        base64Body.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]*={0,2}$/.test(base64Body)
+      ) {
+        return { ok: false, error: 'Invalid or oversized base64 PNG frame payload (max 16 MiB).' };
+      }
+      const bytes = Buffer.from(base64Body, 'base64');
+      if (bytes.byteLength < 8 || bytes.byteLength > MAX_FRAME_BYTES) {
+        return {
+          ok: false,
+          error: 'Decoded PNG frame size is outside allowed bounds (max 16 MiB).',
+        };
+      }
+      const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+        return { ok: false, error: 'Staged frame bytes failed PNG magic-byte verification.' };
+      }
+      const rawLabel = typeof req?.label === 'string' ? req.label : '';
+      const safeLabel =
+        Array.from(path.basename(rawLabel))
+          .filter((ch) => {
+            const cp = ch.codePointAt(0) ?? 0;
+            return cp >= 0x20 && cp !== 0x7f;
+          })
+          .join('')
+          .trim()
+          .slice(0, 120) || 'stage-frame.png';
+
+      let tmpPath: string | undefined;
+      try {
+        const resolvedDir = path.resolve(deps.stagedFramesDirectory);
+        const parsedRoot = path.parse(resolvedDir).root;
+        const segments = path.relative(parsedRoot, resolvedDir).split(path.sep).filter(Boolean);
+        let cursor = parsedRoot;
+        for (const segment of segments) {
+          cursor = path.join(cursor, segment);
+          let entry: fs.Stats | undefined;
+          try {
+            entry = await fs.promises.lstat(cursor);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw err;
+          }
+          if (!entry) {
+            await fs.promises.mkdir(cursor);
+            entry = await fs.promises.lstat(cursor);
+          }
+          if (entry.isSymbolicLink() || !entry.isDirectory()) {
+            return { ok: false, error: 'Refused symlink or non-directory in frame staging path.' };
+          }
+        }
+        const canonicalDir = await fs.promises.realpath(resolvedDir);
+        const filePath = path.join(canonicalDir, `frame-${randomUUID()}.png`);
+        tmpPath = `${filePath}.tmp`;
+        await fs.promises.writeFile(tmpPath, bytes, { flag: 'wx', mode: 0o600 });
+        await fs.promises.rename(tmpPath, filePath);
+        tmpPath = undefined;
+        const ref = deps.fileRegistry.registerSelection(filePath, safeLabel);
+        return { ok: true, data: { refId: ref.id, label: ref.displayName } };
+      } catch {
+        if (tmpPath) {
+          await fs.promises.unlink(tmpPath).catch(() => undefined);
+        }
+        return {
+          ok: false,
+          error: 'Could not stage monitor frame PNG.',
+        };
+      }
+    },
+    'desktop.local-bridges.get': async (): Promise<IpcResult> => {
+      if (deps.localBridgesStore === undefined) {
+        return { ok: false, error: 'Local bridges store is unavailable in this build.' };
+      }
+      const config = deps.localBridgesStore.getConfig();
+      const [hasStrataApiKey, hasWangpBearerToken] = await Promise.all([
+        deps.localBridgesStore.hasStrataApiKey(),
+        deps.localBridgesStore.hasWanGpBearerToken(),
+      ]);
+      return {
+        ok: true,
+        data: {
+          config,
+          hasStrataApiKey,
+          hasWangpBearerToken,
+        },
+      };
+    },
+    'desktop.local-bridges.save': async (payload): Promise<IpcResult> => {
+      if (deps.localBridgesStore === undefined) {
+        return { ok: false, error: 'Local bridges store is unavailable in this build.' };
+      }
+      const saved = deps.localBridgesStore.saveConfig(payload);
+      if (!saved.ok) {
+        return {
+          ok: false,
+          error: saved.issues
+            .map((issue) => `${issue.path || 'config'}: ${issue.message}`)
+            .join('; '),
+        };
+      }
+      // Keep linked Strata ProviderProfile baseUrl and bindingDigest in sync with Local Bridges config.
+      const strataVerdict = evaluateEndpoint(STRATA_PROVIDER_ID, saved.value.strata.baseUrl, {
+        allowExplicitLanBridge: saved.value.strata.allowLan,
+      });
+      if (strataVerdict.allowed) {
+        const nowIso = new Date().toISOString();
+        for (const profile of deps.localDatabase.listProviderProfiles()) {
+          if (profile.provider !== STRATA_PROVIDER_ID) continue;
+          const nextDigest = endpointBindingDigest(
+            profile.id,
+            strataVerdict.origin,
+            strataVerdict.basePath,
+          );
+          if (
+            profile.baseUrl !== saved.value.strata.baseUrl ||
+            profile.bindingDigest !== nextDigest
+          ) {
+            deps.localDatabase.saveProviderProfile({
+              ...profile,
+              baseUrl: saved.value.strata.baseUrl,
+              bindingDigest: nextDigest,
+              bindingSecretDigest:
+                profile.bindingSecretDigest ??
+                deps.localDatabase.secretVersion(profile.secretHandleId),
+              updatedAt: nowIso,
+            });
+            agentRequests.retireAccount(profile.id);
+          }
+        }
+      }
+      const [hasStrataApiKey, hasWangpBearerToken] = await Promise.all([
+        deps.localBridgesStore.hasStrataApiKey(),
+        deps.localBridgesStore.hasWanGpBearerToken(),
+      ]);
+      return {
+        ok: true,
+        data: {
+          config: saved.value,
+          hasStrataApiKey,
+          hasWangpBearerToken,
+        },
+      };
+    },
+    'desktop.local-bridges.set-secret': async (payload): Promise<IpcResult> => {
+      if (deps.localBridgesStore === undefined) {
+        return { ok: false, error: 'Local bridges store is unavailable in this build.' };
+      }
+      const rec = asPlainObject(payload);
+      const bridge = rec?.['bridge'];
+      const secret = rec?.['secret'];
+      if (
+        (bridge !== 'strata' && bridge !== 'wangp') ||
+        typeof secret !== 'string' ||
+        secret.trim().length === 0
+      ) {
+        return { ok: false, error: 'Invalid local bridge secret request.' };
+      }
+      try {
+        if (bridge === 'strata') {
+          await deps.localBridgesStore.setStrataApiKey(secret.trim());
+        } else {
+          await deps.localBridgesStore.setWanGpBearerToken(secret.trim());
+        }
+        const [hasStrataApiKey, hasWangpBearerToken] = await Promise.all([
+          deps.localBridgesStore.hasStrataApiKey(),
+          deps.localBridgesStore.hasWanGpBearerToken(),
+        ]);
+        return { ok: true, data: { bridge, hasStrataApiKey, hasWangpBearerToken } };
+      } catch {
+        return { ok: false, error: 'Could not save secret in OS-protected storage.' };
+      }
+    },
+    'desktop.local-bridges.clear-secret': async (payload): Promise<IpcResult> => {
+      if (deps.localBridgesStore === undefined) {
+        return { ok: false, error: 'Local bridges store is unavailable in this build.' };
+      }
+      const rec = asPlainObject(payload);
+      const bridge = rec?.['bridge'];
+      if (bridge !== 'strata' && bridge !== 'wangp') {
+        return { ok: false, error: 'Invalid local bridge secret clear request.' };
+      }
+      try {
+        if (bridge === 'strata') {
+          await deps.localBridgesStore.setStrataApiKey(null);
+        } else {
+          await deps.localBridgesStore.setWanGpBearerToken(null);
+        }
+        const [hasStrataApiKey, hasWangpBearerToken] = await Promise.all([
+          deps.localBridgesStore.hasStrataApiKey(),
+          deps.localBridgesStore.hasWanGpBearerToken(),
+        ]);
+        return { ok: true, data: { bridge, hasStrataApiKey, hasWangpBearerToken } };
+      } catch {
+        return { ok: false, error: 'Could not clear secret from OS-protected storage.' };
+      }
+    },
+    'desktop.local-bridges.inspect-strata': async (payload): Promise<IpcResult> => {
+      if (deps.localBridgesStore === undefined) {
+        return { ok: false, error: 'Local bridges store is unavailable in this build.' };
+      }
+      const config = deps.localBridgesStore.getConfig();
+      const rec = asPlainObject(payload);
+      const baseUrl =
+        typeof rec?.['baseUrl'] === 'string' && rec['baseUrl'].trim().length > 0
+          ? rec['baseUrl'].trim()
+          : config.strata.baseUrl;
+      const allowLan =
+        typeof rec?.['allowLan'] === 'boolean' ? rec['allowLan'] : config.strata.allowLan;
+      const localOnlyActive =
+        deps.isLocalOnly?.() === true ||
+        deps.telegramGateway?.getStatus().localOnly === true ||
+        (deps.profileId !== undefined &&
+          deps.localDatabase.telegramState.getBotConfig(deps.profileId)?.localOnly === true);
+      if (localOnlyActive) {
+        const verdict = evaluateEndpoint(STRATA_PROVIDER_ID, baseUrl, {
+          allowExplicitLanBridge: allowLan,
+        });
+        if (!verdict.allowed || verdict.kind !== 'loopback') {
+          return {
+            ok: false,
+            error:
+              'Local-only privacy mode is enabled; only loopback Strata endpoints are permitted.',
+          };
+        }
+      }
+      const apiKey = await deps.localBridgesStore.getStrataApiKey();
+      const inspectFn = deps.inspectStrataBridgeFn ?? inspectStrataBridge;
+      const result = await inspectFn({ baseUrl, apiKey, allowLan });
+      if (!result.ok) {
+        return { ok: false, error: result.message };
+      }
+      const activeModel =
+        result.models.find((m) => m.id === config.strata.defaultModelId) ?? result.models[0];
+      const nextConfig = {
+        ...config,
+        strata: {
+          ...config.strata,
+          baseUrl: result.baseUrl,
+          allowLan,
+          ...(config.strata.defaultModelId.trim().length === 0 && activeModel !== undefined
+            ? { defaultModelId: activeModel.id }
+            : {}),
+          detectedMeta: {
+            ...(activeModel?.contextLength !== undefined
+              ? { contextLength: activeModel.contextLength }
+              : {}),
+            ...(activeModel?.maxOutputTokens !== undefined
+              ? { maxOutputTokens: activeModel.maxOutputTokens }
+              : {}),
+            supportsTools: result.capabilities.supportsTools,
+            supportsParallelToolCalls: result.capabilities.supportsParallelToolCalls,
+            supportsVision: result.capabilities.supportsVision,
+            engineLoaded: result.loaded,
+            isSleeping: result.capabilities.isSleeping,
+          },
+        },
+      };
+      deps.localBridgesStore.saveConfig(nextConfig);
+      return {
+        ok: true,
+        data: {
+          inspection: result,
+          config: deps.localBridgesStore.getConfig(),
+        },
+      };
+    },
+    'desktop.local-bridges.control-strata': async (payload): Promise<IpcResult> => {
+      if (deps.localBridgesStore === undefined) {
+        return { ok: false, error: 'Local bridges store is unavailable in this build.' };
+      }
+      const rec = asPlainObject(payload);
+      const action = rec?.['action'];
+      if (
+        action !== 'load' &&
+        action !== 'unload' &&
+        action !== 'vram-shrink' &&
+        action !== 'vram-restore'
+      ) {
+        return { ok: false, error: 'Invalid Strata control action.' };
+      }
+      const config = deps.localBridgesStore.getConfig();
+      const localOnlyActive =
+        deps.isLocalOnly?.() === true ||
+        deps.telegramGateway?.getStatus().localOnly === true ||
+        (deps.profileId !== undefined &&
+          deps.localDatabase.telegramState.getBotConfig(deps.profileId)?.localOnly === true);
+      if (localOnlyActive) {
+        const verdict = evaluateEndpoint(STRATA_PROVIDER_ID, config.strata.baseUrl, {
+          allowExplicitLanBridge: config.strata.allowLan,
+        });
+        if (!verdict.allowed || verdict.kind !== 'loopback') {
+          return {
+            ok: false,
+            error:
+              'Local-only privacy mode is enabled; only loopback Strata endpoints are permitted.',
+          };
+        }
+      }
+      const apiKey = await deps.localBridgesStore.getStrataApiKey();
+      const reserveMib =
+        typeof rec?.['reserveMib'] === 'number' && Number.isInteger(rec['reserveMib'])
+          ? rec['reserveMib']
+          : config.strata.elasticReserveMib;
+      const controlFn = deps.controlStrataModelFn ?? controlStrataModel;
+      const result = await controlFn({
+        baseUrl: config.strata.baseUrl,
+        apiKey,
+        allowLan: config.strata.allowLan,
+        action: action as StrataControlAction,
+        ...(action === 'vram-shrink' ? { reserveMib } : {}),
+      });
+      if (!result.ok) {
+        return { ok: false, error: result.message };
+      }
+      if (action === 'load' || action === 'unload') {
+        const updatedMeta = {
+          ...(config.strata.detectedMeta ?? {}),
+          engineLoaded: action === 'load',
+          ...(action === 'load' ? { isSleeping: false } : {}),
+        };
+        deps.localBridgesStore.saveConfig({
+          ...config,
+          strata: {
+            ...config.strata,
+            detectedMeta: updatedMeta,
+          },
+        });
+      }
+      return {
+        ok: true,
+        data: {
+          control: result,
+          config: deps.localBridgesStore.getConfig(),
+        },
+      };
     },
   };
   return handlers;
@@ -4174,6 +4666,8 @@ interface SaveProviderProfileRequest {
   readonly apiKey?: string | undefined;
   /** The owner has confirmed this public custom endpoint (S8). */
   readonly acknowledgedPublicEndpoint?: boolean | undefined;
+  /** Explicit opt-in allowing RFC1918 LAN bridge addresses for `strata`. */
+  readonly allowExplicitLanBridge?: boolean | undefined;
 }
 
 function asSaveProviderProfileRequest(value: unknown): SaveProviderProfileRequest | undefined {
@@ -4200,6 +4694,7 @@ function asSaveProviderProfileRequest(value: unknown): SaveProviderProfileReques
     ...(candidate['acknowledgedPublicEndpoint'] === true
       ? { acknowledgedPublicEndpoint: true }
       : {}),
+    ...(candidate['allowExplicitLanBridge'] === true ? { allowExplicitLanBridge: true } : {}),
     ...(keyOmitted ? {} : { apiKey: apiKey as string }),
   };
 }

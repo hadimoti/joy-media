@@ -24,6 +24,39 @@ export function joyCodeProjectSessionUnavailable(): IpcResult {
   };
 }
 
+function isSqliteBusyError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'SQLITE_BUSY' || code === 'ERR_SQLITE_ERROR') {
+    if (/database is locked|SQLITE_BUSY/i.test(error.message)) return true;
+  }
+  return /database is locked|SQLITE_BUSY/i.test(error.message);
+}
+
+const BUSY_BACKOFF_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepBoundedMs(ms: number): void {
+  try {
+    Atomics.wait(BUSY_BACKOFF_BUFFER, 0, 0, ms);
+  } catch {
+    /* fallback no-op if Atomics.wait is disallowed on host thread */
+  }
+}
+
+function runWithSqliteBusyRetry<T>(fn: () => T): T {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      return fn();
+    } catch (error) {
+      lastError = error;
+      if (!isSqliteBusyError(error) || attempt === 3) throw error;
+      sleepBoundedMs(25 * (attempt + 1));
+    }
+  }
+  throw lastError;
+}
+
 function joyCodeProjectSessionRead(store: SqliteJoyCodeSessionStore, payload: unknown): IpcResult {
   if (
     !isScopedProjectSessionRequest(payload, [
@@ -38,9 +71,8 @@ function joyCodeProjectSessionRead(store: SqliteJoyCodeSessionStore, payload: un
     readonly expectedProjectRevision: string;
   };
   try {
-    const result = store.readProjectInProjectScope(
-      request.projectId,
-      request.expectedProjectRevision,
+    const result = runWithSqliteBusyRetry(() =>
+      store.readProjectInProjectScope(request.projectId, request.expectedProjectRevision),
     );
     if (result.status === 'project-missing')
       return { ok: true, data: { schemaVersion: 1, status: 'project-missing' } };
@@ -152,14 +184,16 @@ function joyCodeProjectSessionCommit(
       },
     };
   try {
-    const result = store.commitProject({
-      projectId: request.projectId,
-      expectedProjectRevision: request.expectedProjectRevision,
-      operationId: request.operationId,
-      expectedRevision: request.expectedIndexRevision,
-      revision: request.indexRevision,
-      payload: JSON.stringify(valid.record),
-    });
+    const result = runWithSqliteBusyRetry(() =>
+      store.commitProject({
+        projectId: request.projectId,
+        expectedProjectRevision: request.expectedProjectRevision,
+        operationId: request.operationId,
+        expectedRevision: request.expectedIndexRevision,
+        revision: request.indexRevision,
+        payload: JSON.stringify(valid.record),
+      }),
+    );
     if (result.status === 'corrupt')
       return {
         ok: true,

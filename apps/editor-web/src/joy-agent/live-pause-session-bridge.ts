@@ -599,27 +599,29 @@ export function getLivePauseBridgeForStore(store: AgentPresenceStore): LivePause
         runFullMatrix: () => Promise<unknown>;
       };
     };
-    if (win.__joyCodeLiveQualification === undefined) {
-      win.__joyCodeLiveQualification = {
-        runPackagedMatrix: () =>
-          import('./c124-live-joycode-qualification.js').then((mod) =>
-            mod.runPackagedJoyCodeQualificationMatrix(),
-          ),
-      };
-    }
-    if (win.__joyPaAndCiQualification === undefined) {
-      win.__joyPaAndCiQualification = {
-        runFullMatrix: () =>
-          import('./c125-pa-ci-qualification.js').then((mod) => mod.runPaAndCiPackagedMatrix()),
-      };
-    }
-    if (win.__joyCodeFinalQualification === undefined) {
-      win.__joyCodeFinalQualification = {
-        runFullMatrix: () =>
-          import('./c127-joycode-final-qualification.js').then((mod) =>
-            mod.runC127JoyCodeFinalPackagedMatrix(),
-          ),
-      };
+    if (import.meta.env.DEV) {
+      if (win.__joyCodeLiveQualification === undefined) {
+        win.__joyCodeLiveQualification = {
+          runPackagedMatrix: () =>
+            import('./c124-live-joycode-qualification.js').then((mod) =>
+              mod.runPackagedJoyCodeQualificationMatrix(),
+            ),
+        };
+      }
+      if (win.__joyPaAndCiQualification === undefined) {
+        win.__joyPaAndCiQualification = {
+          runFullMatrix: () =>
+            import('./c125-pa-ci-qualification.js').then((mod) => mod.runPaAndCiPackagedMatrix()),
+        };
+      }
+      if (win.__joyCodeFinalQualification === undefined) {
+        win.__joyCodeFinalQualification = {
+          runFullMatrix: () =>
+            import('./c127-joycode-final-qualification.js').then((mod) =>
+              mod.runC127JoyCodeFinalPackagedMatrix(),
+            ),
+        };
+      }
     }
   }
   let existing = STORE_BRIDGES.get(store);

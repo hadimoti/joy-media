@@ -50,10 +50,12 @@ import { resolveWindowsRenderRuntime } from '../utils/windows-render-runtime.js'
 import { folderProfile, openLocatedFolder } from '../utils/project-folder-route.js';
 import { runHeadlessRenderer } from './render-encode.js';
 
+import { MAX_CUBE_LUT_BYTES, parseCubeLut } from '@joy-media/renderer-pixi';
 import { MAX_PNG_INPUT_BYTES, probePng, PngProbeError, type PngDescriptor } from './probe-png.js';
 
-type ImportedDescriptor = PcmWaveDescriptor | PngDescriptor | H264VideoDescriptor;
-type ImportedKind = 'audio' | 'image' | 'video';
+type ImportedDescriptor =
+  PcmWaveDescriptor | PngDescriptor | H264VideoDescriptor | CubeLutDescriptor;
+type ImportedKind = 'audio' | 'image' | 'video' | 'lut';
 
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024 * 1024;
 const MAX_VIDEO_IMPORT_BYTES = 128 * 1024 * 1024;
@@ -74,6 +76,10 @@ interface H264VideoDescriptor {
   readonly durationUs: number;
   readonly width: number;
   readonly height: number;
+}
+
+interface CubeLutDescriptor {
+  readonly mimeType: 'application/x-cube';
 }
 
 interface LocalAssetRow {
@@ -228,20 +234,33 @@ async function copyAndHashSource(
   readonly kind: ImportedKind;
 }> {
   const fileExtension = extname(sourcePath).toLowerCase();
-  if (fileExtension !== '.wav' && fileExtension !== '.png' && fileExtension !== '.mp4') {
+  if (
+    fileExtension !== '.wav' &&
+    fileExtension !== '.png' &&
+    fileExtension !== '.mp4' &&
+    fileExtension !== '.cube'
+  ) {
     throw failure(
       'ASSET_MEDIA_UNSUPPORTED',
-      'Select PCM WAV audio, a supported PNG image, or a playable H.264 MP4 video.',
+      'Select PCM WAV audio, a supported PNG image, a playable H.264 MP4 video, or a valid 3D .cube LUT.',
     );
   }
   const kind: ImportedKind =
-    fileExtension === '.wav' ? 'audio' : fileExtension === '.png' ? 'image' : 'video';
+    fileExtension === '.wav'
+      ? 'audio'
+      : fileExtension === '.png'
+        ? 'image'
+        : fileExtension === '.mp4'
+          ? 'video'
+          : 'lut';
   const sizeLimit =
     kind === 'audio'
       ? MAX_IMPORT_BYTES
       : kind === 'image'
         ? MAX_PNG_INPUT_BYTES
-        : MAX_VIDEO_IMPORT_BYTES;
+        : kind === 'lut'
+          ? MAX_CUBE_LUT_BYTES
+          : MAX_VIDEO_IMPORT_BYTES;
 
   let source;
   let destination;
@@ -312,7 +331,17 @@ async function copyAndHashSource(
     let descriptor: ImportedDescriptor;
     if (audio !== undefined) descriptor = audio;
     else if (kind === 'image') descriptor = probePng(await readFile(temporaryPath));
-    else {
+    else if (kind === 'lut') {
+      try {
+        parseCubeLut(await readFile(temporaryPath));
+      } catch {
+        throw failure(
+          'ASSET_MEDIA_INVALID',
+          'The selected .cube file is not a valid 3D LUT (requires LUT_3D_SIZE and complete RGB triples).',
+        );
+      }
+      descriptor = { mimeType: 'application/x-cube' };
+    } else {
       const signature = Buffer.alloc(8);
       const signatureRead = await source.read(signature, 0, signature.length, 0);
       if (
@@ -643,6 +672,7 @@ function assetCatalogCounts(assets: readonly unknown[]) {
     audio: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'audio').length,
     image: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'image').length,
     video: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'video').length,
+    lut: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'lut').length,
   };
 }
 
@@ -914,6 +944,7 @@ async function importFolderMedia(
       path: staged,
       expectedSha256: copied.sha256,
       expectedBytes: copied.bytes,
+      ...(copied.kind === 'lut' ? { mimeType: 'application/x-cube' } : {}),
     });
     if (!imported.ok)
       throw failure(
@@ -965,6 +996,7 @@ async function importFolderMedia(
       sha256: copied.sha256,
       bytes: copied.bytes,
       descriptor: copied.descriptor,
+      ...(copied.kind === 'lut' ? { lutReference: `asset:${assetId}:${copied.sha256}` } : {}),
       revision: result.value.revision,
       deduplicated: result.value.deduplicated,
     };
@@ -1001,8 +1033,8 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     ) {
       throw usageFailure(
         relink
-          ? 'Usage: joy-media assets relink <content-id> <local.wav|local.png|local.mp4> --project <catalog-id>.'
-          : 'Usage: joy-media assets import <local.wav|local.png|local.mp4> --project <catalog-id> [--sqlite-path <path>] [--json].',
+          ? 'Usage: joy-media assets relink <content-id> <local.wav|local.png|local.mp4|local.cube> --project <catalog-id>.'
+          : 'Usage: joy-media assets import <local.wav|local.png|local.mp4|local.cube> --project <catalog-id> [--sqlite-path <path>] [--json].',
       );
     }
     const projectId = flags.project.trim();
@@ -1243,6 +1275,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       sha256: copied.sha256,
       bytes: copied.bytes,
       descriptor: copied.descriptor,
+      ...(copied.kind === 'lut' ? { lutReference: `asset:${assetId}:${copied.sha256}` } : {}),
       revision,
       deduplicated: localRegistration.existed && !assetChanged,
     };

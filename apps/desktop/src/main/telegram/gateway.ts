@@ -1,5 +1,10 @@
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { lstatSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { validateTelegramCompositionSnapshotJson } from '@joy-media/joy-agent-engine';
+import { isSafeLocalPathSyntax } from '../../file-boundary.js';
 import { isAllowedEditorOrigin } from '../../origin-policy.js';
 import { isElectronObjectDestroyedError } from '../trusted-window-delivery.js';
 import type {
@@ -22,7 +27,9 @@ import {
   TelegramBotError,
   type TelegramBotClient,
   type TelegramHttpTransport,
+  type TelegramMultipartTransport,
 } from './bot-client.js';
+import { screenOutboundTelegramText } from './delivery.js';
 import {
   createPairingManager,
   type BeginChallengeResult,
@@ -52,6 +59,7 @@ import {
 import type { PendingCodingApprovalRequest } from '../coding/index.js';
 import {
   CHANNEL_CONTRACT_VERSION,
+  isPositiveTelegramId,
   isValidBotTokenFormat,
   isValidChannelOutcome,
   isValidChannelRequest,
@@ -62,12 +70,70 @@ import {
   type ChannelRequest,
   type TelegramApprovalMode,
   type TelegramEditProposalPublicSummary,
+  type TelegramExportPreset,
   type TelegramRoutePolicy,
   type TelegramUpdate,
+  type VerifiedExportDeliverable,
+  type VerifiedExportPathRef,
 } from './types.js';
 
 const DEFAULT_EDITOR_REQUEST_TIMEOUT_MS = 60_000;
 const REMOTE_ACP_TICKET_TTL_MS = 90_000;
+const VERIFIED_EXPORT_SCREENING_TTL_MS = 15 * 60 * 1000;
+const MAX_VERIFIED_EXPORT_CACHE = 16;
+const DEFAULT_FFMPEG_TIMEOUT_MS = 120_000;
+
+export const MAX_TELEGRAM_VIDEO_BYTES = 49 * 1024 * 1024;
+export const TARGET_TELEGRAM_PREVIEW_BYTES = 45 * 1024 * 1024;
+
+export type {
+  TelegramExportPreset,
+  VerifiedExportDeliverable,
+  VerifiedExportPathRef,
+} from './types.js';
+
+export interface RunHeadlessExportInput {
+  readonly profileId: string;
+  readonly catalogProjectId: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly profile: TelegramExportPreset;
+  /** Safe suggested filename `<slug>-<ts>.mp4` for `<joyproj-parent>/exports/<slug>-<ts>.mp4`. */
+  readonly suggestedFileName: string;
+  readonly signal?: AbortSignal;
+}
+
+export type RunHeadlessExportCallback = (
+  input: RunHeadlessExportInput,
+) => Promise<VerifiedExportDeliverable>;
+
+export interface CompressVideoForTelegramInput {
+  readonly inputPath: string;
+  readonly outputPath: string;
+  readonly targetBytes: number;
+  readonly durationSec: number;
+  readonly width: number;
+  readonly height: number;
+  readonly signal?: AbortSignal;
+}
+
+export type CompressVideoForTelegramFn = (
+  input: CompressVideoForTelegramInput,
+) => Promise<{ readonly ok: boolean; readonly reason?: string }>;
+
+export interface DeliverVerifiedExportInput {
+  readonly profileId?: string;
+  readonly catalogProjectId?: string;
+  readonly projectId: string;
+  readonly sessionId?: string;
+  readonly record: VerifiedExportDeliverable;
+}
+
+export interface DeliverVerifiedExportResult {
+  readonly sent: boolean;
+  readonly reason?: string;
+  readonly compressed?: boolean;
+}
 
 export interface AuthorizedRemoteAcpExecution {
   readonly profileId: string;
@@ -203,6 +269,13 @@ export interface TelegramGatewayOptions {
   readonly secretStore: ElectronSecretStore;
   readonly safeStorage: TelegramSafeStorageLike;
   readonly transport?: TelegramHttpTransport;
+  readonly multipartTransport?: TelegramMultipartTransport;
+  readonly compressVideoForTelegram?: CompressVideoForTelegramFn;
+  readonly runHeadlessExport?: RunHeadlessExportCallback;
+  readonly listVerifiedExports?: (scope?: {
+    readonly catalogProjectId?: string;
+    readonly projectId?: string;
+  }) => readonly VerifiedExportPathRef[];
   readonly initialLocalOnly?: boolean;
   readonly packagedOnlyOrigins?: boolean;
   readonly editorRequestTimeoutMs?: number;
@@ -298,6 +371,11 @@ export interface TelegramGateway {
     readonly catalogProjectId: string;
     readonly timelineProjectId: string;
   }): number;
+  /**
+   * Automatically delivers a verified desktop MP4 export to the paired Telegram `/rc` chat
+   * with strict fail-closed authority, path, symlink, and TOCTOU verification.
+   */
+  deliverVerifiedExport(input: DeliverVerifiedExportInput): Promise<DeliverVerifiedExportResult>;
   getStatus(): TelegramGatewayStatus;
   /** Deterministic offline test hook to feed a single update directly through the active router. */
   processUpdateForTesting(
@@ -360,6 +438,289 @@ function sha256Fingerprint(value: string): string {
   return `sha256:${createHash('sha256').update(value, 'utf8').digest('hex')}`;
 }
 
+const DISALLOWED_EXPORT_SEGMENTS: ReadonlySet<string> = new Set([
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.gemini',
+  '.codex',
+  '.claude',
+  '.qwen',
+  '.joy-media',
+  '.git',
+  '.kube',
+  '.docker',
+  '.config',
+  '.env',
+]);
+
+function normalizePathForCompare(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isDisallowedExportPath(filePath: string): boolean {
+  const normalized = path.resolve(filePath);
+  const slashNorm = normalized.replaceAll('\\', '/');
+  const lowerSlash = slashNorm.toLowerCase();
+  const segments = slashNorm.split('/').filter(Boolean);
+
+  for (const seg of segments) {
+    const lowerSeg = seg.toLowerCase();
+    if (lowerSeg.endsWith('.joyproj')) return true;
+    if (DISALLOWED_EXPORT_SEGMENTS.has(lowerSeg)) return true;
+  }
+
+  // Reject Windows system directories & sensitive AppData subtrees (while allowing AppData/Local/Temp).
+  if (
+    /^[a-z]:\/(?:windows|program files|program files \(x86\)|programdata)(?:\/|$)/i.test(lowerSlash)
+  ) {
+    return true;
+  }
+  if (/^[a-z]:\/users\/[^/]+\/appdata\/roaming(?:\/|$)/i.test(lowerSlash)) {
+    return true;
+  }
+  if (/^[a-z]:\/users\/[^/]+\/appdata\/local\/(?!temp(?:\/|$))/i.test(lowerSlash)) {
+    return true;
+  }
+
+  // Reject POSIX system directories & macOS keychains/app-support (while allowing /var/folders & /tmp).
+  if (/^\/(?:etc|usr|root|proc|sys|boot|dev)(?:\/|$)/.test(lowerSlash)) {
+    return true;
+  }
+  if (/^\/var\/(?!folders(?:\/|$)|tmp(?:\/|$))/.test(lowerSlash)) {
+    return true;
+  }
+  if (/^\/private\/var\/(?!folders(?:\/|$)|tmp(?:\/|$))/.test(lowerSlash)) {
+    return true;
+  }
+  if (/^\/private\/etc(?:\/|$)/.test(lowerSlash)) {
+    return true;
+  }
+  if (/\/library\/(?:keychains|application support\/joy-media)(?:\/|$)/.test(lowerSlash)) {
+    return true;
+  }
+
+  return false;
+}
+
+function sanitizeExportDisplayFileName(rawName: string, fallbackPath: string): string {
+  const leaf =
+    (rawName && rawName.trim().length > 0 ? rawName : path.basename(fallbackPath))
+      .split(/[\\/]/)
+      .pop() ?? '';
+  let out = '';
+  for (let i = 0; i < leaf.length; i += 1) {
+    const code = leaf.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) continue;
+    const ch = leaf[i]!;
+    if (ch === '"' || ch === "'" || ch === '`' || ch === '<' || ch === '>' || ch === '|') {
+      continue;
+    }
+    out += ch;
+  }
+  const trimmed = out.trim();
+  if (trimmed.length === 0 || trimmed === '.' || trimmed === '..') return 'export.mp4';
+  return trimmed.slice(0, 180);
+}
+
+function formatDurationCompact(durationSec: number): string {
+  const safeSec = Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec) : 0;
+  const mins = Math.floor(safeSec / 60);
+  const secs = safeSec % 60;
+  return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function buildSuggestedExportFileName(alias: string | undefined, timestampMs: number): string {
+  const rawSlug = (alias ?? 'project')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const slug = rawSlug.length > 0 ? rawSlug : 'project';
+  const d = new Date(timestampMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ts = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+  return `${slug}-${ts}.mp4`;
+}
+
+function validateVerifiedExportFile(record: VerifiedExportDeliverable):
+  | {
+      readonly ok: true;
+      readonly realPath: string;
+      readonly sizeBytes: number;
+      readonly safeFileName: string;
+    }
+  | { readonly ok: false; readonly reason: string } {
+  if (
+    typeof record.canonicalOutputPath !== 'string' ||
+    record.canonicalOutputPath.trim().length === 0
+  ) {
+    return { ok: false, reason: 'invalid-output-path' };
+  }
+  if (!isSafeLocalPathSyntax(record.canonicalOutputPath)) {
+    return { ok: false, reason: 'unsafe-output-path' };
+  }
+  if (!/\.mp4$/i.test(record.canonicalOutputPath)) {
+    return { ok: false, reason: 'non-mp4-rejected' };
+  }
+  if (isDisallowedExportPath(record.canonicalOutputPath)) {
+    return { ok: false, reason: 'disallowed-export-path' };
+  }
+
+  let lstatInfo;
+  try {
+    lstatInfo = lstatSync(record.canonicalOutputPath);
+  } catch {
+    return { ok: false, reason: 'file-not-found' };
+  }
+  if (lstatInfo.isSymbolicLink()) {
+    return { ok: false, reason: 'symlink-rejected' };
+  }
+  if (!lstatInfo.isFile()) {
+    return { ok: false, reason: 'not-regular-file' };
+  }
+  if (lstatInfo.size <= 0) {
+    return { ok: false, reason: 'empty-file' };
+  }
+
+  let realPath: string;
+  try {
+    realPath = realpathSync(record.canonicalOutputPath);
+  } catch {
+    return { ok: false, reason: 'realpath-failed' };
+  }
+  if (!/\.mp4$/i.test(realPath) || isDisallowedExportPath(realPath)) {
+    return { ok: false, reason: 'disallowed-realpath' };
+  }
+  if (normalizePathForCompare(realPath) !== normalizePathForCompare(record.canonicalOutputPath)) {
+    return { ok: false, reason: 'toctou-realpath-mismatch' };
+  }
+
+  // Anti-TOCTOU verification against the verified export record
+  if (!Number.isSafeInteger(record.bytes) || record.bytes <= 0 || lstatInfo.size !== record.bytes) {
+    return { ok: false, reason: 'toctou-size-mismatch' };
+  }
+  if (record.dev !== undefined && lstatInfo.dev !== record.dev) {
+    return { ok: false, reason: 'toctou-dev-mismatch' };
+  }
+  if (record.ino !== undefined && record.ino !== 0 && lstatInfo.ino !== record.ino) {
+    return { ok: false, reason: 'toctou-ino-mismatch' };
+  }
+  if (record.mtimeMs !== undefined && Math.abs(lstatInfo.mtimeMs - record.mtimeMs) > 2) {
+    return { ok: false, reason: 'toctou-mtime-mismatch' };
+  }
+
+  return {
+    ok: true,
+    realPath,
+    sizeBytes: lstatInfo.size,
+    safeFileName: sanitizeExportDisplayFileName(record.fileName, realPath),
+  };
+}
+
+function defaultCompressVideoForTelegram(
+  input: CompressVideoForTelegramInput,
+): Promise<{ readonly ok: boolean; readonly reason?: string }> {
+  const durationSec =
+    Number.isFinite(input.durationSec) && input.durationSec > 0 ? input.durationSec : 15;
+  const targetTotalKbps = Math.floor((input.targetBytes * 8) / (durationSec * 1000));
+  const audioKbps = Math.min(128, Math.max(48, Math.floor(targetTotalKbps * 0.12)));
+  const videoKbps = Math.max(250, Math.floor(targetTotalKbps * 0.85) - audioKbps);
+
+  const args = [
+    '-y',
+    '-i',
+    input.inputPath,
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-b:v',
+    `${videoKbps}k`,
+    '-maxrate',
+    `${Math.ceil(videoKbps * 1.2)}k`,
+    '-bufsize',
+    `${Math.ceil(videoKbps * 2)}k`,
+    '-pix_fmt',
+    'yuv420p',
+    '-movflags',
+    '+faststart',
+    '-c:a',
+    'aac',
+    '-b:a',
+    `${audioKbps}k`,
+    input.outputPath,
+  ];
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: { readonly ok: boolean; readonly reason?: string }): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (input.signal !== undefined) {
+        input.signal.removeEventListener('abort', onAbort);
+      }
+      resolve(result);
+    };
+
+    let child;
+    try {
+      child = spawn('ffmpeg', args, {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        shell: false,
+      });
+    } catch {
+      finish({ ok: false, reason: 'ffmpeg-spawn-failed' });
+      return;
+    }
+
+    const onAbort = (): void => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore kill error.
+      }
+      finish({ ok: false, reason: 'aborted' });
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore kill error.
+      }
+      finish({ ok: false, reason: 'ffmpeg-timeout' });
+    }, DEFAULT_FFMPEG_TIMEOUT_MS);
+
+    if (input.signal !== undefined) {
+      if (input.signal.aborted) {
+        onAbort();
+        return;
+      }
+      input.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    child.stderr?.resume();
+    child.on('error', () => {
+      finish({ ok: false, reason: 'ffmpeg-unavailable' });
+    });
+    child.on('close', (code) => {
+      if (code === 0) {
+        finish({ ok: true });
+      } else {
+        finish({ ok: false, reason: `ffmpeg-exit-${String(code ?? 'unknown')}` });
+      }
+    });
+  });
+}
+
 export function isSafeStorageStrongEnough(safeStorage: TelegramSafeStorageLike): boolean {
   if (!safeStorage.isEncryptionAvailable()) return false;
   if (typeof safeStorage.getSelectedStorageBackend === 'function') {
@@ -401,6 +762,337 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
   const pendingPromptTickets = new Map<string, PendingPromptTicket>();
   const activeRemoteAcpRuns = new Map<string, TrackedRemoteAcpRun>();
   const activeSyncUpdateIds = new Set<number>();
+  const recentVerifiedExports: Array<{
+    readonly canonicalOutputPath: string;
+    readonly fileName: string;
+    readonly catalogProjectId: string;
+    readonly timelineProjectId: string;
+    readonly recordedAtMs: number;
+  }> = [];
+  let exportInFlight = false;
+
+  const compressVideoForTelegram =
+    options.compressVideoForTelegram ?? defaultCompressVideoForTelegram;
+
+  function pruneRecentVerifiedExports(): void {
+    const cutoff = nowMs() - VERIFIED_EXPORT_SCREENING_TTL_MS;
+    for (let i = recentVerifiedExports.length - 1; i >= 0; i -= 1) {
+      if (recentVerifiedExports[i]!.recordedAtMs < cutoff) {
+        recentVerifiedExports.splice(i, 1);
+      }
+    }
+  }
+
+  function recordRecentVerifiedExport(entry: {
+    readonly canonicalOutputPath: string;
+    readonly fileName: string;
+    readonly catalogProjectId: string;
+    readonly timelineProjectId: string;
+  }): void {
+    pruneRecentVerifiedExports();
+    const norm = normalizePathForCompare(entry.canonicalOutputPath);
+    const existingIdx = recentVerifiedExports.findIndex(
+      (item) => normalizePathForCompare(item.canonicalOutputPath) === norm,
+    );
+    if (existingIdx !== -1) {
+      recentVerifiedExports.splice(existingIdx, 1);
+    }
+    recentVerifiedExports.push({
+      ...entry,
+      recordedAtMs: nowMs(),
+    });
+    if (recentVerifiedExports.length > MAX_VERIFIED_EXPORT_CACHE) {
+      recentVerifiedExports.splice(0, recentVerifiedExports.length - MAX_VERIFIED_EXPORT_CACHE);
+    }
+  }
+
+  function getVerifiedExportsForBinding(bindingId?: string): readonly VerifiedExportPathRef[] {
+    pruneRecentVerifiedExports();
+    const live = recovery.getLiveBinding();
+    const effectiveBinding = bindingId !== undefined && live?.bindingId === bindingId ? live : live;
+    if (effectiveBinding === undefined) return [];
+    const grant = options.stateStore.getActiveGrantForCurrentPairing(
+      options.profileId,
+      effectiveBinding.grantId,
+    );
+    if (grant === undefined) return [];
+
+    const refs: VerifiedExportPathRef[] = [];
+    const seen = new Set<string>();
+    const addRef = (ref: VerifiedExportPathRef): void => {
+      const key = normalizePathForCompare(ref.canonicalOutputPath);
+      if (seen.has(key)) return;
+      seen.add(key);
+      refs.push(ref);
+    };
+
+    for (const item of recentVerifiedExports) {
+      if (
+        item.catalogProjectId === grant.catalogProjectId &&
+        item.timelineProjectId === grant.timelineProjectId
+      ) {
+        addRef({ canonicalOutputPath: item.canonicalOutputPath, fileName: item.fileName });
+      }
+    }
+    if (options.listVerifiedExports !== undefined) {
+      for (const item of options.listVerifiedExports({
+        catalogProjectId: grant.catalogProjectId,
+        projectId: grant.timelineProjectId,
+      })) {
+        addRef(item);
+      }
+    }
+    return refs;
+  }
+
+  async function deliverVerifiedExport(
+    input: DeliverVerifiedExportInput,
+  ): Promise<DeliverVerifiedExportResult> {
+    if (input.profileId !== undefined && input.profileId !== options.profileId) {
+      return { sent: false, reason: 'profile-mismatch' };
+    }
+    if (localOnly) {
+      return { sent: false, reason: 'local-only-policy' };
+    }
+    const cfg = options.stateStore.getBotConfig(options.profileId);
+    if (
+      cfg === undefined ||
+      !cfg.enabled ||
+      cfg.botId === undefined ||
+      activeBotClient === undefined
+    ) {
+      return { sent: false, reason: 'bot-not-connected' };
+    }
+    if (cfg.localOnly) {
+      return { sent: false, reason: 'local-only-policy' };
+    }
+    if (cfg.paused) {
+      return { sent: false, reason: 'paused' };
+    }
+    if (activeBotClient.sendVideoStream === undefined) {
+      return { sent: false, reason: 'video-upload-unsupported' };
+    }
+
+    const activePairing = options.stateStore.getActivePairing(options.profileId, cfg.botId);
+    if (
+      activePairing === undefined ||
+      !isPositiveTelegramId(activePairing.chatId) ||
+      !isPositiveTelegramId(activePairing.senderId)
+    ) {
+      return { sent: false, reason: 'no-active-pairing' };
+    }
+
+    const activeGrants = options.stateStore.listActiveGrants(options.profileId);
+    const matchedGrant = activeGrants.find((grant) => {
+      if (grant.status !== 'active' || grant.pairingId !== activePairing.pairingId) return false;
+      const projectMatches =
+        input.catalogProjectId !== undefined
+          ? grant.catalogProjectId === input.catalogProjectId &&
+            (grant.timelineProjectId === input.projectId ||
+              grant.catalogProjectId === input.projectId)
+          : grant.timelineProjectId === input.projectId ||
+            grant.catalogProjectId === input.projectId;
+      if (!projectMatches) return false;
+      if (input.sessionId !== undefined && grant.sessionId !== input.sessionId) {
+        return false;
+      }
+      return true;
+    });
+    if (matchedGrant === undefined) {
+      return { sent: false, reason: 'no-matching-grant' };
+    }
+
+    const validated = validateVerifiedExportFile(input.record);
+    if (!validated.ok) {
+      return { sent: false, reason: validated.reason };
+    }
+
+    const captionScreenOpts = {
+      secretStore: options.secretStore,
+      extraSecrets: activeTokenForRedaction ? [activeTokenForRedaction] : [],
+    };
+    const screenedFileName = screenOutboundTelegramText(validated.safeFileName, captionScreenOpts);
+    const safeOutboundFileName = screenedFileName.safe ? validated.safeFileName : 'export.mp4';
+
+    // Register this verified export for basename preservation in outbound replies.
+    recordRecentVerifiedExport({
+      canonicalOutputPath: validated.realPath,
+      fileName: safeOutboundFileName,
+      catalogProjectId: matchedGrant.catalogProjectId,
+      timelineProjectId: matchedGrant.timelineProjectId,
+    });
+
+    const dims =
+      input.record.width > 0 && input.record.height > 0
+        ? `${Math.round(input.record.width)}×${Math.round(input.record.height)}`
+        : undefined;
+    const durationLabel =
+      input.record.durationSec > 0 ? formatDurationCompact(input.record.durationSec) : undefined;
+    const fullSizeLabel = formatMegabytes(validated.sizeBytes);
+    const metaParts = [dims, durationLabel, fullSizeLabel].filter(
+      (part): part is string => part !== undefined,
+    );
+
+    const pinnedBotId = cfg.botId;
+    const isStillPermitted = (): boolean => {
+      if (localOnly || activeBotClient === undefined) return false;
+      const latestCfg = options.stateStore.getBotConfig(options.profileId);
+      if (
+        !latestCfg?.enabled ||
+        latestCfg.paused ||
+        latestCfg.localOnly ||
+        latestCfg.botId !== pinnedBotId
+      ) {
+        return false;
+      }
+      const latestPairing = options.stateStore.getActivePairing(options.profileId, pinnedBotId);
+      if (latestPairing === undefined || latestPairing.pairingId !== activePairing.pairingId) {
+        return false;
+      }
+      const latestGrant = options.stateStore.getActiveGrantForCurrentPairing(
+        options.profileId,
+        matchedGrant.grantId,
+      );
+      return latestGrant !== undefined && latestGrant.status === 'active';
+    };
+
+    if (validated.sizeBytes <= MAX_TELEGRAM_VIDEO_BYTES) {
+      const rawCaption =
+        metaParts.length > 0
+          ? `Export ready: ${safeOutboundFileName} (${metaParts.join(' · ')})`
+          : `Export ready: ${safeOutboundFileName}`;
+      const screenedCaption = screenOutboundTelegramText(rawCaption, captionScreenOpts);
+      const effectiveFileName = screenedCaption.safe ? safeOutboundFileName : 'export.mp4';
+      const effectiveCaption = screenedCaption.safe
+        ? screenedCaption.text
+        : 'Export ready: export.mp4';
+      try {
+        await activeBotClient.sendVideoStream({
+          chatId: activePairing.chatId,
+          filePath: validated.realPath,
+          fileName: effectiveFileName,
+          width: input.record.width,
+          height: input.record.height,
+          durationSec: input.record.durationSec,
+          supportsStreaming: true,
+          caption: effectiveCaption,
+        });
+        return { sent: true, compressed: false };
+      } catch (error) {
+        return {
+          sent: false,
+          compressed: false,
+          reason:
+            error instanceof TelegramBotError ? `upload-failed:${error.code}` : 'upload-failed',
+        };
+      }
+    }
+
+    // File exceeds 49 MiB: compress a temporary preview copy targeting <= 45 MiB in os.tmpdir().
+    const tempPreviewPath = path.join(
+      tmpdir(),
+      `joy-tg-preview-${randomBytes(8).toString('hex')}.mp4`,
+    );
+    let compressionReason = 'compression-unavailable';
+    try {
+      const compRes = await compressVideoForTelegram({
+        inputPath: validated.realPath,
+        outputPath: tempPreviewPath,
+        targetBytes: TARGET_TELEGRAM_PREVIEW_BYTES,
+        durationSec: input.record.durationSec,
+        width: input.record.width,
+        height: input.record.height,
+      });
+
+      if (compRes.ok) {
+        let previewStat;
+        try {
+          previewStat = lstatSync(tempPreviewPath);
+        } catch {
+          previewStat = undefined;
+        }
+        if (
+          previewStat !== undefined &&
+          !previewStat.isSymbolicLink() &&
+          previewStat.isFile() &&
+          previewStat.size > 0 &&
+          previewStat.size <= MAX_TELEGRAM_VIDEO_BYTES
+        ) {
+          if (!isStillPermitted()) {
+            return { sent: false, compressed: false, reason: 'revoked-before-upload' };
+          }
+          const previewMeta = [dims, durationLabel].filter(
+            (part): part is string => part !== undefined,
+          );
+          const rawPreviewCaption = [
+            safeOutboundFileName + (previewMeta.length > 0 ? ` (${previewMeta.join(' · ')})` : ''),
+            `Telegram preview copy (full ${fullSizeLabel} master saved on desktop)`,
+          ].join('\n');
+          const screenedPreviewCaption = screenOutboundTelegramText(
+            rawPreviewCaption,
+            captionScreenOpts,
+          );
+          const effectivePreviewFileName = screenedPreviewCaption.safe
+            ? safeOutboundFileName
+            : 'export.mp4';
+          const effectivePreviewCaption = screenedPreviewCaption.safe
+            ? screenedPreviewCaption.text
+            : `Export ready: export.mp4\nTelegram preview copy (full ${fullSizeLabel} master saved on desktop)`;
+          try {
+            await activeBotClient.sendVideoStream({
+              chatId: activePairing.chatId,
+              filePath: tempPreviewPath,
+              fileName: effectivePreviewFileName,
+              width: input.record.width,
+              height: input.record.height,
+              durationSec: input.record.durationSec,
+              supportsStreaming: true,
+              caption: effectivePreviewCaption,
+            });
+            return { sent: true, compressed: true };
+          } catch (error) {
+            return {
+              sent: false,
+              compressed: true,
+              reason:
+                error instanceof TelegramBotError
+                  ? `preview-upload-failed:${error.code}`
+                  : 'preview-upload-failed',
+            };
+          }
+        }
+        compressionReason = 'compressed-preview-still-too-large';
+      } else {
+        compressionReason = compRes.reason ?? 'compression-failed';
+      }
+    } finally {
+      try {
+        rmSync(tempPreviewPath, { force: true });
+      } catch {
+        // Ignore cleanup errors on temp preview.
+      }
+    }
+
+    // Fallback when ffmpeg fails/unavailable: send safe text notice with basename/dimensions/size (zero raw local path!).
+    if (isStillPermitted()) {
+      const noticeParts = [dims, durationLabel, fullSizeLabel].filter(
+        (part): part is string => part !== undefined,
+      );
+      const fallbackText =
+        `Export saved on desktop: ${safeOutboundFileName}` +
+        (noticeParts.length > 0 ? ` (${noticeParts.join(' · ')})` : '') +
+        `. Exceeds Telegram's 49 MB video limit and preview compression was unavailable.`;
+      const screenedNotice = screenOutboundTelegramText(fallbackText, captionScreenOpts);
+      await activeBotClient
+        .sendMessage({
+          chatId: activePairing.chatId,
+          text: screenedNotice.text,
+        })
+        .catch(() => undefined);
+    }
+
+    return { sent: false, compressed: false, reason: compressionReason };
+  }
 
   function collectActiveUpdateIds(): ReadonlySet<number> {
     const ids = new Set<number>(activeSyncUpdateIds);
@@ -947,6 +1639,105 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       recovery,
       secretStore: options.secretStore,
       getExtraSecrets: () => (activeTokenForRedaction ? [activeTokenForRedaction] : []),
+      getVerifiedExports: (bindingId) => getVerifiedExportsForBinding(bindingId),
+      ...(options.runHeadlessExport !== undefined
+        ? {
+            onExportCommand: async ({ bindingId, grantId, preset, chatId }) => {
+              const grant = options.stateStore.getActiveGrantForCurrentPairing(
+                options.profileId,
+                grantId,
+              );
+              if (grant === undefined) {
+                return {
+                  ok: false,
+                  disposition: 'export-grant-revoked',
+                  message:
+                    'This conversation is no longer shared. Use /sessions to choose an active shared conversation.',
+                };
+              }
+              if (exportInFlight) {
+                return {
+                  ok: false,
+                  disposition: 'export-busy',
+                  message: 'An export is already in progress. Please wait for it to finish.',
+                };
+              }
+              exportInFlight = true;
+              try {
+                const suggestedFileName = buildSuggestedExportFileName(grant.alias, nowMs());
+                await activeBotClient
+                  ?.sendMessage({
+                    chatId,
+                    text: `Rendering ${preset} export (${suggestedFileName})...`,
+                  })
+                  .catch(() => undefined);
+                let record: VerifiedExportDeliverable;
+                try {
+                  record = await options.runHeadlessExport!({
+                    profileId: options.profileId,
+                    catalogProjectId: grant.catalogProjectId,
+                    projectId: grant.timelineProjectId,
+                    sessionId: grant.sessionId,
+                    profile: preset,
+                    suggestedFileName,
+                  });
+                } catch (error) {
+                  const rawMsg =
+                    error instanceof Error && error.message.trim().length > 0
+                      ? error.message
+                      : 'Export failed on desktop.';
+                  const screened = screenOutboundTelegramText(rawMsg, {
+                    secretStore: options.secretStore,
+                    extraSecrets: activeTokenForRedaction ? [activeTokenForRedaction] : [],
+                  });
+                  return {
+                    ok: false,
+                    disposition: 'export-failed',
+                    message: screened.safe
+                      ? `Export failed: ${screened.text}`
+                      : 'Export failed on desktop. Check JOY Media for details.',
+                  };
+                }
+                const delivered = await deliverVerifiedExport({
+                  profileId: options.profileId,
+                  catalogProjectId: grant.catalogProjectId,
+                  projectId: grant.timelineProjectId,
+                  sessionId: grant.sessionId,
+                  record,
+                });
+                if (!delivered.sent) {
+                  // If compression fallback already sent a safe text notice, avoid sending a duplicate message.
+                  const alreadyNotified =
+                    delivered.reason !== undefined &&
+                    (delivered.reason.startsWith('ffmpeg-') ||
+                      delivered.reason.startsWith('compression-') ||
+                      delivered.reason === 'compressed-preview-still-too-large');
+                  return {
+                    ok: false,
+                    delivered: false,
+                    disposition: `export-delivery-failed:${delivered.reason ?? 'unknown'}`,
+                    ...(alreadyNotified
+                      ? {}
+                      : {
+                          message:
+                            'Export completed on desktop, but could not be delivered to Telegram.',
+                        }),
+                  };
+                }
+                return {
+                  ok: true,
+                  delivered: true,
+                  disposition: delivered.compressed
+                    ? 'export-delivered-compressed'
+                    : 'export-delivered',
+                };
+              } finally {
+                exportInFlight = false;
+                void bindingId;
+              }
+            },
+          }
+        : {}),
       now: nowMs,
       getScope: () => {
         const cfg = options.stateStore.getBotConfig(options.profileId);
@@ -1492,6 +2283,9 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       activeBotClient = createTelegramBotClient({
         token: acquired.secret,
         ...(options.transport !== undefined ? { transport: options.transport } : {}),
+        ...(options.multipartTransport !== undefined
+          ? { multipartTransport: options.multipartTransport }
+          : {}),
       });
       await startPollerForBot(cfg.botId, activeBotClient);
     },
@@ -1537,6 +2331,9 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
         candidateClient = createTelegramBotClient({
           token: trimmedToken,
           ...(options.transport !== undefined ? { transport: options.transport } : {}),
+          ...(options.multipartTransport !== undefined
+            ? { multipartTransport: options.multipartTransport }
+            : {}),
         });
       } catch {
         return {
@@ -1710,6 +2507,7 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       activeRouter = undefined;
       activeBotClient = undefined;
       lastError = undefined;
+      recentVerifiedExports.length = 0;
 
       await options.secretStore.delete(secretHandleId);
       options.stateStore.disconnectBot(options.profileId);
@@ -1744,6 +2542,7 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
         activeRouter?.invalidateAllCallbacks();
         activeRouter?.clearSavedReplies();
         activeRouter?.clearInFlightTurns();
+        recentVerifiedExports.length = 0;
         options.stateStore.releaseOwnerLock(options.profileId, ownerLockId);
       }
       if (!alreadySynced) {
@@ -1827,6 +2626,7 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       activeRouter?.invalidateAllCallbacks();
       activeRouter?.clearSavedReplies();
       activeRouter?.clearInFlightTurns();
+      recentVerifiedExports.length = 0;
       emitStatus();
       return revoked;
     },
@@ -1871,8 +2671,20 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
     },
 
     revokeSessionGrant(grantId: string): boolean {
+      const existingGrant = options.stateStore.getSessionGrant(grantId);
       const revoked = options.stateStore.revokeSessionGrant(options.profileId, grantId);
       if (revoked) {
+        if (existingGrant !== undefined) {
+          for (let i = recentVerifiedExports.length - 1; i >= 0; i -= 1) {
+            const item = recentVerifiedExports[i]!;
+            if (
+              item.catalogProjectId === existingGrant.catalogProjectId &&
+              item.timelineProjectId === existingGrant.timelineProjectId
+            ) {
+              recentVerifiedExports.splice(i, 1);
+            }
+          }
+        }
         options.stateStore.invalidatePendingEditProposals(options.profileId, 'cancelled', {
           grantId,
         });
@@ -2455,6 +3267,8 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       }
       return cleared;
     },
+
+    deliverVerifiedExport,
 
     getStatus,
 

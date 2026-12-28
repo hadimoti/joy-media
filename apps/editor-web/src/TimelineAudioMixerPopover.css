@@ -1,6 +1,6 @@
 /* Full-Width Horizontal Studio Audio Mixer Console (5D-05 / 5D-06 / 5D-07).
  * Compliant with Owner UI Review 0af4b1cb:
- * - Neutral obsidian console/card chrome (#101012 / #141416 / #18181a)
+ * - Neutral graphite console/card chrome (#191919 / #262626 / #323232)
  * - Solid #000000 strictly on numeric inputs, dropdowns, and checkboxes
  * - Warm yellow accent (#ffd568 / #f2c65a), readable >= 12px type floor, pointer-focus guarded rings */
 
@@ -12,10 +12,10 @@
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  background: #101012;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--joy-bg-panel, #262626);
+  border: 1px solid var(--joy-border);
   border-radius: 10px;
-  color: #e4e4e7;
+  color: var(--joy-text);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   overflow: hidden;
   font-size: 12px;
@@ -28,8 +28,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 12px;
-  background: #141416;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--joy-bg-chrome);
+  border-bottom: 1px solid var(--joy-border-soft);
   flex: 0 0 auto;
 }
 
@@ -42,22 +42,22 @@
 
 .timeline-mixer-header-icon {
   flex: 0 0 auto;
-  color: #a1a1aa;
+  color: var(--joy-text-faint);
 }
 
 .timeline-mixer-title {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #f4f4f6;
+  color: var(--joy-text);
 }
 
 .timeline-mixer-count-pill {
   padding: 2px 8px;
   border-radius: 999px;
-  background: #1b1b1f;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #a1a1aa;
+  background: var(--joy-bg-control);
+  border: 1px solid var(--joy-border-soft);
+  color: var(--joy-text-faint);
   font-size: 12px;
   font-weight: 500;
 }
@@ -71,17 +71,17 @@
 .timeline-mixer-link-btn {
   padding: 4px 9px;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #18181a;
-  color: #d4d4d8;
+  border: 1px solid var(--joy-border-soft);
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   line-height: 1.2;
   cursor: pointer;
 }
 
 .timeline-mixer-link-btn:hover {
-  background: #202024;
-  color: #f4f4f6;
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .timeline-mixer-close-btn {
@@ -91,7 +91,7 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #a1a1aa;
+  color: var(--joy-text-faint);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -99,8 +99,8 @@
 }
 
 .timeline-mixer-close-btn:hover {
-  background: #1c1c1e;
-  color: #f4f4f6;
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .timeline-mixer-body {
@@ -124,8 +124,8 @@
   gap: 8px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #141416;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border-subtle);
   min-width: 0;
 }
 
@@ -145,7 +145,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #a1a1aa;
+  color: var(--joy-text-faint);
   flex: 0 0 auto;
 }
 
@@ -167,8 +167,8 @@
 .timeline-mixer-number,
 .timeline-mixer-select {
   background: #000000;
-  color: #f4f4f6;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-input);
   border-radius: 6px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -192,7 +192,7 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #e4e4e7;
+  color: var(--joy-text);
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -229,16 +229,16 @@
   height: 24px;
   padding: 0 6px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: #18181a;
-  color: #d4d4d8;
+  border: 1px solid var(--joy-border-input);
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .timeline-mixer-toggle-btn:hover {
-  background: #202024;
+  background: var(--joy-bg-hover);
 }
 
 .timeline-mixer-toggle-btn[aria-pressed='true'][data-kind='mute'] {
@@ -269,8 +269,8 @@
   gap: 7px;
   padding: 9px 10px;
   border-radius: 8px;
-  background: #18181a;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--joy-bg-raised);
+  border: 1px solid var(--joy-border-subtle);
   min-width: 0;
   height: 100%;
   box-sizing: border-box;
@@ -287,7 +287,7 @@
   flex: 0 0 auto;
   padding: 1px 6px;
   border-radius: 4px;
-  background: #101012;
+  background: var(--joy-bg-panel);
   color: var(--joy-accent, #ffd568);
   font-size: 12px;
   font-weight: 600;
@@ -301,7 +301,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  color: #e4e4e7;
+  color: var(--joy-text);
 }
 
 .timeline-mixer-track-spacer {
@@ -311,7 +311,7 @@
 .timeline-mixer-unit {
   flex: 0 0 auto;
   font-size: 12px;
-  color: #a1a1aa;
+  color: var(--joy-text-faint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -320,7 +320,7 @@
   height: 6px;
   width: 100%;
   border-radius: 3px;
-  background: #101012;
+  background: var(--joy-bg-panel);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -345,7 +345,7 @@
 .timeline-mixer-empty {
   margin: 0;
   font-size: 12px;
-  color: #a1a1aa;
+  color: var(--joy-text-faint);
 }
 
 .timeline-mixer-link-btn:focus-visible:not([data-joy-pointer-focus]),

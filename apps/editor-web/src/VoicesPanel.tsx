@@ -56,6 +56,20 @@ const DIRECTION_OPTIONS: readonly AccessibleSelectOption[] = [
   { value: 'ltr', label: 'LTR' },
 ];
 
+const PERSIAN_VOICE_RE = /(?:^|[-_\s])(?:fa|farsi|persian)(?:$|[-_\s])/i;
+const ENGLISH_VOICE_RE = /(?:^|[-_\s])(?:en|english)(?:$|[-_\s])/i;
+
+function isVoiceInLanguage(
+  option: AccessibleSelectOption | undefined,
+  voiceId: string,
+  lang: 'en-US' | 'fa-IR',
+): boolean {
+  const pattern = lang === 'fa-IR' ? PERSIAN_VOICE_RE : ENGLISH_VOICE_RE;
+  const value = option?.value ?? voiceId;
+  const label = option?.label ?? '';
+  return pattern.test(value) || pattern.test(label);
+}
+
 /**
  * Compact Record & Generate Voices surface (1C.2-05):
  * - Concise Record and Generate modes with pure #000000 full-width controls.
@@ -176,8 +190,14 @@ export function VoicesPanel({
               onChange={(next) => {
                 const lang = next === 'fa-IR' ? 'fa-IR' : 'en-US';
                 setLanguage(lang);
-                if (direction === 'auto') {
-                  setDirection(lang === 'fa-IR' ? 'rtl' : 'auto');
+                const currentOption = voiceOptions.find((opt) => opt.value === voiceId);
+                if (isVoiceInLanguage(currentOption, voiceId, lang)) return;
+                const preferred = lang === 'fa-IR' ? 'chatterbox-fa' : 'kokoro-en';
+                const fallback =
+                  voiceOptions.find((opt) => opt.value === preferred) ??
+                  voiceOptions.find((opt) => isVoiceInLanguage(opt, opt.value, lang));
+                if (fallback !== undefined) {
+                  setVoiceId(fallback.value);
                 }
               }}
             />
@@ -203,6 +223,7 @@ export function VoicesPanel({
             placeholder="Write narration in English or Persian..."
             rows={4}
             dir={direction}
+            lang={language}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onCompositionStart={handleCompositionStart}

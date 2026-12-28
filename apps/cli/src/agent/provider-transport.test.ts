@@ -1,12 +1,19 @@
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { generateText } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeByokSessionConfig } from '@joy-media/joy-agent-engine';
 import {
+  BUILTIN_PROVIDERS,
   createModelFromConfig,
   createProviderTransport,
+  discoverStrataModelId,
+  resolveAgentConfig,
+  resolveProviderSettings,
   type ProviderTraffic,
 } from './provider.js';
 import type { HttpsRequest } from './public-endpoint-fetch.js';
@@ -173,5 +180,116 @@ describe('the provider transport for a public custom endpoint', () => {
     expect(globalFetch).toHaveBeenCalledTimes(1);
     expect(resolveHost).not.toHaveBeenCalled();
     expect(https.mock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CLI strata builtin provider', () => {
+  it('exposes strata in BUILTIN_PROVIDERS with loopback default and STRATA_API_KEY', () => {
+    expect(BUILTIN_PROVIDERS.strata).toEqual({
+      kind: 'custom',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      model: '',
+      envKey: 'STRATA_API_KEY',
+    });
+  });
+
+  it('reads local-bridges.json URL and allows keyless loopback or auto-discovered model', async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'joy-cli-strata-'));
+    const prevHome = process.env.JOY_MEDIA_HOME;
+    const prevKey = process.env.STRATA_API_KEY;
+    try {
+      process.env.JOY_MEDIA_HOME = tempHome;
+      delete process.env.STRATA_API_KEY;
+      writeFileSync(
+        join(tempHome, 'local-bridges.json'),
+        JSON.stringify({
+          version: 1,
+          strata: {
+            enabled: true,
+            baseUrl: 'http://127.0.0.1:8088',
+            allowLan: false,
+            defaultModelId: '',
+          },
+          wangp: { enabled: false, mcpUrl: 'http://127.0.0.1:8000/mcp' },
+        }),
+        'utf8',
+      );
+
+      const settings = resolveProviderSettings({ provider: 'strata', model: 'explicit-model' });
+      expect(settings).toMatchObject({
+        providerName: 'strata',
+        kind: 'custom',
+        baseUrl: 'http://127.0.0.1:8088/v1',
+        modelId: 'explicit-model',
+        apiKey: undefined,
+        apiKeySource: 'none',
+        local: true,
+      });
+
+      const fetchFn = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ data: [{ id: 'nemochonk-95b' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      expect(await discoverStrataModelId({ baseUrl: 'http://127.0.0.1:8088', fetchFn })).toBe(
+        'nemochonk-95b',
+      );
+
+      const resolved = await resolveAgentConfig({ provider: 'strata' }, undefined, { fetchFn });
+      expect(resolved).toMatchObject({
+        provider: 'custom',
+        baseUrl: 'http://127.0.0.1:8088/v1',
+        modelId: 'nemochonk-95b',
+        apiKey: '',
+      });
+    } finally {
+      if (prevHome === undefined) delete process.env.JOY_MEDIA_HOME;
+      else process.env.JOY_MEDIA_HOME = prevHome;
+      if (prevKey === undefined) delete process.env.STRATA_API_KEY;
+      else process.env.STRATA_API_KEY = prevKey;
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it('marks opted-in Strata LAN bridge as local: false while still allowing keyless access (P1-1)', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'joy-cli-strata-lan-'));
+    const prevHome = process.env.JOY_MEDIA_HOME;
+    const prevKey = process.env.STRATA_API_KEY;
+    try {
+      process.env.JOY_MEDIA_HOME = tempHome;
+      delete process.env.STRATA_API_KEY;
+      writeFileSync(
+        join(tempHome, 'local-bridges.json'),
+        JSON.stringify({
+          version: 1,
+          strata: {
+            enabled: true,
+            baseUrl: 'http://10.99.99.2:8080',
+            allowLan: true,
+            defaultModelId: 'lan-model',
+          },
+          wangp: { enabled: false, mcpUrl: 'http://127.0.0.1:8000/mcp' },
+        }),
+        'utf8',
+      );
+
+      const settings = resolveProviderSettings({ provider: 'strata' });
+      expect(settings).toMatchObject({
+        providerName: 'strata',
+        baseUrl: 'http://10.99.99.2:8080/v1',
+        modelId: 'lan-model',
+        apiKey: undefined,
+        apiKeySource: 'none',
+        local: false,
+      });
+    } finally {
+      if (prevHome === undefined) delete process.env.JOY_MEDIA_HOME;
+      else process.env.JOY_MEDIA_HOME = prevHome;
+      if (prevKey === undefined) delete process.env.STRATA_API_KEY;
+      else process.env.STRATA_API_KEY = prevKey;
+      rmSync(tempHome, { recursive: true, force: true });
+    }
   });
 });

@@ -178,6 +178,24 @@ const MCP_ONLY_OPERATION_EVIDENCE: Readonly<
     source: 'apps/cli/src/mcp/stdio-mcp-host.ts',
     tests: ['apps/cli/src/mcp-stdio.test.ts'],
   },
+  'text.setStyle': {
+    id: 'joy-mcp.text-set-style',
+    status: 'verified',
+    source: 'apps/cli/src/commands/edit-cmd.ts',
+    tests: ['apps/cli/src/mcp-stdio.test.ts'],
+  },
+  'timeline.addTrack': {
+    id: 'joy-mcp.timeline-add-track',
+    status: 'verified',
+    source: 'apps/cli/src/commands/edit-cmd.ts',
+    tests: ['apps/cli/src/cli-mcp-v123.test.ts'],
+  },
+  'visualObject.remove': {
+    id: 'joy-mcp.visual-object-remove',
+    status: 'verified',
+    source: 'apps/cli/src/commands/edit-cmd.ts',
+    tests: ['apps/cli/src/cli-mcp-v123.test.ts'],
+  },
 };
 
 function createOperationInputSchema(
@@ -274,6 +292,142 @@ function createSceneCommonProperties(): Readonly<Record<string, JsonSchema>> {
   };
 }
 
+function createTextShadowSchema(): JsonSchema {
+  return {
+    type: 'object',
+    properties: {
+      color: { type: 'string', minLength: 4, maxLength: 7 },
+      offsetX: { type: 'number', minimum: -512, maximum: 512 },
+      offsetY: { type: 'number', minimum: -512, maximum: 512 },
+      blurPx: { type: 'number', minimum: 0, maximum: 512 },
+      opacity: { type: 'number', minimum: 0, maximum: 1 },
+    },
+    required: ['color', 'offsetX', 'offsetY', 'blurPx', 'opacity'],
+    additionalProperties: false,
+  };
+}
+
+function createTextFillSchema(): JsonSchema {
+  return {
+    oneOf: [
+      {
+        type: 'object',
+        properties: {
+          kind: { const: 'solid' },
+          color: { type: 'string', minLength: 4, maxLength: 7 },
+        },
+        required: ['kind', 'color'],
+        additionalProperties: false,
+      },
+      {
+        type: 'object',
+        properties: {
+          kind: { const: 'linear-gradient' },
+          angleDeg: { type: 'number', minimum: -3600, maximum: 3600 },
+          stops: {
+            type: 'array',
+            minItems: 2,
+            maxItems: 8,
+            items: {
+              type: 'object',
+              properties: {
+                offset: { type: 'number', minimum: 0, maximum: 1 },
+                color: { type: 'string', minLength: 4, maxLength: 7 },
+              },
+              required: ['offset', 'color'],
+              additionalProperties: false,
+            },
+          },
+          start: {
+            type: 'object',
+            properties: {
+              x: { type: 'number', minimum: -1, maximum: 2 },
+              y: { type: 'number', minimum: -1, maximum: 2 },
+            },
+            required: ['x', 'y'],
+            additionalProperties: false,
+          },
+          end: {
+            type: 'object',
+            properties: {
+              x: { type: 'number', minimum: -1, maximum: 2 },
+              y: { type: 'number', minimum: -1, maximum: 2 },
+            },
+            required: ['x', 'y'],
+            additionalProperties: false,
+          },
+        },
+        required: ['kind', 'angleDeg', 'stops'],
+        additionalProperties: false,
+      },
+    ],
+  };
+}
+
+function createTextHighlightSpansSchema(): JsonSchema {
+  const spanStyleExtras = {
+    fontFamily: { type: 'string', minLength: 1, maxLength: 128 },
+    italic: { type: 'boolean' },
+    fontWeight: { type: 'integer', minimum: 100, maximum: 900 },
+    fontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    fill: { type: 'object', description: 'Same solid or linear-gradient schema as fill.' },
+  };
+  return {
+    type: 'array',
+    maxItems: 64,
+    items: {
+      oneOf: [
+        {
+          type: 'object',
+          properties: {
+            word: { type: 'string', minLength: 1, maxLength: 200 },
+            color: { type: 'string', minLength: 4, maxLength: 7 },
+            ...spanStyleExtras,
+          },
+          required: ['word', 'color'],
+          additionalProperties: false,
+        },
+        {
+          type: 'object',
+          properties: {
+            start: { type: 'integer', minimum: 0 },
+            end: { type: 'integer', minimum: 1 },
+            color: { type: 'string', minLength: 4, maxLength: 7 },
+            ...spanStyleExtras,
+          },
+          required: ['start', 'end', 'color'],
+          additionalProperties: false,
+        },
+      ],
+    },
+  };
+}
+
+function createTextStyleProperties(): Readonly<Record<string, JsonSchema>> {
+  return {
+    fontFamily: { type: 'string', minLength: 1, maxLength: 128 },
+    fontWeight: { type: 'integer', minimum: 100, maximum: 900 },
+    fontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    italic: { type: 'boolean' },
+    color: { type: 'string', minLength: 4, maxLength: 7 },
+    fill: createTextFillSchema(),
+    maxWidthPx: { type: 'number', minimum: 16, maximum: 8192 },
+    shadow: createTextShadowSchema(),
+    textShadow: { type: 'object', description: 'Alias of shadow.' },
+    accentWord: { type: 'string', minLength: 1, maxLength: 200 },
+    accentColor: { type: 'string', minLength: 4, maxLength: 7 },
+    accentFontFamily: { type: 'string', minLength: 1, maxLength: 128 },
+    accentItalic: { type: 'boolean' },
+    accentFontWeight: { type: 'integer', minimum: 100, maximum: 900 },
+    accentFontSizePx: { type: 'integer', minimum: 8, maximum: 512 },
+    accentFill: { type: 'object', description: 'Same solid or linear-gradient schema as fill.' },
+    highlightSpans: createTextHighlightSpansSchema(),
+    xPx: { type: 'number', minimum: -100000, maximum: 100000 },
+    yPx: { type: 'number', minimum: -100000, maximum: 100000 },
+    anchorY: { enum: ['center', 'top'] },
+  };
+}
+
 const OPERATION_INPUT_SCHEMAS = {
   'timeline.trimClip': createOperationInputSchema(
     'timeline.trimClip',
@@ -334,10 +488,11 @@ const OPERATION_INPUT_SCHEMAS = {
       content: { type: 'string', minLength: 1, maxLength: 500 },
       startUs: { type: 'integer', minimum: 0 },
       durationUs: { type: 'integer', minimum: 1 },
-      placementPreset: { enum: ['center', 'top', 'bottom', 'lower-third'] },
+      placementPreset: { enum: ['center', 'top', 'upper', 'bottom', 'lower-third'] },
       outputRef: createVisualObjectRefSchema(),
+      ...createTextStyleProperties(),
     },
-    ['templateId', 'content', 'startUs', 'durationUs', 'placementPreset'],
+    ['templateId', 'content', 'startUs', 'durationUs'],
   ),
   'text.setContent': createOperationInputSchema(
     'text.setContent',
@@ -458,6 +613,19 @@ const OPERATION_INPUT_SCHEMAS = {
       },
       expectedSha256: { type: 'string', minLength: 64, maxLength: 64 },
       sceneId: { type: 'string', minLength: 1, maxLength: 256 },
+      html: { type: 'string', minLength: 1 },
+      files: { type: 'object' },
+      sceneDir: { type: 'string', minLength: 1, maxLength: 4096 },
+      htmlPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      filePath: { type: 'string', minLength: 1, maxLength: 4096 },
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
+      title: { type: 'string', minLength: 1, maxLength: 200 },
+      entryPath: { type: 'string', minLength: 1, maxLength: 256 },
+      transparentBackground: { type: 'boolean' },
+      width: { type: 'integer', minimum: 2, maximum: 7680 },
+      height: { type: 'integer', minimum: 2, maximum: 7680 },
+      fps: { type: 'number', minimum: 1, maximum: 240 },
+      trackId: { type: 'string', minLength: 1, maxLength: 256 },
       ...createSceneCommonProperties(),
     },
     ['targetTrack', 'startUs', 'durationUs'],
@@ -502,6 +670,31 @@ const MCP_ONLY_OPERATION_INPUT_SCHEMAS = {
       durationUs: { type: 'integer', minimum: 1 },
     },
     ['stockId'],
+  ),
+  'text.setStyle': createOperationInputSchema(
+    'text.setStyle',
+    {
+      objectId: { type: 'string', minLength: 1, maxLength: 256 },
+      ...createTextStyleProperties(),
+    },
+    ['objectId'],
+  ),
+  'timeline.addTrack': createOperationInputSchema(
+    'timeline.addTrack',
+    {
+      family: { enum: ['visual', 'audio'] },
+      name: { type: 'string', minLength: 1, maxLength: 128 },
+      trackId: { type: 'string', minLength: 1, maxLength: 128 },
+      compositionId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+    ['family'],
+  ),
+  'visualObject.remove': createOperationInputSchema(
+    'visualObject.remove',
+    {
+      objectId: { type: 'string', minLength: 1, maxLength: 256 },
+    },
+    ['objectId'],
   ),
 } satisfies Readonly<Record<JoyMcpOnlyOperationKind, JoyEditorOperationModelInputSchema>>;
 
@@ -551,7 +744,7 @@ const seeds = [
     'text',
     'inspector',
     'Create a text object from an allowlisted template.',
-    ['templateId', 'content', 'startUs', 'durationUs', 'placementPreset'],
+    ['templateId', 'content', 'startUs', 'durationUs'],
     ['visual-object'],
   ],
   [
@@ -661,6 +854,30 @@ const mcpOnlySeeds = [
     'Download a stock media asset from a configured provider into the local library, import it into the project, and place a clip onto the timeline in one CAS-fenced commit.',
     ['stockId'],
     ['assetId', 'clipId'],
+  ],
+  [
+    'text.setStyle',
+    'text',
+    'inspector',
+    'Update typography, font family/weight, color, drop shadow, wrap width, and per-word/span highlights on an existing text object.',
+    ['objectId'],
+    ['objectId'],
+  ],
+  [
+    'timeline.addTrack',
+    'timeline',
+    'timeline',
+    'Add a new visual or audio track lane to the root composition.',
+    ['family'],
+    ['trackId'],
+  ],
+  [
+    'visualObject.remove',
+    'timeline',
+    'inspector',
+    'Remove a visual object (text, html-scene, or bound object) and cleanly prune its clip bindings, universal timeline items, and property animations.',
+    ['objectId'],
+    [],
   ],
 ] satisfies readonly DefinitionSeed<JoyMcpOnlyOperationKind>[];
 

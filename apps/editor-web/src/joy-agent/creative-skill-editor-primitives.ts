@@ -115,23 +115,23 @@ const OBSERVE_TOOLS: readonly JoyAgentHostToolName[] = [
  */
 const RECIPE_PROMPTS: Readonly<Record<CreativeSkillManifest['id'], string>> = Object.freeze({
   'creative-brief':
-    'Read the project goal and existing brief. Produce a bounded structured Creative Brief. Make no editor change.',
+    'Read the goal and existing brief. Produce a bounded structured Creative Brief with audience, one visible change, proof shot and locked constraints. Distinguish observed sources from assumptions and missing views. Make no editor change.',
   'watch-and-map':
     'Identify the source assets and requested ranges, read bounded source samples within budget, and return an evidence map with explicit sampled coverage and uncertainty. Make no editor change.',
   'find-moment':
     'Resolve the requested source and search interval, inspect the bounded exact interval, and return one cited source time range with its coverage status. Make no editor change.',
   'build-rough-cut':
-    'Resolve the selected source ranges and target tracks, read the requested source evidence, then prepare typed timeline operations for a reversible rough cut. Only prepare a change; never apply it.',
+    'Resolve source ranges and target tracks. Preserve complete thoughts, negations, pauses that carry meaning and action across joins. Cite source intervals and prepare reversible typed timeline operations. Only prepare a change, never apply it.',
   'title-and-caption-polish':
-    'Inspect the bounded title and caption context and prepare typed, readable text and timing edits, preserving right-to-left text. Only prepare a change; never apply it.',
+    'Inspect the bounded title and caption context. Preserve approved words, right-to-left shaping and timing outside the request. Check the longest line and worst contrast through exit or flag missing readback. Only prepare a typed change, never apply it.',
   'motion-and-transition-polish':
-    'Resolve existing properties and timeline junctions and prepare typed property and transition operations at those exact targets. Only prepare a change; never apply it.',
+    'Resolve supported properties, handles and actual junctions. Follow a gesture or edge across the cut. Check peak overlap and the first clear incoming frame. Only prepare typed operations at those targets, never apply them.',
   'audio-balance':
-    'Measure bounded audio evidence and uncertainty, then prepare a mix proposal through the verified adapter. Only prepare a change; never apply it.',
+    'Measure bounded audio evidence and uncertainty. Protect speech, align sync cues by audible attack and keep the tail. Report listening separately. Only prepare a mix proposal through the verified adapter, never apply it.',
   'verify-deliverable':
     'Capture the frozen composed output and verify the final encoded media timing and tracks against explicit predicates. Make no editor change.',
   'film-craft':
-    'Say the film in two causal sentences, inspect revision, tracks, capabilities, and fonts once, then prepare one reversible placement, camera, lighting, motion, audio, and title-and-caption staging plan in the requested delivery language (English by default; Persian or bilingual only when requested, keeping U+200C literal when Persian is used). Preview the workprint and verify decoded delivery with at most one batched repair.',
+    'Say the film in two causal sentences. Inspect revision, tracks, capabilities and fonts once. Choose a view where the subject reads without labels. Flag missing subjects. Prepare one reversible staging plan for placement, camera, light, motion, sound and type. Use the requested language (English default, Persian or bilingual by request, literal U+200C for Persian). Check the workprint at joins, fastest action, smallest text and payoff. Allow at most one batched repair. Report decoded delivery and listening separately, marking unavailable checks.',
 });
 
 export const CREATIVE_SKILL_RECIPE_PROMPTS = RECIPE_PROMPTS;

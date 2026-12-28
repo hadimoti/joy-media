@@ -17,6 +17,7 @@ const {
 const IPC_ENDPOINT = 'joy-desktop-ipc';
 const AGENT_STREAM_EVENT_CHANNEL = 'joy-desktop-agent-stream-v1-event';
 const ACP_STREAM_EVENT_CHANNEL = 'joy-desktop-acp-v1-event';
+const ACP_REVEAL_EXPORT_CHANNEL = 'joy-desktop-acp-reveal-export';
 const TELEGRAM_CHANNEL_REQUEST_EVENT = 'joy-desktop-telegram-v1-request';
 const TELEGRAM_STATUS_EVENT = 'joy-desktop-telegram-v1-status';
 const DROP_AUTH_WINDOW_MS = 2000;
@@ -224,6 +225,18 @@ contextBridge.exposeInMainWorld('joyDesktop', {
             active = false;
             ipcRenderer.removeListener(TELEGRAM_STATUS_EVENT, receive);
           };
+        },
+        async acpRevealExport(exportId) {
+          if (typeof exportId !== 'string' || !/^exp_[A-Za-z0-9_-]{8,128}$/.test(exportId)) {
+            return { ok: false, error: 'Invalid export reference.' };
+          }
+          const result = await ipcRenderer.invoke(ACP_REVEAL_EXPORT_CHANNEL, exportId);
+          return result && typeof result === 'object'
+            ? {
+                ok: result.ok === true,
+                ...(typeof result.error === 'string' ? { error: result.error } : {}),
+              }
+            : { ok: false, error: 'Unable to reveal export.' };
         },
       }
     : {}),

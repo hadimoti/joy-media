@@ -799,7 +799,7 @@ export function readPreservedPostMigrationWorkspace(
   return storage.getItem(workspaceMigrationPostSaveKey(targetKey));
 }
 
-if (typeof window !== 'undefined') {
+if ((import.meta.env.DEV || import.meta.env.MODE === 'test') && typeof window !== 'undefined') {
   (window as unknown as Record<string, unknown>).__joyShellExportQualification = {
     async runFullMatrix() {
       const mod = await import('./workbench/c127-shell-export-qualification.js');

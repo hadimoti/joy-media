@@ -6127,3 +6127,68 @@ describe('Phase 6A IPC page scoping, probe cancel acks, and effort identity (6A-
     await telegramGateway.shutdown();
   });
 });
+
+describe('desktop.personal-generation.stage-frame', () => {
+  it('writes a validated PNG atomically, registers an opaque ref, and never returns raw host paths', async () => {
+    const d = deps();
+    const rootDir = fs.mkdtempSync(path.join(tmpdir(), 'joy-stage-frame-test-'));
+    const framesDir = path.join(rootDir, 'generated', 'frames');
+    const handlers = createIpcHandlers({ ...d, stagedFramesDirectory: framesDir });
+    try {
+      // Valid 1x1 PNG bytes
+      const pngBytes = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const res = await dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.personal-generation.stage-frame',
+        payload: {
+          dataUrl: `data:image/png;base64,${pngBytes.toString('base64')}`,
+          label: '../evil/frame.png',
+        },
+      });
+      expect(res.ok).toBe(true);
+      const data = res.data as { refId: string; label: string };
+      expect(typeof data.refId).toBe('string');
+      expect(data.label).toBe('frame.png');
+      expect(JSON.stringify(res)).not.toContain(rootDir);
+
+      const resolved = d.fileRegistry.resolve(data.refId);
+      expect(resolved).toBeDefined();
+      const realPath = d.fileRegistry.resolvePath(resolved!);
+      expect(realPath.startsWith(fs.realpathSync(framesDir))).toBe(true);
+      expect(fs.readFileSync(realPath).equals(pngBytes)).toBe(true);
+
+      // Rejects wrong MIME prefix
+      const badPrefix = await dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.personal-generation.stage-frame',
+        payload: { dataUrl: `data:image/jpeg;base64,${pngBytes.toString('base64')}` },
+      });
+      expect(badPrefix.ok).toBe(false);
+
+      // Rejects fake PNG magic bytes
+      const badMagic = await dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.personal-generation.stage-frame',
+        payload: {
+          dataUrl: `data:image/png;base64,${Buffer.from('not-actually-a-png').toString('base64')}`,
+        },
+      });
+      expect(badMagic.ok).toBe(false);
+
+      // Rejects oversized payload (> 16 MiB base64)
+      const oversized = 'A'.repeat(Math.ceil((16 * 1024 * 1024) / 3) * 4 + 4);
+      const tooBig = await dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.personal-generation.stage-frame',
+        payload: { dataUrl: `data:image/png;base64,${oversized}` },
+      });
+      expect(tooBig.ok).toBe(false);
+    } finally {
+      d.localDatabase.close();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+});

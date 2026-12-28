@@ -5,6 +5,7 @@
  */
 
 import type { HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
+import { BEAT_REACTIVE_BROWSER_MODULE } from './beat-reactive.js';
 import { generateSceneCsp, OPENFILM_SANDBOX_PREVIEW_CSP } from './csp.js';
 import { isRecord, sceneDiagnostic } from './diagnostics.js';
 import type { SceneDiagnostic } from './diagnostics.js';
@@ -297,7 +298,19 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
         ctx.textBaseline = 'alphabetic';
         ctx.scale(sx, sy);
         var textY = (pr.top - rootRect.top) + Math.max(parseFloat(ps.fontSize) || 16, 12) * 0.85;
-        ctx.fillText(text, pr.left - rootRect.left, textY, Math.max(1 / sx, pr.width));
+        var isRtl = ps.direction === 'rtl';
+        if (isRtl) ctx.direction = 'rtl';
+        var align = ps.textAlign || (isRtl ? 'right' : 'left');
+        if (align === 'center') {
+          ctx.textAlign = 'center';
+          ctx.fillText(text, (pr.left - rootRect.left) + pr.width / 2, textY, Math.max(1 / sx, pr.width));
+        } else if (align === 'right' || (isRtl && align === 'start') || (!isRtl && align === 'end')) {
+          ctx.textAlign = 'right';
+          ctx.fillText(text, pr.right - rootRect.left, textY, Math.max(1 / sx, pr.width));
+        } else {
+          ctx.textAlign = 'left';
+          ctx.fillText(text, pr.left - rootRect.left, textY, Math.max(1 / sx, pr.width));
+        }
         ctx.restore();
         return;
       }
@@ -314,11 +327,14 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
       var h = rect.height * sy;
       ctx.save();
       ctx.globalAlpha = alpha;
-      if (el.tagName === 'CANVAS' && rect.width > 0 && rect.height > 0) {
-        try { ctx.drawImage(el, x, y, w, h); } catch (e) { /* tainted or empty canvas */ }
-      } else if (rect.width > 0 && rect.height > 0 && !isTransparent(style.backgroundColor)) {
+      if (rect.width > 0 && rect.height > 0 && !isTransparent(style.backgroundColor)) {
         ctx.fillStyle = style.backgroundColor;
         ctx.fillRect(x, y, w, h);
+      }
+      if (el.tagName === 'CANVAS' && rect.width > 0 && rect.height > 0) {
+        try { ctx.drawImage(el, x, y, w, h); } catch (e) { /* tainted or empty canvas */ }
+      } else if (el.tagName === 'IMG' && rect.width > 0 && rect.height > 0 && el.complete && el.naturalWidth > 0) {
+        try { ctx.drawImage(el, x, y, w, h); } catch (e) { /* tainted or broken image */ }
       }
       for (var child = el.firstChild; child; child = child.nextSibling) walk(child);
       ctx.restore();
@@ -476,6 +492,171 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
   }
 }());`;
 
+function encodeUtf8Base64(text: string): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(text, 'utf8').toString('base64');
+  }
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function resolveInlineSidecarPath(
+  entryPath: string | undefined,
+  rawRef: string,
+): string | undefined {
+  const trimmed = rawRef.trim();
+  if (trimmed.length === 0 || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(trimmed)) {
+    return undefined;
+  }
+  const cleanRef = trimmed.split(/[?#]/u)[0] ?? '';
+  if (cleanRef.length === 0) return undefined;
+  const baseParts = (entryPath ?? 'index.html')
+    .replace(/\\/gu, '/')
+    .replace(/^\/+/u, '')
+    .split('/');
+  baseParts.pop();
+  const segments = cleanRef.startsWith('/')
+    ? cleanRef.replace(/^\/+/u, '').split('/')
+    : [...baseParts, ...cleanRef.replace(/\\/gu, '/').split('/')];
+  const resolved: string[] = [];
+  for (const seg of segments) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      if (resolved.length === 0) return undefined;
+      resolved.pop();
+      continue;
+    }
+    resolved.push(seg);
+  }
+  return resolved.join('/');
+}
+
+function inlineOpenFilmSidecars(
+  sceneHtml: string,
+  inlineFiles: Readonly<Record<string, string>> | undefined,
+  entryPath: string | undefined,
+): string {
+  if (!inlineFiles || Object.keys(inlineFiles).length === 0) return sceneHtml;
+  const lookup = new Map<string, string>();
+  for (const [key, value] of Object.entries(inlineFiles)) {
+    const normalized = key.trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
+    if (normalized.length > 0 && typeof value === 'string') {
+      lookup.set(normalized, value);
+    }
+  }
+  if (lookup.size === 0) return sceneHtml;
+
+  const findFile = (
+    rawRef: string,
+  ): { readonly path: string; readonly body: string } | undefined => {
+    const resolved = resolveInlineSidecarPath(entryPath, rawRef);
+    if (resolved !== undefined && lookup.has(resolved)) {
+      return { path: resolved, body: lookup.get(resolved)! };
+    }
+    const direct = rawRef.trim().replace(/\\/gu, '/').replace(/^\.\//u, '').replace(/^\/+/u, '');
+    if (lookup.has(direct)) {
+      return { path: direct, body: lookup.get(direct)! };
+    }
+    return undefined;
+  };
+
+  // 1. Rewrite <link rel="stylesheet" href="..."> into inline <style>
+  let rewritten = sceneHtml.replace(
+    /<link\b([^>]*?)\bhref=(["'])([^"']+)\2([^>]*)\/?>/giu,
+    (fullMatch, before: string, _quote: string, href: string, after: string) => {
+      const attrs = `${before} ${after}`;
+      if (!/\brel\s*=\s*(?:["'][^"']*stylesheet[^"']*["']|stylesheet\b)/iu.test(attrs)) {
+        return fullMatch;
+      }
+      const match = findFile(href);
+      if (!match) return fullMatch;
+      const safeCss = match.body.replace(/<\/style/giu, '<\\/style');
+      return `<style data-joy-inline-href="${match.path.replaceAll('"', '&quot;')}">${safeCss}</style>`;
+    },
+  );
+
+  // 2. Rewrite <script src="..."></script> into data:text/javascript;base64,...
+  rewritten = rewritten.replace(
+    /(<script\b[^>]*?\bsrc=)(["'])([^"']+)\2([^>]*>)/giu,
+    (fullMatch, prefix: string, quote: string, src: string, suffix: string) => {
+      const match = findFile(src);
+      if (!match) return fullMatch;
+      const dataUrl = `data:text/javascript;base64,${encodeUtf8Base64(match.body)}`;
+      return `${prefix}${quote}${dataUrl}${quote}${suffix}`;
+    },
+  );
+
+  // 3. Rewrite <img src="..."> for inline SVG/text image sidecars
+  rewritten = rewritten.replace(
+    /(<img\b[^>]*?\bsrc=)(["'])([^"']+)\2([^>]*>)/giu,
+    (fullMatch, prefix: string, quote: string, src: string, suffix: string) => {
+      const match = findFile(src);
+      if (!match || !/\.svg$/iu.test(match.path)) return fullMatch;
+      const dataUrl = `data:image/svg+xml;base64,${encodeUtf8Base64(match.body)}`;
+      return `${prefix}${quote}${dataUrl}${quote}${suffix}`;
+    },
+  );
+
+  return rewritten;
+}
+
+function buildOpenFilmImportMap(
+  inlineFiles: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  const beatReactiveDataUrl = `data:text/javascript;base64,${encodeUtf8Base64(BEAT_REACTIVE_BROWSER_MODULE)}`;
+  const imports: Record<string, string> = {
+    '/__joy/libs/beat-reactive.js': beatReactiveDataUrl,
+    '/__joy/libs/beat-reactive.mjs': beatReactiveDataUrl,
+    '/__joy/libs/beat-reactive/index.js': beatReactiveDataUrl,
+  };
+  if (!inlineFiles) return imports;
+  for (const [key, value] of Object.entries(inlineFiles)) {
+    const normalized = key.trim().replace(/\\/gu, '/').replace(/^\/+/u, '');
+    if (normalized.length === 0 || typeof value !== 'string' || !/\.(?:m?js)$/iu.test(normalized)) {
+      continue;
+    }
+    const dataUrl = `data:text/javascript;base64,${encodeUtf8Base64(value)}`;
+    imports[`./${normalized}`] = dataUrl;
+    imports[`/${normalized}`] = dataUrl;
+  }
+  return imports;
+}
+
+function rewriteVirtualJoyMounts(
+  sceneHtml: string,
+  inlineFiles: Readonly<Record<string, string>> | undefined,
+): string {
+  const beatReactiveDataUrl = `data:text/javascript;base64,${encodeUtf8Base64(BEAT_REACTIVE_BROWSER_MODULE)}`;
+  // Rewrite virtual font stylesheet links so opaque srcdoc iframes never stall or violate CSP.
+  let rewritten = sceneHtml.replace(
+    /<link\b([^>]*?)\bhref=(["'])(\/__joy\/fonts\/[^"']+)\2([^>]*)\/?>/giu,
+    (fullMatch, before: string, _quote: string, href: string, after: string) => {
+      const attrs = `${before} ${after}`;
+      if (!/\brel\s*=\s*(?:["'][^"']*stylesheet[^"']*["']|stylesheet\b)/iu.test(attrs)) {
+        return fullMatch;
+      }
+      const key = href.replace(/^\/+/u, '');
+      const inlineBody = inlineFiles?.[href] ?? inlineFiles?.[key];
+      if (typeof inlineBody === 'string') {
+        const safeCss = inlineBody.replace(/<\/style/giu, '<\\/style');
+        return `<style data-joy-inline-href="${href.replaceAll('"', '&quot;')}">${safeCss}</style>`;
+      }
+      return `<style data-joy-font-mount="${href.replaceAll('"', '&quot;')}"></style>`;
+    },
+  );
+  // Rewrite classic or module <script src="/__joy/libs/beat-reactive..."> tags to inline data URLs.
+  rewritten = rewritten.replace(
+    /(<script\b[^>]*?\bsrc=)(["'])(\/__joy\/libs\/beat-reactive(?:\.m?js|\/index\.js)(?:[?#][^"']*)?)\2([^>]*>)/giu,
+    (_fullMatch, prefix: string, quote: string, _src: string, suffix: string) =>
+      `${prefix}${quote}${beatReactiveDataUrl}${quote}${suffix}`,
+  );
+  return rewritten;
+}
+
 /**
  * Builds an offline sandboxed iframe document for an `openfilm-0.1` (`window.film.frame(t)`)
  * HTML scene with injected `FILM_CLOCK`, `FONT_GRID`, `SEEK_INSIDE_FRAME`, and `overrides` engine.
@@ -485,21 +666,31 @@ export function createOpenFilmIframeDescriptor(
   options?: {
     readonly csp?: string | undefined;
     readonly transparentBackground?: boolean | undefined;
+    readonly inlineFiles?: Readonly<Record<string, string>> | undefined;
+    readonly entryPath?: string | undefined;
   },
 ): SandboxedIframeDescriptor {
   const csp = options?.csp ?? OPENFILM_SANDBOX_PREVIEW_CSP;
   const escapedCsp = csp.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
   const bgStyle =
     options?.transparentBackground === false ? 'background:#000;' : 'background:transparent;';
+  const inlinedHtml = rewriteVirtualJoyMounts(
+    inlineOpenFilmSidecars(sceneHtml, options?.inlineFiles, options?.entryPath),
+    options?.inlineFiles,
+  );
+  const importMapJson = JSON.stringify({
+    imports: buildOpenFilmImportMap(options?.inlineFiles),
+  }).replace(/<\/script/giu, '<\\/script');
   const prelude = [
     `<meta http-equiv="Content-Security-Policy" content="${escapedCsp}">`,
+    `<script type="importmap">${importMapJson}</script>`,
     `<style data-joy-openfilm-base>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;${bgStyle}}</style>`,
     `<script>${HOST_FLAG}${OVERRIDES_PAGE_SCRIPT}${OPENFILM_PREVIEW_BRIDGE}</script>`,
   ].join('');
   return {
     sandbox: 'allow-scripts',
     csp,
-    srcDoc: injectFirst(sceneHtml, prelude),
+    srcDoc: injectFirst(inlinedHtml, prelude),
   };
 }
 

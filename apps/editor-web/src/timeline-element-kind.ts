@@ -56,18 +56,20 @@ export function readTimelineElementKindMap(
       if (isTimelineElementKind(kind)) result[clipId] = kind;
     }
   }
-  // HTML-scene placement predates the editor-only kind map and is persisted
-  // through the clip-object binding. Recover that semantic kind for existing
-  // projects while allowing an explicit map entry to remain authoritative.
+  // HTML-scene and intrinsic file-free text placements can be persisted
+  // through the clip-object binding without an explicit map entry. Recover
+  // those semantic kinds for existing projects while keeping explicit entries
+  // authoritative.
   const clipObjects = project.pluginData['joy.clipObjects'];
   if (isRecord(clipObjects) && project.visualObjects !== undefined) {
     for (const [clipId, objectId] of Object.entries(clipObjects)) {
-      if (
-        result[clipId] === undefined &&
-        typeof objectId === 'string' &&
-        project.visualObjects[objectId]?.kind === 'html-scene'
-      )
+      if (result[clipId] !== undefined || typeof objectId !== 'string') continue;
+      const boundObj = project.visualObjects[objectId];
+      if (boundObj?.kind === 'html-scene') {
         result[clipId] = 'html-scene';
+      } else if (boundObj?.kind === 'text' && boundObj.assetId === undefined) {
+        result[clipId] = 'text';
+      }
     }
   }
   return result;

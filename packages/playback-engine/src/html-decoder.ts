@@ -25,6 +25,7 @@ export interface HtmlVideoElementLike extends HtmlMediaSourceTarget {
 
 /** Minimal 2D canvas context boundary, mirroring `CanvasRenderingContext2D`. */
 export interface HtmlCanvas2DContextLike {
+  clearRect?(dx: number, dy: number, dw: number, dh: number): void;
   drawImage(image: HtmlVideoElementLike, dx: number, dy: number, dw: number, dh: number): void;
   getImageData(dx: number, dy: number, sw: number, sh: number): ImageDataLike;
   readonly canvas: { readonly width: number; readonly height: number };
@@ -100,6 +101,10 @@ function captureBitmap(
   }
   const width = Math.min(canvas.width, video.videoWidth);
   const height = Math.min(canvas.height, video.videoHeight);
+  // Clear prior pixels before drawing so transparent video frames (VP9/WebM
+  // yuva420p, alpha overlays) never accumulate across ticks or leak pixels from
+  // a previously decoded clip of the same dimensions.
+  context.clearRect?.(0, 0, canvas.width, canvas.height);
   context.drawImage(video, 0, 0, width, height);
   return context.getImageData(0, 0, width, height);
 }

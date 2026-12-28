@@ -1,13 +1,46 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createTelegramBotClient,
+  DEFAULT_UPLOAD_TIMEOUT_MS,
+  MAX_TELEGRAM_CAPTION_UTF16,
   TelegramBotError,
   type TelegramHttpRequest,
   type TelegramHttpResponse,
   type TelegramHttpTransport,
+  type TelegramMultipartHttpRequest,
+  type TelegramMultipartTransport,
 } from './bot-client.js';
 
 const SYNTHETIC_TOKEN = '123456789:AAFakeTokenValue_0123456789abcdefXYZ';
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'joy-tg-bot-client-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Ignore Windows cleanup lag.
+    }
+  }
+});
+
+async function drainReadable(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
 
 function jsonResponse(body: unknown, status = 200): TelegramHttpResponse {
   return {
@@ -252,5 +285,138 @@ describe('TelegramBotClient', () => {
     await expect(client.getUpdates({ signal: controller.signal })).rejects.toMatchObject({
       code: 'ABORTED',
     });
+  });
+
+  it('streams sendVideo and sendDocument multipart/form-data over api.telegram.org with 180s timeout, exact content-length, and sanitized caption <= 1024', async () => {
+    const dir = makeTempDir();
+    const mp4Path = path.join(dir, 'project15-final.mp4');
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0xde, 0xad, 0xbe,
+      0xef,
+    ]);
+    writeFileSync(mp4Path, mp4Bytes);
+
+    const captured: Array<{
+      req: TelegramMultipartHttpRequest;
+      payload: Buffer;
+    }> = [];
+
+    const multipartTransport: TelegramMultipartTransport = vi.fn(async (req) => {
+      const payload = await drainReadable(req.createBodyStream());
+      captured.push({ req, payload });
+      return jsonResponse({
+        ok: true,
+        result: {
+          message_id: 800 + captured.length,
+          date: 1734740500,
+          chat: { id: 987654321, type: 'private' },
+        },
+      });
+    });
+
+    const client = createTelegramBotClient({
+      token: SYNTHETIC_TOKEN,
+      transport: vi.fn(),
+      multipartTransport,
+    });
+
+    // Caption > 1024 chars with a surrogate pair straddling the boundary AND a leaked token
+    const longCaption = `Export ok token=${SYNTHETIC_TOKEN} ${'A'.repeat(1015)}🎬EXTRA`;
+    const videoReceipt = await client.sendVideoStream!({
+      chatId: '987654321',
+      filePath: mp4Path,
+      fileName: 'project15"\r\n-final.mp4',
+      width: 1080,
+      height: 1920,
+      durationSec: 12.4,
+      caption: longCaption,
+    });
+
+    expect(videoReceipt).toEqual({
+      messageId: 801,
+      date: 1734740500,
+      chatId: '987654321',
+    });
+    expect(captured).toHaveLength(1);
+    const vid = captured[0]!;
+    const parsedUrl = new URL(vid.req.url);
+    expect(parsedUrl.protocol).toBe('https:');
+    expect(parsedUrl.hostname).toBe('api.telegram.org');
+    expect(parsedUrl.pathname).toBe(`/bot${SYNTHETIC_TOKEN}/sendVideo`);
+    expect(vid.req.timeoutMs).toBe(DEFAULT_UPLOAD_TIMEOUT_MS);
+    expect(vid.req.contentLength).toBe(vid.payload.byteLength);
+    expect(vid.req.headers['content-type']).toBe(
+      `multipart/form-data; boundary=${vid.req.boundary}`,
+    );
+    expect(vid.req.file.fieldName).toBe('video');
+    expect(vid.req.file.contentType).toBe('video/mp4');
+    // CRLF and quotes stripped from header filename
+    expect(vid.req.file.fileName).toBe('project15-final.mp4');
+
+    const fieldMap = new Map(vid.req.fields.map((f) => [f.name, f.value]));
+    expect(fieldMap.get('chat_id')).toBe('987654321');
+    expect(fieldMap.get('supports_streaming')).toBe('true');
+    expect(fieldMap.get('width')).toBe('1080');
+    expect(fieldMap.get('height')).toBe('1920');
+    expect(fieldMap.get('duration')).toBe('12');
+    const sentCaption = fieldMap.get('caption') ?? '';
+    expect(sentCaption.length).toBeLessThanOrEqual(MAX_TELEGRAM_CAPTION_UTF16);
+    expect(sentCaption).not.toContain(SYNTHETIC_TOKEN);
+    // Exact file bytes present inside streamed multipart body
+    expect(vid.payload.indexOf(mp4Bytes)).toBeGreaterThan(0);
+
+    // sendDocumentStream
+    const docReceipt = await client.sendDocumentStream!({
+      chatId: '987654321',
+      filePath: mp4Path,
+      fileName: 'project15-master.mp4',
+      contentType: 'video/mp4',
+      caption: 'Master file',
+    });
+    expect(docReceipt.messageId).toBe(802);
+    expect(new URL(captured[1]!.req.url).pathname).toBe(`/bot${SYNTHETIC_TOKEN}/sendDocument`);
+    expect(captured[1]!.req.file.fieldName).toBe('document');
+    expect(captured[1]!.payload.byteLength).toBe(captured[1]!.req.contentLength);
+    expect(captured[1]!.payload.indexOf(mp4Bytes)).toBeGreaterThan(0);
+  });
+
+  it('rejects redirects, non-private chat IDs, and missing/empty files on sendVideoStream without leaking tokens', async () => {
+    const dir = makeTempDir();
+    const emptyFile = path.join(dir, 'empty.mp4');
+    writeFileSync(emptyFile, Buffer.alloc(0));
+    const validFile = path.join(dir, 'valid.mp4');
+    writeFileSync(validFile, Buffer.from('mp4bytes'));
+
+    const multipartTransport: TelegramMultipartTransport = vi.fn(async () => ({
+      status: 302,
+      headers: { location: 'https://evil.example/upload' },
+      body: '',
+    }));
+    const client = createTelegramBotClient({
+      token: SYNTHETIC_TOKEN,
+      transport: vi.fn(),
+      multipartTransport,
+    });
+
+    await expect(
+      client.sendVideoStream!({ chatId: '-1001234', filePath: validFile }),
+    ).rejects.toMatchObject({ code: 'API_ERROR' });
+    await expect(
+      client.sendVideoStream!({ chatId: '987654321', filePath: emptyFile }),
+    ).rejects.toMatchObject({ code: 'API_ERROR' });
+    await expect(
+      client.sendVideoStream!({ chatId: '987654321', filePath: path.join(dir, 'missing.mp4') }),
+    ).rejects.toMatchObject({ code: 'API_ERROR' });
+    expect(multipartTransport).not.toHaveBeenCalled();
+
+    let caught: unknown;
+    try {
+      await client.sendVideoStream!({ chatId: '987654321', filePath: validFile });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TelegramBotError);
+    expect((caught as TelegramBotError).code).toBe('REDIRECT_REJECTED');
+    expect((caught as TelegramBotError).message).not.toContain(SYNTHETIC_TOKEN);
   });
 });

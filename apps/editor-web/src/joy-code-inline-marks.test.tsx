@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  appendStreamedProseChunk,
+  createStreamedProseCodeState,
   JoyCodeInlineText,
   JoyCodeMarkdown,
   parseJoyCodeInlineMarks,
@@ -140,5 +142,70 @@ describe('JoyCodeInlineText', () => {
     expect(resumed).toEqual([{ kind: 'ol', start: 3, items: ['Third step', 'Fourth step'] }]);
     const rendered = renderToStaticMarkup(<JoyCodeMarkdown text={'3. Third\n\n4. Fourth'} />);
     expect(rendered).toContain('<ol class="joy-md-list joy-md-ol" start="3" dir="auto">');
+  });
+
+  it('unescapes escaped pipes inside markdown table cells without splitting columns (BUG-P11-JC-18)', () => {
+    const md = [
+      '| Metric | p99 \\|R-G\\| | p99 \\|G-B\\| |',
+      '| --- | --- | --- |',
+      '| Outer border | 0.0 | 0.0 |',
+      '| Formula | a \\| b | `c \\| d` |',
+    ].join('\n');
+    const blocks = parseJoyCodeMarkdownBlocks(md);
+    expect(blocks).toEqual([
+      {
+        kind: 'table',
+        headers: ['Metric', 'p99 |R-G|', 'p99 |G-B|'],
+        rows: [
+          ['Outer border', '0.0', '0.0'],
+          ['Formula', 'a | b', '`c | d`'],
+        ],
+      },
+    ]);
+    const rendered = renderToStaticMarkup(<JoyCodeMarkdown text={md} />);
+    expect(rendered).toContain('<th dir="auto">p99 |R-G|</th>');
+    expect(rendered).toContain('<th dir="auto">p99 |G-B|</th>');
+    expect(rendered).not.toContain('p99 \\');
+  });
+
+  it('repairs missing whitespace between streamed prose sentence chunks without breaking tokens, decimals, filenames, or code blocks (BUG-P11-JC-18)', () => {
+    expect(appendStreamedProseChunk('I checked the render code.', 'The film is ready.')).toBe(
+      'I checked the render code. The film is ready.',
+    );
+    expect(appendStreamedProseChunk('Done!', 'Next step: export.')).toBe(
+      'Done! Next step: export.',
+    );
+    expect(
+      appendStreamedProseChunk('Checked timeline.', 'Now rendering frames.', {
+        separatedByTool: true,
+      }),
+    ).toBe('Checked timeline.\n\nNow rendering frames.');
+    expect(appendStreamedProseChunk('ren', 'der')).toBe('render');
+    expect(appendStreamedProseChunk('0.', '5')).toBe('0.5');
+    expect(appendStreamedProseChunk('render.', 'mjs')).toBe('render.mjs');
+    expect(appendStreamedProseChunk('```ts\nconst x = a.', 'Bar')).toBe('```ts\nconst x = a.Bar');
+    expect(appendStreamedProseChunk('e.g.', 'Clean Title')).toBe('e.g.Clean Title');
+  });
+
+  it('tracks split fenced/inline code state incrementally in O(chunk) without corrupting code or missing sentence spaces (S2-ui)', () => {
+    const codeState = createStreamedProseCodeState();
+    const chunks = [
+      'Checked `foo.',
+      'Bar` and ',
+      '`',
+      '``ts\nconst z = a.',
+      'Baz;\n``',
+      '`\nDone.',
+      'The film is ready.',
+    ];
+    let text = '';
+    for (const chunk of chunks) {
+      text = appendStreamedProseChunk(text, chunk, { codeState });
+    }
+    expect(text).toBe(
+      'Checked `foo.Bar` and ```ts\nconst z = a.Baz;\n```\nDone. The film is ready.',
+    );
+    expect(codeState.inFence).toBe(false);
+    expect(codeState.inInlineCode).toBe(false);
   });
 });

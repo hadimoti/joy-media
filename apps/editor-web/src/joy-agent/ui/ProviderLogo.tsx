@@ -9,6 +9,7 @@ export type ProviderLogoKind =
   | 'openai'
   | 'claude'
   | 'gemini'
+  | 'antigravity'
   | 'deepseek'
   | 'xai'
   | 'kimi'
@@ -41,8 +42,10 @@ export type ProviderLogoKind =
   | 'qoder'
   | 'qwen'
   | 'roo'
+  | 'strata'
   | 'trae'
   | 'vtcode'
+  | 'wangp'
   | 'zcode'
   | 'joy-custom';
 
@@ -50,6 +53,7 @@ const PROVIDER_LOGO_ASSETS: Partial<Record<ProviderLogoKind, string>> = {
   openai: '/assets/ai-icons/openai.png',
   claude: '/assets/ai-icons/claude.png',
   gemini: '/assets/ai-icons/gemini.png',
+  antigravity: '/assets/ai-icons/antigravity.svg',
   deepseek: '/assets/ai-icons/deepseek.svg',
   kimi: '/assets/ai-icons/kimi.png',
   kling: '/assets/ai-icons/kling.png',
@@ -82,8 +86,10 @@ const PROVIDER_LOGO_ASSETS: Partial<Record<ProviderLogoKind, string>> = {
   qoder: '/assets/ai-icons/qoder.svg',
   qwen: '/assets/ai-icons/qwen.svg',
   roo: '/assets/ai-icons/roo.svg',
+  strata: '/assets/ai-icons/strata.svg',
   trae: '/assets/ai-icons/trae.svg',
   vtcode: '/assets/ai-icons/vtcode.svg',
+  wangp: '/assets/ai-icons/wangp.svg',
   zcode: '/assets/ai-icons/zcode.svg',
 };
 
@@ -92,7 +98,8 @@ function resolveDirectKind(raw: string): ProviderLogoKind | undefined {
   if (!id) return undefined;
   if (id === 'chatgpt' || id === 'openai' || id === 'codex') return 'openai';
   if (id === 'claude' || id === 'anthropic') return 'claude';
-  if (id === 'gemini' || id === 'google' || id === 'antigravity' || id === 'agy') return 'gemini';
+  if (id === 'antigravity' || id === 'agy' || id === 'google-antigravity') return 'antigravity';
+  if (id === 'gemini' || id === 'google') return 'gemini';
   if (id === 'deepseek' || id === 'dsh') return 'deepseek';
   if (id === 'xai' || id === 'grok') return 'xai';
   if (id === 'kimi' || id === 'kimi-code' || id === 'moonshot') return 'kimi';
@@ -124,8 +131,10 @@ function resolveDirectKind(raw: string): ProviderLogoKind | undefined {
   if (id === 'qoder') return 'qoder';
   if (id === 'qwen' || id === 'qwen-code' || id === 'dashscope') return 'qwen';
   if (id === 'roo' || id === 'roocode') return 'roo';
+  if (id === 'strata' || id === 'strata-local') return 'strata';
   if (id === 'trae') return 'trae';
   if (id === 'vtcode') return 'vtcode';
+  if (id === 'wangp') return 'wangp';
   if (id === 'zcode' || id === 'zai' || id === 'zhipu' || id === 'glm') return 'zcode';
   return undefined;
 }
@@ -141,7 +150,8 @@ export function resolveProviderLogoKind(
     if (direct !== undefined) return direct;
     if (sub.includes('claude')) return 'claude';
     if (sub.includes('codex') || sub.includes('openai')) return 'openai';
-    if (sub.includes('gemini') || sub.includes('antigravity')) return 'gemini';
+    if (sub.includes('antigravity') || sub.includes('agy')) return 'antigravity';
+    if (sub.includes('gemini')) return 'gemini';
     if (sub.includes('kimi')) return 'kimi';
     if (sub.includes('deepseek')) return 'deepseek';
     if (sub.includes('xai') || sub.includes('grok')) return 'xai';

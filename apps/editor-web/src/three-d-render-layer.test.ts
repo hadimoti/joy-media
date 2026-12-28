@@ -10,19 +10,21 @@ import { OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
 import type { OpfsDirectoryHandle } from './opfs-asset-cache.js';
 import { StickerImageCache } from './sticker-image-cache.js';
 import {
-  addEditableSceneClipWithUndo,
   addThreeDRenderLayer,
   buildThreeDRenderLayerInsertion,
   claimThreeDRenderMemory,
-  createEditableSceneClipStepper,
-  createThreeDSceneStepper,
-  mutateEditableSceneDocumentWithUndo,
   readThreeDSceneState,
   readThreeDSceneStates,
   THREE_D_PLUGIN_KEY,
-  updateLinkedSceneClipWithUndo,
   writeThreeDRenderOriginal,
 } from './three-d-render-layer.js';
+import { createThreeDSceneStepper } from './three-d-scene-stepper.js';
+import {
+  addEditableSceneClipWithUndo,
+  createEditableSceneClipStepper,
+  mutateEditableSceneDocumentWithUndo,
+  updateLinkedSceneClipWithUndo,
+} from './scene-clip-runtime.js';
 
 function sceneFixture(sceneId = 'scene-orbit') {
   return {

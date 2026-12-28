@@ -81,7 +81,9 @@ def main(argv):
         finally:
             cancel.set()
     threading.Thread(target=watch_stdin, daemon=True).start()
-    child = subprocess.Popen([sys.executable, '-I', '-S', '-B', '-X', 'pycache_prefix=NUL', __file__, '--bootstrap', *argv], stdin=subprocess.PIPE, close_fds=True)
+    child_env = os.environ.copy()
+    child_env['PYTHONUTF8'] = '1'
+    child = subprocess.Popen([sys.executable, '-I', '-S', '-B', '-X', 'utf8', '-X', 'pycache_prefix=NUL', __file__, '--bootstrap', *argv], stdin=subprocess.PIPE, close_fds=True, env=child_env)
     if not kernel.AssignProcessToJobObject(job, int(child._handle)):
         error = ctypes.get_last_error()
         child.stdin.close()

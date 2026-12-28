@@ -255,9 +255,11 @@
   flex-direction: column;
   gap: var(--joy-gap-card);
   min-width: 0;
-  padding: var(--joy-gap-card);
+  padding: var(--joy-gap-card) var(--joy-gap-card) calc(var(--joy-gap-card) + 28px);
   overflow-y: auto;
-  background: var(--joy-bg-elevated);
+  scrollbar-width: thin;
+  scrollbar-color: var(--joy-border-strong) transparent;
+  background: var(--joy-bg-panel);
   /* A part that does not fit is hidden by a container query below, never cut. */
   container-type: inline-size;
 }
@@ -542,6 +544,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  scroll-margin-bottom: 24px;
 }
 
 .joy-accordion-item.is-open {
@@ -1263,7 +1266,7 @@
 
 .joy-settings-mode-card:hover {
   border-color: var(--joy-border-hover);
-  background: var(--joy-bg-raised);
+  background: var(--joy-bg-hover);
 }
 
 .joy-settings-mode-card.is-selected {
@@ -1732,7 +1735,7 @@
   padding: var(--joy-pad-card);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   text-align: left;
 }
 
@@ -1790,7 +1793,7 @@
   padding: var(--joy-pad-card);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   text-align: left;
 }
 
@@ -1817,7 +1820,7 @@
   padding: var(--joy-pad-card);
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-sm);
-  background: var(--joy-bg-panel);
+  background: var(--joy-bg-inset);
   text-align: left;
 }
 
@@ -1850,6 +1853,13 @@
   justify-content: space-between;
   gap: 12px;
   padding: 2px 2px 4px;
+}
+
+.joy-connections-section-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .joy-connections-section-head h4 {

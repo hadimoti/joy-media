@@ -35,6 +35,30 @@ export function isCustomProviderId(provider: string): boolean {
   return provider === CUSTOM_PROVIDER_ID || provider === CUSTOM_PROVIDER_ALIAS;
 }
 
+/** First-class local open-weight bridge IDs (v1.2.3). */
+export const STRATA_PROVIDER_ID = 'strata' as const;
+export const WANGP_PROVIDER_ID = 'wangp' as const;
+export const STRATA_DEFAULT_BASE_URL = 'http://127.0.0.1:8080/v1' as const;
+export const WANGP_DEFAULT_MCP_URL = 'http://127.0.0.1:8000/mcp' as const;
+export const WANGP_STANDALONE_MCP_URL = 'http://127.0.0.1:7866/mcp' as const;
+
+export const LOCAL_BRIDGE_PROVIDER_IDS = [STRATA_PROVIDER_ID, WANGP_PROVIDER_ID] as const;
+export type LocalBridgeProviderId = (typeof LOCAL_BRIDGE_PROVIDER_IDS)[number];
+
+export function isLocalBridgeProviderId(provider: string): provider is LocalBridgeProviderId {
+  return provider === STRATA_PROVIDER_ID || provider === WANGP_PROVIDER_ID;
+}
+
+/**
+ * The authentication a local bridge provider permits: keyless on loopback, or an optional Bearer key.
+ */
+export const LOCAL_BRIDGE_AUTH: ProviderAuthRule = {
+  methods: ['api-key', 'none'],
+  source: 'JOY Media v1.2.3 local open-weight model bridges (Strata + WanGP)',
+  sourceDate: '2026-12-28',
+  note: 'No key required on loopback (127.0.0.1 / localhost); optional API key or Bearer token supported.',
+};
+
 /** The wire format a provider speaks. The broker converts only Anthropic Messages. */
 export type ProviderApi = 'chat-completions' | 'anthropic-messages' | 'chatgpt-responses';
 
@@ -490,6 +514,7 @@ export const CUSTOM_PROVIDER_AUTH: ProviderAuthRule = {
 /** The authentication a provider permits. An unknown id permits nothing. */
 export function permittedAuthMethods(provider: string): readonly ProviderAuthMethod[] {
   if (isCustomProviderId(provider)) return CUSTOM_PROVIDER_AUTH.methods;
+  if (isLocalBridgeProviderId(provider)) return LOCAL_BRIDGE_AUTH.methods;
   return findRegistryProvider(provider)?.auth.methods ?? [];
 }
 
@@ -500,7 +525,7 @@ export function isAuthMethodPermitted(provider: string, method: ProviderAuthMeth
 
 /** True when generic auth-method selection is gated for this provider (PLAN-v4 §6d). */
 export function isAuthGated(provider: string): boolean {
-  if (isCustomProviderId(provider)) return false;
+  if (isCustomProviderId(provider) || isLocalBridgeProviderId(provider)) return false;
   return findRegistryProvider(provider)?.auth.gated === true;
 }
 
@@ -562,6 +587,34 @@ export function normalizeBaseUrl(baseUrl: string): string {
   }
 }
 
+/**
+ * Normalizes a Strata base URL. If a bare root origin is supplied (e.g. `http://127.0.0.1:8080`
+ * or `http://127.0.0.1:8080/`), `/v1` is appended automatically.
+ */
+export function normalizeStrataBaseUrl(baseUrl: string): string {
+  return normalizeBridgeUrlWithDefaultPath(baseUrl, '/v1');
+}
+
+/**
+ * Normalizes a WanGP MCP URL. If a bare root origin is supplied (e.g. `http://127.0.0.1:8000`
+ * or `http://127.0.0.1:8000/`), `/mcp` is appended automatically.
+ */
+export function normalizeWanGpMcpUrl(mcpUrl: string): string {
+  return normalizeBridgeUrlWithDefaultPath(mcpUrl, '/mcp');
+}
+
+function normalizeBridgeUrlWithDefaultPath(raw: string, defaultPath: string): string {
+  const normalized = normalizeBaseUrl(raw);
+  try {
+    const url = new URL(normalized);
+    if (normalized.includes('@') || url.search !== '' || url.hash !== '') return normalized;
+    const path = url.pathname.replace(/\/+$/, '');
+    return `${url.origin}${path === '' ? defaultPath : path}`;
+  } catch {
+    return normalized;
+  }
+}
+
 /** The URL of one endpoint under a base URL, such as `chat/completions` or `models`. */
 export function endpointUrl(baseUrl: string, path: string): string {
   return `${normalizeBaseUrl(baseUrl)}/${path}`;
@@ -577,6 +630,16 @@ export type EndpointVerdict =
       readonly basePath: string;
     }
   | {
+      readonly allowed: true;
+      readonly kind: 'lan-bridge';
+      /** `scheme://host[:port]`, lower-cased by the URL parser. */
+      readonly origin: string;
+      /** The path of the base URL with no trailing slash, such as `/v1` or `/mcp`. */
+      readonly basePath: string;
+      readonly localOnly: false;
+      readonly dataLeavesDevice: true;
+    }
+  | {
       readonly allowed: false;
       readonly code: 'BASE_URL_INSECURE' | 'BASE_URL_REFUSED' | 'CONSENT_REQUIRED';
       readonly reason: string;
@@ -588,14 +651,22 @@ export interface EndpointOptions {
    * changes nothing else: a registry provider, a loopback server and a private address keep their rules.
    */
   readonly consentToPublicEndpoint?: boolean;
+  /**
+   * Explicit opt-in allowing RFC1918 private IPv4 LAN addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`)
+   * exclusively for local bridge providers (`strata` or `wangp`). Never allows `169.254.0.0/16`, `0.0.0.0`,
+   * multicast, userinfo, query/fragment, or DNS-rebound hostnames.
+   */
+  readonly allowExplicitLanBridge?: boolean;
 }
 
 /**
  * The endpoint policy for every profile (PLAN-v4 §6a, §6c). It is pure: DNS checks for a loopback host name happen in
  * the broker, at connection time.
  *
- * - A loopback profile (`127.0.0.1` or `localhost`, `http` or `https`) is allowed for a custom endpoint only, with no
- *   key required (D8). `[::1]` is refused (S4).
+ * - A loopback profile (`127.0.0.1` or `localhost`, `http` or `https`) is allowed for a custom endpoint or local bridge
+ *   (`strata` / `wangp`) with no key required (D8). `[::1]` is refused (S4).
+ * - An RFC1918 private IPv4 address (`10/8`, `172.16/12`, `192.168/16`) is allowed ONLY for `strata` or `wangp` when
+ *   `allowExplicitLanBridge === true`, returning `kind: 'lan-bridge'` (`localOnly: false`, `dataLeavesDevice: true`).
  * - A registry provider may use only its own region URLs, over `https` (S5 region choice).
  * - A public custom endpoint is allowed over `https` only with the owner's consent (S8). A private, link-local or
  *   internal address is refused even with consent.
@@ -622,10 +693,32 @@ export function evaluateEndpoint(
     return refuse('BASE_URL_REFUSED', 'IPv6 loopback is not allowed for local models.');
   }
   if (isLoopbackHostname(url.hostname)) {
-    if (!isCustomProviderId(provider)) {
+    if (!isCustomProviderId(provider) && !isLocalBridgeProviderId(provider)) {
       return refuse('BASE_URL_REFUSED', 'Only a custom connection may use a local address.');
     }
     return allowedVerdict('loopback', url);
+  }
+  if (isLocalBridgeProviderId(provider)) {
+    if (isRfc1918Ipv4(url.hostname)) {
+      if (options.allowExplicitLanBridge !== true) {
+        return refuse(
+          'BASE_URL_REFUSED',
+          'Enable explicit LAN bridge access to connect to a private network address.',
+        );
+      }
+      return {
+        allowed: true,
+        kind: 'lan-bridge',
+        origin: url.origin,
+        basePath: url.pathname.replace(/\/+$/, ''),
+        localOnly: false,
+        dataLeavesDevice: true,
+      };
+    }
+    return refuse(
+      'BASE_URL_REFUSED',
+      'Local bridges only permit loopback (127.0.0.1 / localhost) or explicitly enabled RFC1918 LAN IPv4 addresses.',
+    );
   }
   if (url.protocol !== 'https:') {
     return refuse('BASE_URL_INSECURE', 'A remote service address must start with https://.');
@@ -646,6 +739,25 @@ export function evaluateEndpoint(
     return refuse('BASE_URL_REFUSED', 'The base URL is not one of the regions of this provider.');
   }
   return allowedVerdict('registry', url);
+}
+
+/**
+ * Matches ONLY canonical RFC1918 literal IPv4 addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+ * Rejects link-local (`169.254.0.0/16`), `0.0.0.0`, multicast, CGNAT, IPv6, and DNS names to prevent rebinding.
+ */
+export function isRfc1918Ipv4(hostname: string): boolean {
+  const parts = hostname.split('.');
+  if (parts.length !== 4 || parts.some((part) => !/^(?:0|[1-9]\d{0,2})$/.test(part))) {
+    return false;
+  }
+  const numbers = parts.map(Number);
+  if (numbers.some((part) => part > 255)) return false;
+  const [first = -1, second = -1] = numbers;
+  return (
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
 }
 
 function allowedVerdict(kind: 'registry' | 'loopback' | 'public', url: URL): EndpointVerdict {

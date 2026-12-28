@@ -34,11 +34,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { WorkerRuntime } from './runtime.js';
 import {
   inspectWavPcmFraming,
+  isPersianSpeechLanguage,
   normalizeSpeechInputText,
   readSpeechDerivative,
   resolveSpeechRunnerRoot,
   runConfiguredSpeechTts,
   runSpeechJob,
+  selectTranscribeRunner,
   speechAvailabilityFromEnvironment,
   type SpeechAvailability,
   type SpeechModelRunner,
@@ -853,7 +855,7 @@ describe('local speech worker runner', () => {
     const runner = fixtureRunner(
       [
         "const fs=require('node:fs');const a=process.argv;const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
-        'if(!r.referencePath||r.nonCommercial!==true)process.exit(5);',
+        'if(!r.referencePath)process.exit(5);',
         "fs.writeFileSync(o+'/voice.wav',Buffer.from(process.env.FIXTURE_WAV,'base64'));",
         "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'unavailable',words:[]}));",
       ].join(''),
@@ -2087,5 +2089,123 @@ describe('SOUND-02-T2 configured API TTS, WAV validation, cloning consent & rati
         cloningConsent: { acknowledged: true, referenceSha256: refSha, scope: 'single-synthesis' },
       }),
     ).rejects.toMatchObject({ code: 'CONSENT_DENIED' });
+  });
+
+  it('selects Persian fine-tuned Whisper via JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH or sibling and falls back cleanly', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-stt-fa-'));
+    const runnerDir = join(root, 'runners');
+    const modelsDir = join(root, 'models');
+    const baseModel = join(modelsDir, 'faster-whisper-large-v3-turbo');
+    const siblingFaModel = join(modelsDir, 'faster-whisper-large-v3-turbo-fa-joy');
+    const explicitFaModel = join(root, 'custom-fa-whisper');
+    const sttPython = join(root, 'stt-python.exe');
+    mkdirSync(runnerDir, { recursive: true });
+    mkdirSync(baseModel, { recursive: true });
+    mkdirSync(explicitFaModel, { recursive: true });
+    writeFileSync(join(runnerDir, 'transcribe.py'), 'fixture');
+    writeFileSync(sttPython, 'fixture');
+
+    try {
+      expect(isPersianSpeechLanguage('fa')).toBe(true);
+      expect(isPersianSpeechLanguage('fa-IR')).toBe(true);
+      expect(isPersianSpeechLanguage('persian')).toBe(true);
+      expect(isPersianSpeechLanguage('en-US')).toBe(false);
+      expect(isPersianSpeechLanguage('auto')).toBe(false);
+
+      // 1. Neither explicit env nor sibling exists -> falls back cleanly to base model
+      const baseOnly = speechAvailabilityFromEnvironment({
+        JOY_MEDIA_SPEECH_STT_PYTHON: sttPython,
+        JOY_MEDIA_SPEECH_RUNNER_DIR: runnerDir,
+        JOY_MEDIA_SPEECH_STT_MODEL_PATH: baseModel,
+      });
+      expect(baseOnly.transcribe?.modelPath).toBe(baseModel);
+      expect(baseOnly.transcribeFa).toBeUndefined();
+      expect(selectTranscribeRunner(baseOnly, 'fa-IR')?.modelPath).toBe(baseModel);
+      expect(selectTranscribeRunner(baseOnly, 'en-US')?.modelPath).toBe(baseModel);
+
+      // 2. Explicit JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH configured -> Persian uses explicit FA, English stays base
+      const withExplicit = speechAvailabilityFromEnvironment({
+        JOY_MEDIA_SPEECH_STT_PYTHON: sttPython,
+        JOY_MEDIA_SPEECH_RUNNER_DIR: runnerDir,
+        JOY_MEDIA_SPEECH_STT_MODEL_PATH: baseModel,
+        JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH: explicitFaModel,
+      });
+      expect(withExplicit.transcribe?.modelPath).toBe(baseModel);
+      expect(withExplicit.transcribeFa?.modelPath).toBe(explicitFaModel);
+      expect(selectTranscribeRunner(withExplicit, 'fa-IR')?.modelPath).toBe(explicitFaModel);
+      expect(selectTranscribeRunner(withExplicit, 'fa')?.modelPath).toBe(explicitFaModel);
+      expect(selectTranscribeRunner(withExplicit, 'persian')?.modelPath).toBe(explicitFaModel);
+      expect(selectTranscribeRunner(withExplicit, 'en-US')?.modelPath).toBe(baseModel);
+
+      // 3. Invalid explicit JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH -> falls back cleanly to base model
+      const withMissingExplicit = speechAvailabilityFromEnvironment({
+        JOY_MEDIA_SPEECH_STT_PYTHON: sttPython,
+        JOY_MEDIA_SPEECH_RUNNER_DIR: runnerDir,
+        JOY_MEDIA_SPEECH_STT_MODEL_PATH: baseModel,
+        JOY_MEDIA_SPEECH_STT_FA_MODEL_PATH: join(root, 'does-not-exist'),
+      });
+      expect(withMissingExplicit.transcribeFa).toBeUndefined();
+      expect(selectTranscribeRunner(withMissingExplicit, 'fa-IR')?.modelPath).toBe(baseModel);
+
+      // 4. Automatic sibling fallback faster-whisper-large-v3-turbo-fa-joy when env var unset
+      mkdirSync(siblingFaModel, { recursive: true });
+      const withSibling = speechAvailabilityFromEnvironment({
+        JOY_MEDIA_SPEECH_STT_PYTHON: sttPython,
+        JOY_MEDIA_SPEECH_RUNNER_DIR: runnerDir,
+        JOY_MEDIA_SPEECH_STT_MODEL_PATH: baseModel,
+      });
+      expect(withSibling.transcribe?.modelPath).toBe(baseModel);
+      expect(withSibling.transcribeFa?.modelPath).toBe(siblingFaModel);
+      expect(selectTranscribeRunner(withSibling, 'fa-IR')?.modelPath).toBe(siblingFaModel);
+      expect(selectTranscribeRunner(withSibling, 'en-US')?.modelPath).toBe(baseModel);
+
+      // 5. End-to-end runSpeechJob routes fa-IR to transcribeFa and en-US to default transcribe
+      const capturedModels: string[] = [];
+      const capturePath = join(root, 'captured-models.jsonl');
+      const runner = fixtureRunner(
+        [
+          "const fs=require('node:fs');const a=process.argv;",
+          "const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+          `fs.appendFileSync(${JSON.stringify(capturePath)},JSON.stringify({language:r.language,modelPath:r.modelPath})+'\\n');`,
+          "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[{text:'ok',startUs:0,endUs:50000}],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
+        ].join(''),
+      );
+      const source = join(root, 'source.wav');
+      writeFileSync(source, wavBytes());
+      const routedAvailability = availability({
+        transcribe: modelRunner(runner, baseModel),
+        transcribeFa: modelRunner(runner, explicitFaModel),
+        synthesis: {},
+      });
+      await runSpeechJob({
+        jobId: 'stt-fa-route',
+        jobType: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'fa-IR', modelId: 'faster-whisper-large-v3-turbo' },
+        sourcePath: source,
+        availability: routedAvailability,
+        derivativeDirectory: join(root, 'derivatives'),
+        cancelled: noCancel,
+        progress: noProgress,
+      });
+      await runSpeechJob({
+        jobId: 'stt-en-route',
+        jobType: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+        sourcePath: source,
+        availability: routedAvailability,
+        derivativeDirectory: join(root, 'derivatives'),
+        cancelled: noCancel,
+        progress: noProgress,
+      });
+      for (const line of readFileSync(capturePath, 'utf8').trim().split('\n')) {
+        capturedModels.push(line);
+      }
+      expect(capturedModels.map((line) => JSON.parse(line))).toEqual([
+        { language: 'fa-IR', modelPath: explicitFaModel },
+        { language: 'en-US', modelPath: baseModel },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -12,6 +12,8 @@ import type { DerivativeKind, FileBoundary, OpaqueFileRef } from '../file-bounda
  * module is reachable from the renderer or preload context.
  */
 export interface FileRegistry extends FileBoundary {
+  /** Main-process-only. Looks up an active opaque ref by its ID. */
+  resolve(id: string): OpaqueFileRef | undefined;
   /** Main-process-only. Throws if the ref is unknown or was revoked. */
   resolvePath(ref: OpaqueFileRef): string;
 }
@@ -19,19 +21,25 @@ export interface FileRegistry extends FileBoundary {
 export function createFileRegistry(tokenFactory?: () => string): FileRegistry {
   const boundary = createFileBoundary(tokenFactory);
   const paths = new Map<string, string>();
+  const refs = new Map<string, OpaqueFileRef>();
 
   return {
     registerSelection(path, displayName) {
       const ref = boundary.registerSelection(path, displayName);
       paths.set(ref.id, path);
+      refs.set(ref.id, ref);
       return ref;
     },
     revoke(ref) {
       boundary.revoke(ref);
       paths.delete(ref.id);
+      refs.delete(ref.id);
     },
     requestDerivative(ref: OpaqueFileRef, kind: DerivativeKind) {
       return boundary.requestDerivative(ref, kind);
+    },
+    resolve(id) {
+      return refs.get(id);
     },
     resolvePath(ref) {
       const path = paths.get(ref.id);

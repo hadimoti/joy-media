@@ -17,10 +17,10 @@
   gap: 12px;
   padding: 16px 18px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: var(--joy-surface-panel, #18181a);
-  color: var(--joy-text, #f2f2f2);
-  box-shadow: var(--joy-card-shadow, 0 12px 32px rgba(0, 0, 0, 0.55));
+  border: 1px solid var(--joy-border-strong);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
+  box-shadow: var(--joy-shadow-lg);
 }
 
 .joy-ext-catalog-header {
@@ -40,7 +40,7 @@
   display: block;
   margin-top: 2px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--joy-text-secondary);
 }
 
 .joy-ext-catalog-search-row {
@@ -52,16 +52,16 @@
   width: 100%;
   padding: 7px 10px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #000000;
-  color: #f2f2f2;
+  border: 1px solid var(--joy-border-input);
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
   font-size: 12.5px;
 }
 
 .joy-ext-catalog-notice {
   margin: 0;
   font-size: 12px;
-  color: #ffd568;
+  color: var(--joy-accent);
 }
 
 .joy-ext-catalog-list {
@@ -75,13 +75,13 @@
 /* Closed-by-default framed accordion; box-shadow: none per design law */
 .joy-ext-catalog-item {
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  background: var(--joy-surface-elevated, #1d1d20);
+  border: 1px solid var(--joy-border);
+  background: var(--joy-bg-elevated);
   box-shadow: none;
 }
 
 .joy-ext-catalog-item.is-open {
-  border-color: rgba(255, 213, 104, 0.45);
+  border-color: color-mix(in srgb, var(--joy-accent) 45%, var(--joy-border));
 }
 
 .joy-ext-catalog-item-header {
@@ -113,7 +113,7 @@
 
 .joy-ext-catalog-meta {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.58);
+  color: var(--joy-text-faint);
 }
 
 .joy-ext-catalog-chevron {
@@ -138,9 +138,9 @@
 
 .joy-ext-catalog-body {
   padding: 0 10px 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--joy-border-subtle);
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--joy-text-secondary);
 }
 
 .joy-ext-catalog-summary,
@@ -158,6 +158,6 @@
 }
 
 .joy-ext-catalog-skills code {
-  color: #ffd568;
+  color: var(--joy-accent);
   font-size: 12px;
 }

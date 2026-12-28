@@ -260,11 +260,19 @@ test.describe('WP-35 universal timeline closeout', () => {
     await expect(page.getByRole('button', { name: /Remove track/ })).toHaveCount(0);
     await expect(visualTracks).toHaveCount(10);
     await expect(audioTracks).toHaveCount(1);
-    await expect(visualTracks.first().locator('.timeline-track-label')).toHaveText('V10');
+    await expect(visualTracks.first().locator('.timeline-track-label')).toHaveAttribute(
+      'title',
+      'V10',
+    );
+    await expect(visualTracks.first().locator('[data-track-family-icon="visual"]')).toHaveCount(1);
     await expect(visualTracks.first()).toHaveAttribute('aria-label', 'V10 track');
-    await expect(visualTracks.last().locator('.timeline-track-label')).toHaveText('V1');
+    await expect(visualTracks.last().locator('.timeline-track-label')).toHaveAttribute(
+      'title',
+      'V1',
+    );
     await expect(visualTracks.last()).toHaveAttribute('aria-label', 'V1 track');
-    await expect(audioTracks.locator('.timeline-track-label')).toHaveText('A1');
+    await expect(audioTracks.locator('.timeline-track-label')).toHaveAttribute('title', 'A1');
+    await expect(audioTracks.locator('[data-track-family-icon="audio"]')).toHaveCount(1);
     await expect(audioTracks).toHaveAttribute('aria-label', 'A1 track');
     await expect(page.locator('.timeline-track-header .track-name')).toHaveCount(0);
     const inlineHeaders = await page
@@ -311,11 +319,11 @@ test.describe('WP-35 universal timeline closeout', () => {
     );
     const originTick = page.locator('.timeline-ruler-tick--origin');
     await expect(originTick).toHaveCount(1);
+    const originLabel = originTick.locator('.timeline-ruler-tick-label');
+    await expect(originLabel).toHaveCount(1);
     expect(
-      await originTick.evaluate((element) =>
-        Number.parseFloat(getComputedStyle(element).paddingInlineStart),
-      ),
-    ).toBeGreaterThanOrEqual(12);
+      await originLabel.evaluate((element) => Number.parseFloat(getComputedStyle(element).left)),
+    ).toBeGreaterThanOrEqual(10);
     const transportMetrics = await page.locator('.monitor-transport').evaluate((element) => ({
       clientWidth: element.clientWidth,
       scrollWidth: element.scrollWidth,

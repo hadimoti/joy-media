@@ -7,8 +7,30 @@ const THUMB_HEIGHT = 150;
 const IDB_NAME = 'joy-media-3d-thumbs-v1';
 const IDB_STORE = 'thumbs';
 
+const MAX_MEMORY_CACHE_ENTRIES = 256;
+const IDLE_DISPOSE_MS = 30_000;
+
 const memoryCache = new Map<string, string>();
 const inFlight = new Map<string, Promise<string | null>>();
+
+function getMemoryCached(key: string): string | undefined {
+  const val = memoryCache.get(key);
+  if (val === undefined) return undefined;
+  // Promote to most-recently-used position.
+  memoryCache.delete(key);
+  memoryCache.set(key, val);
+  return val;
+}
+
+function setMemoryCached(key: string, dataUrl: string): void {
+  if (memoryCache.has(key)) memoryCache.delete(key);
+  memoryCache.set(key, dataUrl);
+  while (memoryCache.size > MAX_MEMORY_CACHE_ENTRIES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryCache.delete(oldestKey);
+  }
+}
 
 let dbPromise: Promise<IDBDatabase | null> | undefined;
 
@@ -37,7 +59,7 @@ function openThumbDb(): Promise<IDBDatabase | null> {
 }
 
 async function readCachedThumb(key: string): Promise<string | null> {
-  const mem = memoryCache.get(key);
+  const mem = getMemoryCached(key);
   if (mem !== undefined) return mem;
   const db = await openThumbDb();
   if (!db) return null;
@@ -47,7 +69,7 @@ async function readCachedThumb(key: string): Promise<string | null> {
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => {
         const val = typeof req.result === 'string' ? req.result : null;
-        if (val !== null) memoryCache.set(key, val);
+        if (val !== null) setMemoryCached(key, val);
         resolve(val);
       };
       req.onerror = () => resolve(null);
@@ -58,7 +80,7 @@ async function readCachedThumb(key: string): Promise<string | null> {
 }
 
 async function writeCachedThumb(key: string, dataUrl: string): Promise<void> {
-  memoryCache.set(key, dataUrl);
+  setMemoryCached(key, dataUrl);
   const db = await openThumbDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -81,8 +103,42 @@ interface SharedRendererState {
 }
 
 let sharedState: SharedRendererState | null | undefined;
+let idleDisposeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearIdleDisposeTimer(): void {
+  if (idleDisposeTimer !== undefined) {
+    clearTimeout(idleDisposeTimer);
+    idleDisposeTimer = undefined;
+  }
+}
+
+function disposeSharedRenderer(): void {
+  clearIdleDisposeTimer();
+  const state = sharedState;
+  sharedState = undefined;
+  if (!state) return;
+  try {
+    state.renderer.dispose();
+    if (typeof state.renderer.forceContextLoss === 'function') {
+      state.renderer.forceContextLoss();
+    }
+  } catch {
+    // Best-effort cleanup when releasing idle offscreen WebGL context.
+  }
+}
+
+function scheduleIdleDispose(): void {
+  clearIdleDisposeTimer();
+  idleDisposeTimer = setTimeout(() => {
+    idleDisposeTimer = undefined;
+    if (!draining && queue.length === 0) {
+      disposeSharedRenderer();
+    }
+  }, IDLE_DISPOSE_MS);
+}
 
 function getSharedRenderer(): SharedRendererState | null {
+  clearIdleDisposeTimer();
   if (sharedState !== undefined) return sharedState;
   try {
     const canvas = document.createElement('canvas');
@@ -237,6 +293,9 @@ async function drainQueue(): Promise<void> {
     }
   } finally {
     draining = false;
+    if (queue.length === 0 && sharedState) {
+      scheduleIdleDispose();
+    }
   }
 }
 
@@ -250,7 +309,7 @@ export function request3dModelThumbnail(model: {
   readonly libraryRoot?: string;
 }): Promise<string | null> {
   const key = model.sha256 || model.relativePath;
-  const mem = memoryCache.get(key);
+  const mem = getMemoryCached(key);
   if (mem !== undefined) return Promise.resolve(mem);
 
   const existing = inFlight.get(key);

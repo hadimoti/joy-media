@@ -117,8 +117,12 @@ describe('app-menu catalog', () => {
       'Follow target',
       'Execution Mode…',
       'Stop active run',
+      'Local Bridges (Strata & WanGP)…',
       'Joy Code Settings…',
     ]);
+    expect(agent?.items.find((item) => item.id === 'agent.localBridges')?.keywords).toEqual(
+      expect.arrayContaining(['strata', 'wangp', 'runway', 'kling']),
+    );
   });
 
   it('parses panel focus actions', () => {

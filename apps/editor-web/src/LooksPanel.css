@@ -3,8 +3,8 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--joy-bg-surface, #101012);
-  color: var(--joy-text, #f4f4f6);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
   font-size: 12px;
 }
 
@@ -13,13 +13,13 @@
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--joy-border-subtle, #26262a);
+  border-bottom: 1px solid var(--joy-border-subtle);
 }
 
 .joy-looks-scope-group {
   display: inline-flex;
-  background: var(--joy-bg-elevated, #141416);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
   padding: 2px;
 }
@@ -27,7 +27,7 @@
 .joy-looks-scope-btn {
   border: none;
   background: transparent;
-  color: var(--joy-text-secondary, #b2b2b8);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   padding: 3px 8px;
   border-radius: 4px;
@@ -35,8 +35,8 @@
 }
 
 .joy-looks-scope-btn.is-active {
-  background: var(--joy-bg-card, #1d1d20);
-  color: var(--joy-accent, #ffd568);
+  background: var(--joy-bg-active);
+  color: var(--joy-accent);
 }
 
 .joy-looks-search {
@@ -45,8 +45,8 @@
   height: 26px;
   padding: 0 8px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-input);
   border-radius: 6px;
   font-size: 12px;
 }
@@ -59,9 +59,9 @@
   gap: 5px;
   height: 26px;
   padding: 0 8px;
-  background: var(--joy-bg-elevated, #141416);
-  color: var(--joy-text, #f4f4f6);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
   font-size: 12px;
   cursor: pointer;
@@ -69,17 +69,17 @@
 
 .joy-looks-import-btn:hover,
 .joy-looks-grade-btn:hover {
-  border-color: var(--joy-accent, #ffd568);
-  color: var(--joy-accent, #ffd568);
+  border-color: var(--joy-accent);
+  color: var(--joy-accent);
 }
 
 .joy-looks-notice {
   margin: 6px 8px 0;
   padding: 6px 8px;
-  background: var(--joy-bg-elevated, #141416);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
-  color: var(--joy-accent, #ffd568);
+  color: var(--joy-accent);
   font-size: 12px;
 }
 
@@ -98,16 +98,16 @@
   flex-direction: column;
   gap: 4px;
   padding: 4px;
-  background: var(--joy-bg-elevated, #141416);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  background: var(--joy-bg-elevated);
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
-  color: var(--joy-text, #f4f4f6);
+  color: var(--joy-text);
   text-align: left;
   cursor: pointer;
 }
 
 .joy-look-card.is-active {
-  border-color: var(--joy-accent, #ffd568);
+  border-color: var(--joy-accent);
 }
 
 .joy-look-preview {
@@ -116,7 +116,7 @@
   aspect-ratio: 16 / 9;
   border-radius: 4px;
   overflow: hidden;
-  background: var(--joy-bg-surface, #101012);
+  background: var(--joy-bg-inset);
 }
 
 .joy-look-preview.is-reference {
@@ -143,8 +143,8 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border-top: 1px solid var(--joy-border-subtle, #26262a);
-  background: var(--joy-bg-elevated, #141416);
+  border-top: 1px solid var(--joy-border-subtle);
+  background: var(--joy-bg-elevated);
 }
 
 .joy-looks-intensity-row {
@@ -156,13 +156,13 @@
 
 .joy-looks-intensity-label {
   font-size: 12px;
-  color: var(--joy-text-secondary, #b2b2b8);
+  color: var(--joy-text-secondary);
   white-space: nowrap;
 }
 
 .joy-looks-slider {
   width: 100%;
-  accent-color: var(--joy-accent, #ffd568);
+  accent-color: var(--joy-accent);
 }
 
 .joy-looks-number {
@@ -170,8 +170,8 @@
   height: 26px;
   padding: 0 6px;
   background: var(--joy-bg-input, #000000);
-  color: var(--joy-text, #f4f4f6);
-  border: 1px solid var(--joy-border-subtle, #26262a);
+  color: var(--joy-text);
+  border: 1px solid var(--joy-border-input);
   border-radius: 4px;
   font-size: 12px;
   text-align: right;

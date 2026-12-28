@@ -40,6 +40,7 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
 
   constructor(filePath: string) {
     this.db = new DatabaseSync(filePath);
+    this.db.exec('PRAGMA busy_timeout = 5000');
     // WAL: a mid-write crash cannot leave the main database file half-written, and readers
     // never block on a concurrent writer (the Worker process may read the same file).
     this.db.exec('PRAGMA journal_mode = WAL');

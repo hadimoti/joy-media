@@ -92,9 +92,14 @@ body::-webkit-scrollbar,
   background: rgba(255, 255, 255, 0.42);
 }
 
+.joy-overlay-sb.is-dragging,
 .joy-overlay-sb.is-dragging .joy-overlay-sb-thumb {
-  background: var(--joy-accent, #f2c94c);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--joy-accent, #f2c94c) 45%, transparent);
+  transition: none !important;
+}
+
+.joy-overlay-sb.is-dragging .joy-overlay-sb-thumb {
+  background: var(--joy-accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--joy-accent) 45%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

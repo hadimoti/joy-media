@@ -4,11 +4,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatRelativeTurnTime,
+  InlinePublicAssistantTurn,
   PublicPartsConversationView,
   redactPublicToolDetail,
   shouldAutoScrollConversation,
+  WorkingElapsedLabel,
   type PublicConversationTurn,
 } from './public-parts-view.js';
+import { JoyCodeInlineText, JoyCodeMarkdown } from '../joy-code-inline-marks.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -369,5 +372,186 @@ describe('6D-04: inline live public parts with clean collapsible conversation rh
     expect(formatRelativeTurnTime('2026-12-19T09:00:00.000Z', refNow)).toBe('3h ago');
     expect(formatRelativeTurnTime('2026-12-15T12:00:00.000Z', refNow)).toBe('4d ago');
     expect(formatRelativeTurnTime(undefined, refNow)).toBeUndefined();
+  });
+
+  it('keeps Hermes tool-call step rows visibly interleaved between prose blocks during long streaming turns (BUG-P11-JC-05)', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const turns: PublicConversationTurn[] = [
+      {
+        id: 'a-stream-interleaved',
+        role: 'assistant',
+        isLive: true,
+        workingElapsedSeconds: 88,
+        completedTools: [
+          {
+            id: 'tc-1',
+            label: 'Bash',
+            status: 'completed',
+            argsSummary: JSON.stringify({ command: 'node render.mjs' }),
+            resultSummary: JSON.stringify({ exitCode: 0 }),
+          },
+        ],
+        timeline: [
+          { kind: 'prose', id: 'prose-1', text: 'Step 1: rendering 3D hero frames.' },
+          {
+            kind: 'tool',
+            id: 'tc-1',
+            tool: {
+              id: 'tc-1',
+              label: 'Bash',
+              status: 'completed',
+              argsSummary: JSON.stringify({ command: 'node render.mjs' }),
+              resultSummary: JSON.stringify({ exitCode: 0 }),
+            },
+          },
+          { kind: 'prose', id: 'prose-2', text: 'Step 2: encoding master MP4.' },
+        ],
+        text: 'Step 1: rendering 3D hero frames.Step 2: encoding master MP4.',
+      },
+    ];
+
+    await act(async () => {
+      root.render(<PublicPartsConversationView turns={turns} />);
+    });
+
+    const liveTurn = host.querySelector('[data-joy-live-turn="true"]')!;
+    const sequence = [
+      ...liveTurn.querySelectorAll(
+        '.joy-public-assistant-prose, [data-part-kind="inline-tool-step"]',
+      ),
+    ];
+    expect(sequence).toHaveLength(3);
+    expect(sequence[0]?.textContent).toContain('Step 1: rendering 3D hero frames.');
+    expect(sequence[1]?.getAttribute('data-part-kind')).toBe('inline-tool-step');
+    expect(sequence[1]?.textContent).toContain('Run');
+    expect(sequence[1]?.textContent).toContain('node render.mjs');
+    expect(sequence[2]?.textContent).toContain('Step 2: encoding master MP4.');
+  });
+
+  it('isolates 1-second timer ticks inside WorkingElapsedLabel without re-rendering parent and memoizes markdown/turn components (S2-ui)', async () => {
+    vi.useFakeTimers();
+    try {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = createRoot(host);
+      activeRoots.push({ root, host });
+
+      let parentRenders = 0;
+      const startedAtMs = Date.now();
+
+      function ParentProbe() {
+        parentRenders += 1;
+        return (
+          <div data-testid="parent-probe">
+            <WorkingElapsedLabel startedAtMs={startedAtMs} />
+          </div>
+        );
+      }
+
+      await act(async () => {
+        root.render(<ParentProbe />);
+      });
+      expect(parentRenders).toBe(1);
+      expect(host.querySelector('.joy-public-elapsed')?.textContent).toBe('0:00');
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(host.querySelector('.joy-public-elapsed')?.textContent).toBe('0:05');
+      // Parent MUST NOT have re-rendered during 5 seconds of 1 Hz ticks!
+      expect(parentRenders).toBe(1);
+
+      const memoSymbol = Symbol.for('react.memo');
+      expect((InlinePublicAssistantTurn as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+        memoSymbol,
+      );
+      expect((JoyCodeMarkdown as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
+      expect((JoyCodeInlineText as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders compact export attachment card calling window.joyDesktop.acpRevealExport and renders empty-reply fallback summary', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    activeRoots.push({ root, host });
+
+    const revealSpy = vi.fn().mockResolvedValue({ ok: true });
+    const prevDesktop = (window as unknown as { joyDesktop?: unknown }).joyDesktop;
+    (window as unknown as { joyDesktop?: unknown }).joyDesktop = {
+      channels: [],
+      invoke: vi.fn(),
+      acpRevealExport: revealSpy,
+    };
+
+    try {
+      const turns: PublicConversationTurn[] = [
+        {
+          id: 'a-empty-tools',
+          role: 'assistant',
+          isLive: false,
+          completedTools: [
+            { id: 't1', label: 'Bash', status: 'completed' },
+            { id: 't2', label: 'joy_edit', status: 'completed' },
+          ],
+        },
+        {
+          id: 'a-export-only',
+          role: 'assistant',
+          isLive: false,
+          completedTools: [{ id: 't3', label: 'joy_render', status: 'completed' }],
+          exports: [
+            {
+              exportId: 'exp_reel_01',
+              fileName: 'project15-v123-final.mp4',
+              bytes: 19_293_798,
+              durationSec: 22,
+              width: 1080,
+              height: 1920,
+              fps: 30,
+            },
+          ],
+        },
+      ];
+
+      await act(async () => {
+        root.render(<PublicPartsConversationView turns={turns} />);
+      });
+
+      const renderedTurns = host.querySelectorAll('[data-testid="joy-public-turn"]');
+      expect(renderedTurns).toHaveLength(2);
+      expect(
+        renderedTurns[0]?.querySelector('[data-part-kind="empty-reply-fallback"]')?.textContent,
+      ).toBe('Completed 2 actions (no additional text reply).');
+      expect(
+        renderedTurns[1]?.querySelector('[data-part-kind="empty-reply-fallback"]')?.textContent,
+      ).toContain('Export ready: project15-v123-final.mp4');
+
+      const card = renderedTurns[1]?.querySelector('[data-testid="joy-export-attachment-card"]');
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain('project15-v123-final.mp4');
+      expect(card?.textContent).toContain('0:22 · 1080×1920 · 18.4 MB');
+
+      const revealBtn = card?.querySelector<HTMLButtonElement>(
+        'button.joy-public-export-reveal-btn',
+      );
+      expect(revealBtn?.textContent).toBe('Show in Folder');
+      await act(async () => {
+        revealBtn!.click();
+      });
+      expect(revealSpy).toHaveBeenCalledWith('exp_reel_01');
+    } finally {
+      if (prevDesktop === undefined) {
+        delete (window as unknown as { joyDesktop?: unknown }).joyDesktop;
+      } else {
+        (window as unknown as { joyDesktop?: unknown }).joyDesktop = prevDesktop;
+      }
+    }
   });
 });

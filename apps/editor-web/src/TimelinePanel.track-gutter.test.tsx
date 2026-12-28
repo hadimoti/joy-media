@@ -31,6 +31,11 @@ import {
 // is an asset import to the bundler, not a path on disk.
 const appCssName = './app.css';
 const appCss = readFileSync(fileURLToPath(new URL(appCssName, import.meta.url)), 'utf8');
+const clipChromeCssName = './timeline-clip-chrome.css';
+const clipChromeCss = readFileSync(
+  fileURLToPath(new URL(clipChromeCssName, import.meta.url)),
+  'utf8',
+);
 
 /** The body of the last top-level rule whose selector list is exactly `selector`. */
 function ruleBody(selector: string): string {
@@ -408,21 +413,24 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(controls).not.toMatch(/position:\s*absolute;|pointer-events:\s*none;/);
   });
 
-  it('shows the default code once and preserves the full custom bidi name', async () => {
+  it('renders crisp video/audio SVG track icons without visible V1/A1/name text while preserving accessible labels', async () => {
     const custom = 'تدوین — A very long custom track name';
     const mounted = await mount({ names: ['V1', custom] });
     const automatic = mounted.container.querySelector('[aria-label="V1 track"]')!;
-    expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('V1');
-    expect(automatic.querySelector('.timeline-track-identity-icon')).toBeNull();
+    expect(automatic.querySelector('.timeline-track-label')?.textContent).toBe('');
+    expect(automatic.querySelector('.timeline-track-family-icon svg')).not.toBeNull();
+    expect(automatic.querySelector('.timeline-track-label')?.getAttribute('title')).toBe('V1');
     expect(automatic.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
     const named = mounted.container.querySelector(`[aria-label="V2 ${custom} track"]`)!;
-    expect(named.querySelector('.track-name')?.textContent).toBe(custom);
-    expect(named.querySelector('.track-name')?.getAttribute('title')).toBe(custom);
-    expect(named.querySelector('.track-name')?.getAttribute('dir')).toBe('auto');
+    expect(named.querySelector('.timeline-track-label')?.textContent).toBe('');
+    expect(named.querySelector('.timeline-track-family-icon svg')).not.toBeNull();
+    expect(named.querySelector('.timeline-track-label')?.getAttribute('title')).toBe(
+      `V2 ${custom}`,
+    );
     await unmount(mounted);
   });
 
-  it('keeps V100 unshrunk and ellipsizes long Persian track names inside a center-aligned clipped label', async () => {
+  it('keeps the icon-only track label compact and center-aligned even with 100 tracks', async () => {
     const persianName = 'لایه گرافیکی خیلی طولانی برای عنوان فارسی تدوین در تایم‌لاین';
     const names = Array.from({ length: 100 }, (_, i) => (i === 99 ? persianName : undefined));
     const mounted = await mount({ trackCount: 100, names });
@@ -430,13 +438,8 @@ describe('Timeline track rows and the bottom of the panel', () => {
       `[aria-label="V100 ${persianName} track"]`,
     );
     expect(v100Row).not.toBeNull();
-    const code = v100Row!.querySelector<HTMLElement>('.track-code');
-    const name = v100Row!.querySelector<HTMLElement>('.track-name');
-    expect(code?.textContent).toBe('V100');
-    expect(code?.getAttribute('dir')).toBe('ltr');
-    expect(name?.textContent).toBe(persianName);
-    expect(name?.getAttribute('dir')).toBe('auto');
-    expect(name?.getAttribute('title')).toBe(persianName);
+    expect(v100Row!.querySelector('.timeline-track-label')?.textContent).toBe('');
+    expect(v100Row!.querySelector('.timeline-track-family-icon svg')).not.toBeNull();
     expect(v100Row!.querySelectorAll('.timeline-track-controls button')).toHaveLength(5);
 
     const labelRule = ruleBody('.timeline-track-label');
@@ -444,15 +447,8 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(labelRule).toMatch(/min-width:\s*0;/);
     expect(labelRule).toMatch(/overflow:\s*hidden;/);
 
-    const codeRule = ruleBody('.timeline-track-label .track-code');
-    expect(codeRule).toMatch(/flex:\s*none;/);
-    expect(codeRule).toMatch(/white-space:\s*nowrap;/);
-
-    const nameRule = ruleBody('.timeline-track-label .track-name');
-    expect(nameRule).toMatch(/min-width:\s*0;/);
-    expect(nameRule).toMatch(/overflow:\s*hidden;/);
-    expect(nameRule).toMatch(/text-overflow:\s*ellipsis;/);
-    expect(nameRule).toMatch(/white-space:\s*nowrap;/);
+    const familyIconRule = ruleBody('.timeline-track-family-icon');
+    expect(familyIconRule).toMatch(/flex:\s*none;/);
 
     await unmount(mounted);
   });
@@ -494,5 +490,89 @@ describe('Timeline track rows and the bottom of the panel', () => {
     expect(appCss).toMatch(
       /\.timeline-gutter-resizer:hover::after,\s*\.timeline-gutter-resizer:focus-visible:not\(\[data-joy-pointer-focus\]\)::after,\s*\.timeline-gutter-resizer\.is-dragging::after\s*\{\s*background:\s*var\(--joy-accent\);/,
     );
+  });
+
+  it('seals the #262626 gutter with a permanent 1px vertical seam, non-inheriting --timeline-scroll-left, uniform 0px row gaps, video-only default color dots, and gutter-inset scrollbar', async () => {
+    expect(appCss).toMatch(/@property\s+--timeline-scroll-left\s*\{[\s\S]*?inherits:\s*false;/u);
+
+    const scopeTokens = ruleBody('.timeline-panel,\n.dual-time');
+    expect(scopeTokens).toMatch(/--timeline-gutter-bg:\s*var\(--joy-bg-panel\);/);
+    expect(scopeTokens).toMatch(/--timeline-lane-bg:\s*var\(--joy-bg-panel\);/);
+    expect(scopeTokens).not.toContain('#202020');
+
+    const seam = ruleBody('.timeline-tracks-frame::after');
+    expect(seam).toMatch(/position:\s*absolute;/);
+    expect(seam).toMatch(/top:\s*0;/);
+    expect(seam).toMatch(/bottom:\s*0;/);
+    expect(seam).toMatch(/left:\s*calc\(var\(--timeline-track-gutter-width\) - 1px\);/);
+    expect(seam).toMatch(/width:\s*1px;/);
+    expect(seam).toMatch(/background:\s*var\(--joy-border-strong\);/);
+    expect(seam).toMatch(/z-index:\s*15;/);
+
+    const inner = ruleBody('.timeline-tracks-inner');
+    expect(inner).toMatch(/gap:\s*0;/);
+    const audioFirst = ruleBody('.timeline-track--audio-first');
+    expect(audioFirst).toMatch(/margin-top:\s*0;/);
+
+    const lane = ruleBody('.timeline-lane');
+    expect(lane).toMatch(/z-index:\s*1;/);
+    expect(lane).toMatch(/isolation:\s*isolate;/);
+    expect(appCss).not.toContain('clip-path: inset(0 0 0 var(--timeline-scroll-left');
+
+    const propHeader = ruleBody('.timeline-property-lanes-header');
+    expect(propHeader).toMatch(/width:\s*var\(--timeline-track-gutter-width\);/);
+
+    expect(clipChromeCss).toMatch(
+      /\.timeline-clip\[data-clip-chrome-v116='true'\]\s+\.timeline-clip-name-sticky\s*\{[^}]*left:\s*calc\(var\(--timeline-track-gutter-width, 192px\) \+ 6px\);/u,
+    );
+    expect(clipChromeCss).toMatch(
+      /\.timeline-clip\[data-clip-chrome-v116='true'\]\s*\{[^}]*box-shadow:\s*none;/u,
+    );
+
+    const { timeline, visual } = buildTimelineElementsShowcase();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const noop = vi.fn();
+    await act(async () => {
+      root.render(
+        <TimelinePanel
+          project={timeline}
+          elementKinds={readTimelineElementKindMap(visual)}
+          playheadUs={0}
+          playing={false}
+          selectedIds={[]}
+          viewport={{ originUs: 0, pixelsPerSecond: 20 }}
+          onViewportChange={noop}
+          autoFit={false}
+          onAutoFitChange={noop}
+          onTogglePlayback={noop}
+          onSeek={noop}
+          onToggleSelection={noop}
+          onClearSelection={noop}
+          onDispatch={noop}
+        />,
+      );
+    });
+    const scroller = container.querySelector<HTMLElement>('.timeline-tracks')!;
+    expect(scroller.getAttribute('data-overlay-scrollbar-inset-left')).toBe('192');
+
+    // Visual tracks carry their clip-type --track-dot-default and VideoIcon, while Audio tracks use beamed eighth-note MusicNoteIcon and default to neutral gray.
+    const visualTrack = container.querySelector<HTMLElement>(
+      '.timeline-track[data-track-family="visual"]:not(.timeline-runway)',
+    )!;
+    const visualDot = visualTrack.querySelector<HTMLElement>('.timeline-track-color-trigger-dot')!;
+    expect(visualDot.style.getPropertyValue('--track-dot-default')).not.toBe('');
+
+    const audioTrack = container.querySelector<HTMLElement>(
+      '.timeline-track[data-track-family="audio"]:not(.timeline-runway)',
+    )!;
+    const audioDot = audioTrack.querySelector<HTMLElement>('.timeline-track-color-trigger-dot')!;
+    expect(audioDot.style.getPropertyValue('--track-dot-default')).toBe('');
+    // MusicNoteIcon draws two notehead circles (distinct from SpeakerOnIcon cone path on Mute button).
+    expect(audioTrack.querySelectorAll('.timeline-track-family-icon svg circle')).toHaveLength(2);
+
+    await act(async () => root.unmount());
+    container.remove();
   });
 });

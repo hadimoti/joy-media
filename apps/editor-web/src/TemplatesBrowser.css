@@ -5,8 +5,8 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: #151517;
-  color: #f4f4f5;
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
 }
 
 .templates-browser-header {
@@ -28,10 +28,10 @@
   min-width: 0;
   height: 26px;
   padding: 0 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--joy-border-input);
   border-radius: 5px;
-  background: #000000;
-  color: #f4f4f5;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
   font-size: 12px;
   box-sizing: border-box;
 }
@@ -40,17 +40,17 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--joy-border-input);
   border-radius: 5px;
-  background: #000000;
-  color: rgba(244, 244, 245, 0.7);
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   cursor: pointer;
   flex: none;
 }
 
 .templates-browser-fav-toggle[aria-pressed='true'] {
-  border-color: var(--joy-accent, #e9b949);
-  color: var(--joy-accent, #e9b949);
+  border-color: var(--joy-accent);
+  color: var(--joy-accent);
 }
 
 .templates-browser-viewport {
@@ -69,9 +69,9 @@
 .templates-browser-card {
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--joy-border-subtle);
   border-radius: 6px;
-  background: #141416;
+  background: var(--joy-bg-elevated);
   overflow: hidden;
   min-width: 0;
 }
@@ -82,8 +82,8 @@
   aspect-ratio: 16 / 9;
   padding: 0;
   border: 0;
-  background: #0d0e11;
-  color: #f4f4f5;
+  background: var(--joy-bg-deep);
+  color: var(--joy-text);
   cursor: pointer;
   overflow: hidden;
 }
@@ -133,10 +133,10 @@
 .templates-browser-action-btn {
   height: 20px;
   padding: 0 5px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--joy-border-input);
   border-radius: 4px;
-  background: #000000;
-  color: #f4f4f5;
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   cursor: pointer;
 }
@@ -145,6 +145,6 @@
 .templates-browser-fav-toggle:focus-visible:not([data-joy-pointer-focus]),
 .templates-browser-preview-btn:focus-visible:not([data-joy-pointer-focus]),
 .templates-browser-action-btn:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 2px solid var(--joy-accent, #e9b949);
+  outline: 2px solid var(--joy-accent);
   outline-offset: 1px;
 }

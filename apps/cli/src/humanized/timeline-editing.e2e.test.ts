@@ -1131,7 +1131,7 @@ describe('KIT-03-T2 headless CLI recipe smoke test', () => {
     const probed = JSON.parse(ffprobeJson) as {
       streams: Array<{ codec_name: string; width: number; height: number; nb_frames: string }>;
     };
-    expect(probed.streams[0]).toMatchObject({ codec_name: 'h264', nb_frames: '4' });
+    expect(probed.streams[0]).toMatchObject({ codec_name: 'h264', nb_frames: '60' });
 
     const insertUndone = expectOk(
       await sb.run([

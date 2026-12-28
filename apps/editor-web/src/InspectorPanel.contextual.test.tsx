@@ -153,6 +153,7 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
 
     const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(['Edit', 'Color']);
+    expect(tabs.every((t) => t.querySelector('.inspector-mode-pill-icon svg') !== null)).toBe(true);
 
     // All accordions start closed by default in contextual shell mode.
     const transformToggle = container.querySelector<HTMLButtonElement>(
@@ -401,5 +402,95 @@ describe('Inspector contextual Edit/Color shell & black rows (4B-01 / 4B-02)', (
     expect(container.querySelector('#insp-gain')).toBeNull();
     const headings = [...container.querySelectorAll('h3')].map((h) => h.textContent?.trim());
     expect(headings).not.toContain('Audio');
+  });
+
+  it('trims duration on text clips without changing playback rate and uses human clip titles in Speed & Time toasts (BUG-P11-JC-21, BUG-P11-JC-23)', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const speedCalls: Array<{ readonly change: unknown; readonly label: string }> = [];
+    const textObj = {
+      ...CLIP_OBJ,
+      id: 'text-clean-title-my1f7q06-vnxel',
+      kind: 'text',
+      text: 'You are not that candle.',
+    } as unknown as VisualObjectV1;
+
+    // 1. Text clip: changing Duration (s) must emit { durationUs } (NOT { rate }), hide speed multiplier/presets, and use human clip label.
+    await act(async () => {
+      root!.render(
+        <InspectorPanel
+          object={textObj}
+          selectedClipId="clip-text-clean-title-my1f7q06-vnxel"
+          selectedName="You are not that candle."
+          selectedKind="Text"
+          selectedTrackName="V3"
+          project={makeProject()}
+          clipSpeed={{ rate: 1, supportsReverse: false, durationUs: 5_000_000 }}
+          onSpeedChange={(change, label) => speedCalls.push({ change, label })}
+          allObjects={{ [textObj.id]: textObj }}
+          playheadUs={0}
+          onSetStatic={() => undefined}
+          onDispatch={() => undefined}
+        />,
+      );
+    });
+
+    const speedToggle = [
+      ...container.querySelectorAll<HTMLButtonElement>('.inspector-section-toggle'),
+    ].find((btn) => btn.textContent?.includes('Speed & Time'));
+    expect(speedToggle).toBeDefined();
+    // Text clips must NOT display a playback speed multiplier prefix like "1× · " in Speed & Time summary.
+    expect(speedToggle?.textContent).toContain('5.00s');
+    expect(speedToggle?.textContent).not.toContain('1×');
+
+    await act(async () => speedToggle?.click());
+    // Text clips must NOT expose speed presets or playback rate sliders.
+    expect(container.querySelector('[aria-label="Speed presets"]')).toBeNull();
+    const durationInput = container.querySelector<HTMLInputElement>(
+      '.inspector-speed-duration input',
+    )!;
+    expect(durationInput).not.toBeNull();
+    await act(async () => {
+      durationInput.focus();
+      durationInput.value = '2.2';
+      durationInput.blur();
+    });
+    expect(speedCalls).toHaveLength(1);
+    expect(speedCalls[0]!.change).toEqual({ durationUs: 2_200_000 });
+    expect(speedCalls[0]!.label).toContain('You are not that candle.');
+    expect(speedCalls[0]!.label).not.toContain('clip-text-clean-title-my1f7q06-vnxel');
+
+    // 2. Video clip: speed preset change emits { rate } with human clip title (BUG-P11-JC-23), never raw internal clipId.
+    speedCalls.length = 0;
+    await act(async () => {
+      root!.render(
+        <InspectorPanel
+          object={CLIP_OBJ}
+          selectedClipId="clip-video-raw-internal-id-99"
+          selectedName="Hero Candle"
+          selectedKind="Video"
+          selectedTrackName="V1"
+          project={makeProject()}
+          clipSpeed={{ rate: 1, supportsReverse: true, durationUs: 4_000_000 }}
+          onSpeedChange={(change, label) => speedCalls.push({ change, label })}
+          allObjects={{ [CLIP_OBJ.id]: CLIP_OBJ }}
+          playheadUs={0}
+          onSetStatic={() => undefined}
+          onDispatch={() => undefined}
+        />,
+      );
+    });
+
+    const preset15 = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Set speed to 1.5×"]',
+    );
+    expect(preset15).not.toBeNull();
+    await act(async () => preset15?.click());
+    expect(speedCalls).toHaveLength(1);
+    expect(speedCalls[0]!.change).toEqual({ rate: 1.5 });
+    expect(speedCalls[0]!.label).toBe('Speed Hero Candle → 1.5×');
+    expect(speedCalls[0]!.label).not.toContain('clip-video-raw-internal-id-99');
   });
 });

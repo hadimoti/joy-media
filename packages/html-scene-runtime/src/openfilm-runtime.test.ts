@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
 import {
   generateOpenFilmOfflineCsp,
@@ -261,6 +261,76 @@ describe('WP-2.1 manifest, offline CSP, and browser-safe boundary', () => {
         const libRes = await fetch(`${server.url}/__joy/libs/three.module.js`);
         expect(libRes.status).toBe(200);
       }
+
+      // Built-in offline /__joy/libs/beat-reactive.js virtual mount + aliases
+      for (const mountPath of [
+        '/__joy/libs/beat-reactive.js',
+        '/__joy/libs/beat-reactive.mjs',
+        '/__joy/libs/beat-reactive/index.js',
+      ]) {
+        const resolved = resolveJoyVirtualAsset(mountPath);
+        expect(resolved).not.toBeNull();
+        expect(resolved?.contentType).toBe('text/javascript; charset=utf-8');
+
+        const beatRes = await fetch(`${server.url}${mountPath}`);
+        expect(beatRes.status).toBe(200);
+        expect(beatRes.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+        expect(beatRes.headers.get('content-security-policy')).toContain(
+          "connect-src 'self' data: blob:",
+        );
+        const body = await beatRes.text();
+        expect(body).toContain('export function sampleBeatReaction');
+        expect(body).toContain('export function beatTimesUsToSeconds');
+      }
+
+      // Traversal paths under /__joy/libs/ are rejected
+      expect(resolveJoyVirtualAsset('/__joy/libs/../beat-reactive.js')).toBeNull();
+      expect(resolveJoyVirtualAsset('/__joy/libs/beat-reactive/..\\index.js')).toBeNull();
+
+      // Requesting beat-reactive mounts must not add any entry to getMissedAssets()
+      expect(server.getMissedAssets()).toEqual(['missing-texture.png']);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('serves /__joy/libs/beat-reactive.js with zero missedAssets and respects extraLibFiles precedence', async () => {
+    const customOverridePath = join(SRC_DIR, 'index.ts');
+    const overridden = resolveJoyVirtualAsset('/__joy/libs/beat-reactive.js', {
+      extraLibFiles: { 'beat-reactive.js': customOverridePath },
+    });
+    expect(overridden?.filePath).toBe(customOverridePath);
+
+    const server = await createOpenFilmSceneServer({
+      sceneId: 'beat-reactive-mount-scene',
+      entryPath: 'index.html',
+      inlineFiles: {
+        'index.html': '<!doctype html><html><head></head><body></body></html>',
+      },
+    });
+    try {
+      const res = await fetch(`${server.url}/__joy/libs/beat-reactive.js`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-security-policy')).toContain(
+        "connect-src 'self' data: blob:",
+      );
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      const code = await res.text();
+      const dataUrl = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`;
+      const mod = (await import(dataUrl)) as {
+        sampleBeatReaction: (
+          t: number,
+          cues: number[],
+          opts?: { unit?: 'sec' | 'us' },
+        ) => {
+          pulse: number;
+          beatIndex: number;
+        };
+      };
+      const sample = mod.sampleBeatReaction(0.5, [500_000, 1_000_000], { unit: 'us' });
+      expect(sample.beatIndex).toBe(0);
+      expect(sample.pulse).toBeCloseTo(1, 10);
+      expect(server.getMissedAssets()).toEqual([]);
     } finally {
       await server.close();
     }
@@ -553,6 +623,103 @@ describe('WP-2.3 prepareInOrder sequencing, Windows < 1 GiB commit throttling, a
     expect(caughtError).toBeInstanceOf(BrowserMemoryError);
     expect(memoryExceeded(fakeBrowser)).toBe(256);
     expect(memoryError(fakeBrowser)).toBeInstanceOf(BrowserMemoryError);
+  });
+
+  it('single-flights concurrent chromium.launch calls and closes browser/page if disposed mid-open', async () => {
+    const { chromium } = await import('playwright-core');
+    const { FilmPage } = await import('./vendor/openfilm/host.js');
+
+    let resolveLaunch!: (browser: Awaited<ReturnType<typeof chromium.launch>>) => void;
+    let closeCount = 0;
+    const fakeBrowser = {
+      isConnected: () => true,
+      on: () => undefined,
+      close: async () => {
+        closeCount += 1;
+      },
+    } as unknown as Awaited<ReturnType<typeof chromium.launch>>;
+    const launchSpy = vi.spyOn(chromium, 'launch').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLaunch = resolve;
+        }) as ReturnType<typeof chromium.launch>,
+    );
+
+    let activeOpens = 0;
+    let peakOpens = 0;
+    let pageCloseCount = 0;
+    const openSpy = vi.spyOn(FilmPage, 'open').mockImplementation(async () => {
+      activeOpens += 1;
+      peakOpens = Math.max(peakOpens, activeOpens);
+      await new Promise((r) => setTimeout(r, 10));
+      activeOpens -= 1;
+      return {
+        glContextCount: async () => 0,
+        seek: async () => ({ orphanedOverrideSelectors: [] }),
+        capture: async () => Buffer.from([]),
+        collectDiagnostics: () => ({ consoleErrors: [], missingAssets: [] }),
+        close: async () => {
+          pageCloseCount += 1;
+        },
+      } as unknown as InstanceType<typeof FilmPage>;
+    });
+
+    try {
+      const driver = createParallelChromiumSceneDriver({
+        executablePath: process.execPath,
+        maxWorkers: 4,
+        readWindowsMemory: () => ({ free: 8 * 2 ** 30, commit: 8 * 2 ** 30 }),
+        readBrowserMemoryMb: async () => [10],
+      });
+      const req = (i: number) => ({
+        sceneId: `s-${i}`,
+        entryUrl: `http://127.0.0.1:12345/scene-${i}.html`,
+        width: 4,
+        height: 4,
+        frameIndex: i,
+        timeSeconds: 0,
+        transparentBackground: true,
+      });
+
+      const pending = [0, 1, 2, 3].map((i) => driver.renderFrame(req(i)).catch((e) => e));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+
+      resolveLaunch(fakeBrowser);
+      await Promise.all(pending);
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+      expect(openSpy).toHaveBeenCalledTimes(4);
+      expect(peakOpens).toBeGreaterThanOrEqual(2);
+      await driver.dispose();
+      expect(closeCount).toBe(1);
+      expect(pageCloseCount).toBe(4);
+
+      // Verify disposing while chromium.launch is in flight closes the browser immediately
+      closeCount = 0;
+      launchSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLaunch = resolve;
+          }) as ReturnType<typeof chromium.launch>,
+      );
+      const driver2 = createParallelChromiumSceneDriver({
+        executablePath: process.execPath,
+        maxWorkers: 2,
+        readWindowsMemory: () => ({ free: 8 * 2 ** 30, commit: 8 * 2 ** 30 }),
+        readBrowserMemoryMb: async () => [10],
+      });
+      const inflight = driver2.renderFrame(req(0)).catch((e) => e);
+      await new Promise((r) => setTimeout(r, 10));
+      const disposing = driver2.dispose();
+      resolveLaunch(fakeBrowser);
+      const outcome = await inflight;
+      await disposing;
+      expect(outcome).toBeInstanceOf(Error);
+      expect(closeCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      launchSpy.mockRestore();
+      openSpy.mockRestore();
+    }
   });
 });
 

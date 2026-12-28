@@ -1,5 +1,9 @@
+import { randomBytes } from 'node:crypto';
+import { createReadStream, lstatSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
 import type { IncomingMessage } from 'node:http';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import {
   ALLOWED_TELEGRAM_API_METHODS,
   isPositiveTelegramId,
@@ -24,6 +28,8 @@ const HTTPS_SCHEME = 'https:';
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 180_000;
+export const MAX_TELEGRAM_CAPTION_UTF16 = 1_024;
 
 export type TelegramBotErrorCode =
   | 'INVALID_TOKEN'
@@ -77,10 +83,46 @@ export interface TelegramHttpResponse {
 
 export type TelegramHttpTransport = (request: TelegramHttpRequest) => Promise<TelegramHttpResponse>;
 
+export interface TelegramMultipartField {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface TelegramMultipartFilePart {
+  readonly fieldName: 'video' | 'document';
+  readonly filePath: string;
+  readonly fileName: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+}
+
+export interface TelegramMultipartHttpRequest {
+  readonly url: string;
+  readonly method: 'POST';
+  readonly headers: Readonly<Record<string, string>>;
+  readonly boundary: string;
+  readonly fields: readonly TelegramMultipartField[];
+  readonly file: TelegramMultipartFilePart;
+  readonly contentLength: number;
+  /**
+   * Produces a fresh Node Readable stream of the multipart/form-data payload using
+   * `fs.createReadStream` for the file bytes (zero full-file RAM buffering).
+   */
+  readonly createBodyStream: () => Readable;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs: number;
+}
+
+export type TelegramMultipartTransport = (
+  request: TelegramMultipartHttpRequest,
+) => Promise<TelegramHttpResponse>;
+
 export interface TelegramBotClientOptions {
   readonly token: string;
   readonly transport?: TelegramHttpTransport;
+  readonly multipartTransport?: TelegramMultipartTransport;
   readonly requestTimeoutMs?: number;
+  readonly uploadTimeoutMs?: number;
 }
 
 export interface GetUpdatesOptions {
@@ -95,6 +137,32 @@ export interface SendMessageOptions {
   readonly text: string;
   readonly parseMode?: 'HTML' | 'MarkdownV2';
   readonly replyMarkup?: TelegramInlineKeyboardMarkup;
+  readonly signal?: AbortSignal;
+}
+
+export interface SendVideoStreamOptions {
+  readonly chatId: string;
+  readonly filePath: string;
+  readonly fileName?: string;
+  readonly contentType?: string;
+  readonly caption?: string;
+  readonly parseMode?: 'HTML' | 'MarkdownV2';
+  readonly width?: number;
+  readonly height?: number;
+  readonly durationSec?: number;
+  readonly supportsStreaming?: boolean;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface SendDocumentStreamOptions {
+  readonly chatId: string;
+  readonly filePath: string;
+  readonly fileName?: string;
+  readonly contentType?: string;
+  readonly caption?: string;
+  readonly parseMode?: 'HTML' | 'MarkdownV2';
+  readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }
 
@@ -125,6 +193,8 @@ export interface TelegramBotClient {
   getWebhookInfo(signal?: AbortSignal): Promise<TelegramWebhookInfo>;
   getUpdates(options?: GetUpdatesOptions): Promise<readonly TelegramUpdate[]>;
   sendMessage(options: SendMessageOptions): Promise<TelegramSentMessage>;
+  sendVideoStream?(options: SendVideoStreamOptions): Promise<TelegramSentMessage>;
+  sendDocumentStream?(options: SendDocumentStreamOptions): Promise<TelegramSentMessage>;
   editMessageText?(options: EditMessageTextOptions): Promise<TelegramSentMessage>;
   sendChatAction?(options: SendChatActionOptions): Promise<boolean>;
   answerCallbackQuery(options: AnswerCallbackQueryOptions): Promise<boolean>;
@@ -274,6 +344,248 @@ export function defaultTelegramHttpsTransport(
 
     req.write(bodyBuffer);
     req.end();
+  });
+}
+
+function sanitizeMultipartFilename(rawName: string, fallback: string): string {
+  const leaf = rawName.split(/[\\/]/).pop() ?? '';
+  let out = '';
+  for (let i = 0; i < leaf.length; i += 1) {
+    const ch = leaf[i]!;
+    const code = leaf.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) continue;
+    if (ch === '"' || ch === '\\' || ch === '/' || ch === ';') continue;
+    out += ch;
+  }
+  const trimmed = out.trim();
+  if (trimmed.length === 0 || trimmed === '.' || trimmed === '..') return fallback;
+  return trimmed.slice(0, 180);
+}
+
+function sanitizeMultipartContentType(rawType: string | undefined, fallback: string): string {
+  const trimmed = (rawType ?? '').trim();
+  if (/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+function sanitizeTelegramCaption(
+  rawCaption: string | undefined,
+  token: string,
+): string | undefined {
+  if (typeof rawCaption !== 'string') return undefined;
+  let cleaned = '';
+  for (let i = 0; i < rawCaption.length; i += 1) {
+    const code = rawCaption.charCodeAt(i);
+    if (code === 0) continue;
+    cleaned += rawCaption[i]!;
+  }
+  const scrubbed = stripTelegramSecrets(cleaned.trim(), [token]);
+  if (scrubbed.length === 0) return undefined;
+  if (scrubbed.length <= MAX_TELEGRAM_CAPTION_UTF16) return scrubbed;
+  let end = MAX_TELEGRAM_CAPTION_UTF16;
+  const lastCode = scrubbed.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return scrubbed.slice(0, end);
+}
+
+function buildMultipartFraming(
+  boundary: string,
+  fields: readonly TelegramMultipartField[],
+  file: TelegramMultipartFilePart,
+): {
+  readonly prefix: Buffer;
+  readonly suffix: Buffer;
+  readonly contentLength: number;
+} {
+  const parts: string[] = [];
+  for (const field of fields) {
+    parts.push(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${field.name}"\r\n\r\n` +
+        `${field.value}\r\n`,
+    );
+  }
+  parts.push(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="${file.fieldName}"; filename="${file.fileName}"\r\n` +
+      `Content-Type: ${file.contentType}\r\n\r\n`,
+  );
+  const prefix = Buffer.from(parts.join(''), 'utf8');
+  const suffix = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+  return {
+    prefix,
+    suffix,
+    contentLength: prefix.byteLength + file.sizeBytes + suffix.byteLength,
+  };
+}
+
+function createMultipartFileBodyStream(
+  prefix: Buffer,
+  file: TelegramMultipartFilePart,
+  suffix: Buffer,
+): Readable {
+  async function* generateChunks(): AsyncGenerator<Buffer> {
+    yield prefix;
+    if (file.sizeBytes > 0) {
+      const fileStream = createReadStream(file.filePath, {
+        start: 0,
+        end: file.sizeBytes - 1,
+        highWaterMark: 64 * 1024,
+      });
+      let streamedBytes = 0;
+      try {
+        for await (const chunk of fileStream) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          streamedBytes += buf.byteLength;
+          yield buf;
+        }
+        if (streamedBytes !== file.sizeBytes) {
+          throw new Error('Source file changed size during streaming upload.');
+        }
+      } finally {
+        fileStream.destroy();
+      }
+    }
+    yield suffix;
+  }
+
+  return Readable.from(generateChunks());
+}
+
+/**
+ * Default streaming HTTPS multipart transport strictly restricted to `api.telegram.org:443`,
+ * `agent: false`, no redirects, 180s upload timeout, and zero full-file RAM buffering.
+ */
+export function defaultTelegramMultipartHttpsTransport(
+  request: TelegramMultipartHttpRequest,
+): Promise<TelegramHttpResponse> {
+  const target = new URL(request.url);
+  assertStrictTelegramTarget(target);
+
+  return new Promise<TelegramHttpResponse>((resolve, reject) => {
+    const headers: Record<string, string> = {
+      ...request.headers,
+      'content-length': String(request.contentLength),
+    };
+
+    let activeReply: IncomingMessage | undefined;
+    let bodyStream: Readable | undefined;
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (request.signal !== undefined) {
+        request.signal.removeEventListener('abort', onAbort);
+      }
+      fn();
+    };
+
+    const req = httpsRequest(
+      {
+        protocol: HTTPS_SCHEME,
+        hostname: TELEGRAM_API_HOST,
+        port: 443,
+        path: `${target.pathname}${target.search}`,
+        method: request.method,
+        headers,
+        servername: TELEGRAM_API_HOST,
+        agent: false,
+      },
+      (reply) => {
+        activeReply = reply;
+        const status = reply.statusCode ?? 0;
+        const responseHeaders: Record<string, string | undefined> = {};
+        for (const [k, v] of Object.entries(reply.headers)) {
+          responseHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
+        }
+        if (REDIRECT_STATUSES.has(status)) {
+          reply.resume();
+          finish(() => resolve({ status, headers: responseHeaders, body: '' }));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        reply.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes > MAX_RESPONSE_BYTES) {
+            reply.destroy(new Error('Response body exceeded maximum allowed size.'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        reply.on('end', () => {
+          finish(() =>
+            resolve({
+              status,
+              headers: responseHeaders,
+              body: Buffer.concat(chunks).toString('utf8'),
+            }),
+          );
+        });
+        reply.on('error', (error) => {
+          finish(() => reject(error));
+        });
+      },
+    );
+
+    const onAbort = (): void => {
+      const reason =
+        request.signal?.reason instanceof Error
+          ? request.signal.reason
+          : new DOMException('The operation was aborted.', 'AbortError');
+      bodyStream?.destroy(reason);
+      activeReply?.destroy(reason);
+      req.destroy(reason);
+      finish(() => reject(reason));
+    };
+
+    const timer = setTimeout(() => {
+      const timeoutError = new Error('Telegram Bot API upload timed out.');
+      bodyStream?.destroy(timeoutError);
+      activeReply?.destroy(timeoutError);
+      req.destroy(timeoutError);
+      finish(() => reject(timeoutError));
+    }, request.timeoutMs);
+
+    req.setTimeout(request.timeoutMs, () => {
+      const timeoutError = new Error('Telegram Bot API upload socket timed out.');
+      bodyStream?.destroy(timeoutError);
+      activeReply?.destroy(timeoutError);
+      req.destroy(timeoutError);
+      finish(() => reject(timeoutError));
+    });
+
+    req.on('error', (error) => {
+      bodyStream?.destroy(error);
+      finish(() => reject(error));
+    });
+
+    if (request.signal !== undefined) {
+      if (request.signal.aborted) {
+        onAbort();
+        return;
+      }
+      request.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    try {
+      bodyStream = request.createBodyStream();
+    } catch (error) {
+      req.destroy(error instanceof Error ? error : new Error('Failed to open upload stream.'));
+      finish(() => reject(error));
+      return;
+    }
+
+    bodyStream.on('error', (error) => {
+      req.destroy(error);
+      finish(() => reject(error));
+    });
+    bodyStream.pipe(req);
   });
 }
 
@@ -431,44 +743,11 @@ export function createTelegramBotClient(options: TelegramBotClientOptions): Tele
     });
   }
   const transport = options.transport ?? defaultTelegramHttpsTransport;
+  const multipartTransport = options.multipartTransport ?? defaultTelegramMultipartHttpsTransport;
   const baseTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const baseUploadTimeoutMs = options.uploadTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
 
-  async function callApi(
-    method: TelegramApiMethod,
-    payload: Record<string, unknown>,
-    signal?: AbortSignal,
-    timeoutMs = baseTimeoutMs,
-  ): Promise<unknown> {
-    const url = buildBotApiUrl(token, method);
-    assertStrictTelegramTarget(url);
-
-    let response: TelegramHttpResponse;
-    try {
-      response = await transport({
-        url: url.toString(),
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: JSON.stringify(payload),
-        ...(signal !== undefined ? { signal } : {}),
-        timeoutMs,
-      });
-    } catch (error) {
-      if (isAbortLikeError(error, signal)) {
-        throw new TelegramBotError({
-          code: 'ABORTED',
-          message: `Telegram ${method} request was aborted.`,
-        });
-      }
-      const rawMessage = error instanceof Error ? error.message : 'Network error';
-      throw new TelegramBotError({
-        code: 'NETWORK',
-        message: `Telegram ${method} request failed: ${sanitizeErrorMessage(rawMessage, token)}`,
-      });
-    }
-
+  function parseApiEnvelope(method: TelegramApiMethod, response: TelegramHttpResponse): unknown {
     if (REDIRECT_STATUSES.has(response.status)) {
       throw new TelegramBotError({
         code: 'REDIRECT_REJECTED',
@@ -543,6 +822,154 @@ export function createTelegramBotClient(options: TelegramBotClientOptions): Tele
     }
 
     return envelope.result;
+  }
+
+  async function callApi(
+    method: TelegramApiMethod,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+    timeoutMs = baseTimeoutMs,
+  ): Promise<unknown> {
+    const url = buildBotApiUrl(token, method);
+    assertStrictTelegramTarget(url);
+
+    let response: TelegramHttpResponse;
+    try {
+      response = await transport({
+        url: url.toString(),
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        ...(signal !== undefined ? { signal } : {}),
+        timeoutMs,
+      });
+    } catch (error) {
+      if (isAbortLikeError(error, signal)) {
+        throw new TelegramBotError({
+          code: 'ABORTED',
+          message: `Telegram ${method} request was aborted.`,
+        });
+      }
+      const rawMessage = error instanceof Error ? error.message : 'Network error';
+      throw new TelegramBotError({
+        code: 'NETWORK',
+        message: `Telegram ${method} request failed: ${sanitizeErrorMessage(rawMessage, token)}`,
+      });
+    }
+
+    return parseApiEnvelope(method, response);
+  }
+
+  async function callMultipartApi(
+    method: 'sendVideo' | 'sendDocument',
+    fields: readonly TelegramMultipartField[],
+    fileInput: {
+      readonly fieldName: 'video' | 'document';
+      readonly filePath: string;
+      readonly fileName?: string;
+      readonly contentType?: string;
+      readonly fallbackFileName: string;
+      readonly fallbackContentType: string;
+    },
+    signal?: AbortSignal,
+    timeoutMs = baseUploadTimeoutMs,
+  ): Promise<TelegramSentMessage> {
+    const url = buildBotApiUrl(token, method);
+    assertStrictTelegramTarget(url);
+
+    if (typeof fileInput.filePath !== 'string' || fileInput.filePath.trim().length === 0) {
+      throw new TelegramBotError({
+        code: 'API_ERROR',
+        message: `Refused ${method} with empty file path.`,
+      });
+    }
+    let fileStat;
+    try {
+      fileStat = lstatSync(fileInput.filePath);
+    } catch {
+      throw new TelegramBotError({
+        code: 'API_ERROR',
+        message: `Refused ${method}: file is unavailable.`,
+      });
+    }
+    if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size <= 0) {
+      throw new TelegramBotError({
+        code: 'API_ERROR',
+        message: `Refused ${method}: target must be a non-empty regular file.`,
+      });
+    }
+
+    const boundary = `----JoyTelegramBoundary${randomBytes(16).toString('hex')}`;
+    const filePart: TelegramMultipartFilePart = {
+      fieldName: fileInput.fieldName,
+      filePath: fileInput.filePath,
+      fileName: sanitizeMultipartFilename(
+        fileInput.fileName ?? path.basename(fileInput.filePath),
+        fileInput.fallbackFileName,
+      ),
+      contentType: sanitizeMultipartContentType(
+        fileInput.contentType,
+        fileInput.fallbackContentType,
+      ),
+      sizeBytes: fileStat.size,
+    };
+    const framing = buildMultipartFraming(boundary, fields, filePart);
+
+    let response: TelegramHttpResponse;
+    try {
+      response = await multipartTransport({
+        url: url.toString(),
+        method: 'POST',
+        headers: {
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+          accept: 'application/json',
+        },
+        boundary,
+        fields,
+        file: filePart,
+        contentLength: framing.contentLength,
+        createBodyStream: () =>
+          createMultipartFileBodyStream(framing.prefix, filePart, framing.suffix),
+        ...(signal !== undefined ? { signal } : {}),
+        timeoutMs,
+      });
+    } catch (error) {
+      if (isAbortLikeError(error, signal)) {
+        throw new TelegramBotError({
+          code: 'ABORTED',
+          message: `Telegram ${method} upload was aborted.`,
+        });
+      }
+      const rawMessage = error instanceof Error ? error.message : 'Network error';
+      throw new TelegramBotError({
+        code: 'NETWORK',
+        message: `Telegram ${method} upload failed: ${sanitizeErrorMessage(rawMessage, token)}`,
+      });
+    }
+
+    const result = asRecord(parseApiEnvelope(method, response));
+    const chat = result ? parseTelegramChat(result.chat) : undefined;
+    if (
+      !result ||
+      typeof result.message_id !== 'number' ||
+      !Number.isSafeInteger(result.message_id) ||
+      typeof result.date !== 'number' ||
+      !Number.isSafeInteger(result.date) ||
+      !chat
+    ) {
+      throw new TelegramBotError({
+        code: 'INVALID_RESPONSE',
+        message: `Telegram ${method} returned invalid message receipt.`,
+      });
+    }
+    return {
+      messageId: result.message_id,
+      date: result.date,
+      chatId: chat.id,
+    };
   }
 
   return {
@@ -667,6 +1094,92 @@ export function createTelegramBotClient(options: TelegramBotClientOptions): Tele
         date: result.date,
         chatId: chat.id,
       };
+    },
+
+    async sendVideoStream(opts: SendVideoStreamOptions): Promise<TelegramSentMessage> {
+      if (!isPositiveTelegramId(opts.chatId)) {
+        throw new TelegramBotError({
+          code: 'API_ERROR',
+          message: 'Refused sendVideo to non-private or non-canonical chat ID.',
+        });
+      }
+      const fields: TelegramMultipartField[] = [
+        { name: 'chat_id', value: opts.chatId },
+        { name: 'supports_streaming', value: opts.supportsStreaming === false ? 'false' : 'true' },
+      ];
+      if (
+        typeof opts.width === 'number' &&
+        Number.isFinite(opts.width) &&
+        Math.round(opts.width) > 0
+      ) {
+        fields.push({ name: 'width', value: String(Math.round(opts.width)) });
+      }
+      if (
+        typeof opts.height === 'number' &&
+        Number.isFinite(opts.height) &&
+        Math.round(opts.height) > 0
+      ) {
+        fields.push({ name: 'height', value: String(Math.round(opts.height)) });
+      }
+      if (
+        typeof opts.durationSec === 'number' &&
+        Number.isFinite(opts.durationSec) &&
+        opts.durationSec > 0
+      ) {
+        fields.push({ name: 'duration', value: String(Math.max(1, Math.round(opts.durationSec))) });
+      }
+      const safeCaption = sanitizeTelegramCaption(opts.caption, token);
+      if (safeCaption !== undefined) {
+        fields.push({ name: 'caption', value: safeCaption });
+        if (opts.parseMode !== undefined) {
+          fields.push({ name: 'parse_mode', value: opts.parseMode });
+        }
+      }
+      return callMultipartApi(
+        'sendVideo',
+        fields,
+        {
+          fieldName: 'video',
+          filePath: opts.filePath,
+          ...(opts.fileName !== undefined ? { fileName: opts.fileName } : {}),
+          ...(opts.contentType !== undefined ? { contentType: opts.contentType } : {}),
+          fallbackFileName: 'export.mp4',
+          fallbackContentType: 'video/mp4',
+        },
+        opts.signal,
+        opts.timeoutMs ?? baseUploadTimeoutMs,
+      );
+    },
+
+    async sendDocumentStream(opts: SendDocumentStreamOptions): Promise<TelegramSentMessage> {
+      if (!isPositiveTelegramId(opts.chatId)) {
+        throw new TelegramBotError({
+          code: 'API_ERROR',
+          message: 'Refused sendDocument to non-private or non-canonical chat ID.',
+        });
+      }
+      const fields: TelegramMultipartField[] = [{ name: 'chat_id', value: opts.chatId }];
+      const safeCaption = sanitizeTelegramCaption(opts.caption, token);
+      if (safeCaption !== undefined) {
+        fields.push({ name: 'caption', value: safeCaption });
+        if (opts.parseMode !== undefined) {
+          fields.push({ name: 'parse_mode', value: opts.parseMode });
+        }
+      }
+      return callMultipartApi(
+        'sendDocument',
+        fields,
+        {
+          fieldName: 'document',
+          filePath: opts.filePath,
+          ...(opts.fileName !== undefined ? { fileName: opts.fileName } : {}),
+          ...(opts.contentType !== undefined ? { contentType: opts.contentType } : {}),
+          fallbackFileName: 'document.bin',
+          fallbackContentType: 'application/octet-stream',
+        },
+        opts.signal,
+        opts.timeoutMs ?? baseUploadTimeoutMs,
+      );
     },
 
     async editMessageText(opts: EditMessageTextOptions): Promise<TelegramSentMessage> {

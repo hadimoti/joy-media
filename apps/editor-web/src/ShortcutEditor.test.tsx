@@ -37,3 +37,49 @@ it('captures a binding, reports a conflict, and resets it using the dialog contr
   await act(async () => root.unmount());
   host.remove();
 });
+
+it('cancels active shortcut recording on Escape while letting idle Escape bubble to close the Keyboard Shortcuts modal (BUG-P11-JC-20)', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  let modalOpen = true;
+  const onWindowKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+    event.preventDefault();
+    modalOpen = false;
+  };
+  window.addEventListener('keydown', onWindowKeyDown);
+  try {
+    function Fixture() {
+      const [overrides, setOverrides] = useState<ShortcutOverrides>({});
+      return <ShortcutEditor overrides={overrides} onChange={setOverrides} />;
+    }
+    await act(async () => root.render(<Fixture />));
+    const change = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Change Split clip shortcut"]',
+    )!;
+
+    // 1. While recording a shortcut, Escape cancels recording and keeps the modal open.
+    await act(async () => change.click());
+    expect(change.textContent).toBe('Press keys…');
+    await act(async () => {
+      change.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(modalOpen).toBe(true);
+    expect(change.textContent).toBe('S');
+
+    // 2. When idle, Escape is NOT swallowed and closes the modal cleanly.
+    await act(async () => {
+      change.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(modalOpen).toBe(false);
+  } finally {
+    window.removeEventListener('keydown', onWindowKeyDown);
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

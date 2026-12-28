@@ -459,7 +459,7 @@ export function JoyCode3DViewer({
       preserveDrawingBuffer: true,
     });
     // The viewer matte belongs behind the transparent canvas, never in the PNG.
-    renderer.domElement.style.backgroundColor = '#151515';
+    renderer.domElement.style.backgroundColor = '#191919';
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -528,7 +528,7 @@ export function JoyCode3DViewer({
     dirLight.castShadow = true;
     scene.add(dirLight);
 
-    const grid = new THREE.GridHelper(10, 20, 0x555555, 0x2a2a2a);
+    const grid = new THREE.GridHelper(10, 20, 0x666666, 0x323232);
     scene.add(grid);
     editorHelpersRef.current.push(grid);
 

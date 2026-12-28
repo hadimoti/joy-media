@@ -287,7 +287,11 @@ export class WorkerRuntime {
       capabilities.push('mask.video');
     if (this.tools.mlDenoise && mlDenoiseRunnable()) capabilities.push('audio.ml-denoise');
     if (this.tools.aiBroker) capabilities.push('text.lm-studio');
-    if (this.tools.speech?.transcribe !== undefined) capabilities.push('speech.transcribe');
+    if (
+      this.tools.speech?.transcribe !== undefined ||
+      this.tools.speech?.transcribeFa !== undefined
+    )
+      capabilities.push('speech.transcribe');
     const synthesis = this.tools.speech?.synthesis ?? {};
     if (Object.keys(synthesis).length > 0) capabilities.push('speech.synthesize');
     for (const modelId of Object.keys(synthesis))

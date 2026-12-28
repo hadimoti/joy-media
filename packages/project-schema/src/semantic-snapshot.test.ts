@@ -278,6 +278,9 @@ describe('semantic-snapshot', () => {
       expect(snapshot.assets.length).toBe(3);
       expect(snapshot.assets.some((a) => a.kind === 'video')).toBe(true);
       expect(snapshot.assets.some((a) => a.kind === 'audio')).toBe(true);
+      const sceneElements = snapshot.scenes.flatMap((scene) => scene.elements);
+      expect(sceneElements.find((e) => e.id === 'audio-clip-1')?.kind).toBe('audio-clip');
+      expect(sceneElements.find((e) => e.id === 'video-clip-1')?.kind).toBe('video-clip');
     });
 
     // Test 3: Persian/RTL captions

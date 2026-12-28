@@ -92,13 +92,14 @@ export type JoyAgentProvider =
   'joy-hosted' | 'openrouter' | 'openai-compatible' | 'kilo' | 'custom';
 
 /** Real provider identity preserved independently of transport (6A-08). */
-export type JoyAgentProviderId = RegistryProviderId | 'openai-compatible' | 'custom';
+export type JoyAgentProviderId = RegistryProviderId | 'openai-compatible' | 'custom' | 'strata';
 export type JoyAgentReasoningEffort = AgentReasoningEffort;
 
 const ALL_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
   ...REGISTRY_PROVIDER_IDS,
   'openai-compatible',
   'custom',
+  'strata',
 ]);
 
 export function isJoyAgentProviderId(value: unknown): value is JoyAgentProviderId {
@@ -133,6 +134,10 @@ export interface ByokSessionConfig {
   readonly profileId: string;
   /** Real reasoning effort forwarded to provider adapters on real agent turns (6A-08). */
   readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
+  /** Optional detected context length for local bridge models (e.g. Strata). */
+  readonly contextLength?: number | undefined;
+  /** Optional model-advertised max output token cap (allows Strata to scale up to 32,768). */
+  readonly maxOutputTokens?: number | undefined;
   /** The agent slot the session runs in, when it runs in one. It stays on the main thread; the Worker never sees it. */
   readonly slot?: AgentSlotId | undefined;
 }
@@ -149,6 +154,8 @@ export interface ByokSessionStatus {
   readonly profileName?: string | undefined;
   readonly modelId: string;
   readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
+  readonly contextLength?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
   readonly capability: 'untested' | 'tool-loop' | 'plan-only' | 'incompatible';
   readonly message?: string;
   /** Why the connection stopped, when the provider named it: its usage limit was reached. */
@@ -226,6 +233,11 @@ export interface JoyAgentRunRequest {
   readonly contextWindowTokens?: number;
   /** Explicit 5-class permission policy enforced by the Worker tool loop. */
   readonly permissionPolicy?: JoyAgentPermissionPolicy;
+  /** Optional live local visual bridge egress metadata forwarded to `local-generation` permission checks. */
+  readonly localVisualTarget?: {
+    readonly isLanBridge?: boolean | undefined;
+    readonly dataLeavesDevice?: boolean | undefined;
+  };
   /** Optional bounded budget overrides clamped to `CEILING_JOY_AGENT_POLICY` in the Worker. */
   readonly budgetPolicy?: JoyAgentBudgetPolicyInput;
 }
@@ -453,6 +465,16 @@ function isSafeStatus(value: unknown): value is ByokSessionStatus {
     value.modelId.length <= 256 &&
     (value.reasoningEffort === undefined ||
       parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
+    (value.contextLength === undefined ||
+      (typeof value.contextLength === 'number' &&
+        Number.isSafeInteger(value.contextLength) &&
+        value.contextLength >= 1 &&
+        value.contextLength <= 4_000_000)) &&
+    (value.maxOutputTokens === undefined ||
+      (typeof value.maxOutputTokens === 'number' &&
+        Number.isSafeInteger(value.maxOutputTokens) &&
+        value.maxOutputTokens >= 1 &&
+        value.maxOutputTokens <= 131_072)) &&
     typeof value.capability === 'string' &&
     CAPABILITIES.has(value.capability) &&
     (value.message === undefined ||
@@ -465,6 +487,8 @@ function isSafeStatus(value: unknown): value is ByokSessionStatus {
       ...(value.providerId === undefined ? [] : ['providerId']),
       ...(value.profileName === undefined ? [] : ['profileName']),
       ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
+      ...(value.contextLength === undefined ? [] : ['contextLength']),
+      ...(value.maxOutputTokens === undefined ? [] : ['maxOutputTokens']),
       ...(value.message === undefined ? [] : ['message']),
       ...(value.reason === undefined ? [] : ['reason']),
     ])
@@ -510,6 +534,16 @@ function isSafeConfig(value: unknown): value is ByokSessionConfig {
     (value.profileName === undefined || isSafeProfileName(value.profileName)) &&
     (value.reasoningEffort === undefined ||
       parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
+    (value.contextLength === undefined ||
+      (typeof value.contextLength === 'number' &&
+        Number.isSafeInteger(value.contextLength) &&
+        value.contextLength >= 1 &&
+        value.contextLength <= 4_000_000)) &&
+    (value.maxOutputTokens === undefined ||
+      (typeof value.maxOutputTokens === 'number' &&
+        Number.isSafeInteger(value.maxOutputTokens) &&
+        value.maxOutputTokens >= 1 &&
+        value.maxOutputTokens <= 131_072)) &&
     typeof value.baseUrl === 'string' &&
     value.baseUrl.length > 0 &&
     value.baseUrl.length <= 2_048 &&
@@ -524,6 +558,8 @@ function isSafeConfig(value: unknown): value is ByokSessionConfig {
       ...(value.providerId === undefined ? [] : ['providerId']),
       ...(value.profileName === undefined ? [] : ['profileName']),
       ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
+      ...(value.contextLength === undefined ? [] : ['contextLength']),
+      ...(value.maxOutputTokens === undefined ? [] : ['maxOutputTokens']),
     ])
   );
 }
@@ -668,6 +704,18 @@ function isSafeSkillGuidanceText(value: unknown, maxBytes: number): value is str
     value.length > 0 &&
     new TextEncoder().encode(value).byteLength <= maxBytes &&
     !UNSAFE_CONTEXT_VALUE.test(value)
+  );
+}
+
+function isSafeLocalVisualTarget(value: unknown): value is {
+  readonly isLanBridge?: boolean | undefined;
+  readonly dataLeavesDevice?: boolean | undefined;
+} {
+  if (!isRecord(value)) return false;
+  return (
+    Object.keys(value).every((key) => key === 'isLanBridge' || key === 'dataLeavesDevice') &&
+    (value.isLanBridge === undefined || typeof value.isLanBridge === 'boolean') &&
+    (value.dataLeavesDevice === undefined || typeof value.dataLeavesDevice === 'boolean')
   );
 }
 
@@ -843,7 +891,7 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
       Number.isSafeInteger(request.runEpoch) &&
       request.runEpoch > 0 &&
       typeof request.prompt === 'string' &&
-      request.prompt.length <= 8_000 &&
+      request.prompt.length <= 64_000 &&
       (request.taskKind === undefined ||
         (typeof request.taskKind === 'string' && TASK_KINDS.has(request.taskKind))) &&
       (request.baseRevision === undefined ||
@@ -876,6 +924,8 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           request.contextWindowTokens <= 2_000_000)) &&
       (request.permissionPolicy === undefined ||
         isSafePermissionPolicy(request.permissionPolicy)) &&
+      (request.localVisualTarget === undefined ||
+        isSafeLocalVisualTarget(request.localVisualTarget)) &&
       (request.budgetPolicy === undefined || isSafeBudgetPolicyInput(request.budgetPolicy)) &&
       Object.keys(request).every((key) =>
         [
@@ -894,6 +944,7 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           'contextWindowTokens',
           'streamVersion',
           'permissionPolicy',
+          'localVisualTarget',
           'budgetPolicy',
         ].includes(key),
       )

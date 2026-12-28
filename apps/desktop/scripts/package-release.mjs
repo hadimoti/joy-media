@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
@@ -185,6 +185,11 @@ async function assembleUnpacked() {
     );
   }
 
+  const shippedSkillCompanionSubdirs = [
+    ['references', '.md'],
+    ['resources', '.json'],
+    ['scripts', '.mjs'],
+  ];
   for (const shippedSkill of [
     'joy-media-desktop',
     'joy-media-cli',
@@ -195,8 +200,36 @@ async function assembleUnpacked() {
     const destinationSkillDir = resolve(unpackedDir, 'skills', shippedSkill);
     await mkdir(destinationSkillDir, { recursive: true });
     for (const entry of await readdir(sourceSkillDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith('.md')) {
-        await cp(resolve(sourceSkillDir, entry.name), resolve(destinationSkillDir, entry.name));
+      if (!entry.name.endsWith('.md') || /\.test\./iu.test(entry.name)) continue;
+      const entryPath = resolve(sourceSkillDir, entry.name);
+      const entryStat = await lstat(entryPath);
+      if (entry.isSymbolicLink() || entryStat.isSymbolicLink() || !entryStat.isFile()) {
+        throw new Error(`Shipped skill file ${entryPath} must be a regular file (no symlinks).`);
+      }
+      await cp(entryPath, resolve(destinationSkillDir, entry.name));
+    }
+    for (const [subDirName, ext] of shippedSkillCompanionSubdirs) {
+      const sourceSubDir = resolve(sourceSkillDir, subDirName);
+      if (!existsSync(sourceSubDir)) continue;
+      const subStat = await lstat(sourceSubDir);
+      if (subStat.isSymbolicLink() || !subStat.isDirectory()) {
+        throw new Error(
+          `Shipped skill subdirectory ${sourceSubDir} must be a regular directory (no symlinks).`,
+        );
+      }
+      const destSubDir = resolve(destinationSkillDir, subDirName);
+      for (const entry of await readdir(sourceSubDir, { withFileTypes: true })) {
+        const entryPath = resolve(sourceSubDir, entry.name);
+        const entryStat = await lstat(entryPath);
+        if (entry.isSymbolicLink() || entryStat.isSymbolicLink()) {
+          throw new Error(`Symlink refused inside shipped skill subdirectory ${entryPath}.`);
+        }
+        if (!entry.name.endsWith(ext) || /\.test\./iu.test(entry.name)) continue;
+        if (!entryStat.isFile()) {
+          throw new Error(`Shipped skill file ${entryPath} must be a regular file (no symlinks).`);
+        }
+        await mkdir(destSubDir, { recursive: true });
+        await cp(entryPath, resolve(destSubDir, entry.name));
       }
     }
   }

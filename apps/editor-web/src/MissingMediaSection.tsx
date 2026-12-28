@@ -13,6 +13,7 @@ import {
 import {
   canExactRelink,
   canDifferentFile,
+  canFolderStreamReplace,
   requiresFolderRecovery,
   type MissingMediaEntry,
 } from './missing-media.js';
@@ -304,9 +305,10 @@ export function MissingMediaSection({
       return;
     const large =
       requiresFolderRecovery(entry) &&
-      supportsFolderStreamReplacement() &&
-      (file.size > MAX_RESTORE_BYTES ||
-        (typeof entry.record.bytes === 'number' && entry.record.bytes > MAX_RESTORE_BYTES));
+      (canFolderStreamReplace(entry) ||
+        (supportsFolderStreamReplacement() &&
+          (file.size > MAX_RESTORE_BYTES ||
+            (typeof entry.record.bytes === 'number' && entry.record.bytes > MAX_RESTORE_BYTES))));
     if (!large) {
       await override(entry, file.name || 'The chosen file', () =>
         host.useDifferentFile(entry, file),
@@ -636,11 +638,13 @@ export function MissingMediaSection({
                                       (supportsFolderStreamReplacement() ? '5 GiB' : '16 MiB') +
                                       ').'
                                     : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
-                                  : supportsFolderStreamRecovery()
-                                    ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview and exact restore).'
-                                    : supportsFolderStreamingPreview()
-                                      ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview, 16 MiB exact restore).'
-                                      : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).'
+                                  : canFolderStreamReplace(entry)
+                                    ? 'The original file is not stored in this project folder. Choose a file to relink or replace it.'
+                                    : supportsFolderStreamRecovery()
+                                      ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview and exact restore).'
+                                      : supportsFolderStreamingPreview()
+                                        ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview, 16 MiB exact restore).'
+                                        : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).'
                                 : STATE_TEXT[entry.state]}
                         </span>
                       )}
@@ -655,9 +659,32 @@ export function MissingMediaSection({
                         </span>
                       )}
                       {!canExactRelink(entry) ? (
-                        <span className="missing-media-state">
-                          Folder recovery is not available in this preview route.
-                        </span>
+                        canFolderStreamReplace(entry) ? (
+                          <label className="missing-media-relink is-subtle-accent">
+                            <FolderIcon />
+                            <span>Choose file…</span>
+                            <input
+                              type="file"
+                              className="sr-only"
+                              aria-label={`Choose replacement file for ${entry.record.displayName}`}
+                              onClick={(event) => {
+                                if (host.isEntryCurrent(entry)) return;
+                                event.preventDefault();
+                                setMessage(refusalText(entry.record.displayName, 'stale-entry'));
+                                void reload();
+                              }}
+                              onChange={(event) => {
+                                const file = event.currentTarget.files?.[0];
+                                event.currentTarget.value = '';
+                                void overrideWithFile(entry, file);
+                              }}
+                            />
+                          </label>
+                        ) : (
+                          <span className="missing-media-state">
+                            Folder recovery is not available in this preview route.
+                          </span>
+                        )
                       ) : (
                         <label className="missing-media-relink is-subtle-accent">
                           <FolderIcon />
@@ -689,6 +716,7 @@ export function MissingMediaSection({
                     </div>
                     {(warnings[entry.assetId] !== undefined ||
                       (canDifferentFile(entry) &&
+                        !canFolderStreamReplace(entry) &&
                         (entry.state === 'unverified' || entry.state === 'undeclared'))) && (
                       <div className="missing-media-warning" role="alert">
                         {warnings[entry.assetId] !== undefined && (

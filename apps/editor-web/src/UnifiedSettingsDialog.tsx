@@ -17,6 +17,7 @@ import {
   type DesktopStockProviderStatus,
 } from './desktop-client.js';
 import { LocalRuntimesSection } from './LocalRuntimesSection.js';
+import { LocalBridgesSection } from './LocalBridgesSection.js';
 import {
   PersonalProviderAccountPanel,
   type PersonalProviderAccountEntry,
@@ -75,6 +76,7 @@ export interface UnifiedSettingsDialogProps {
   readonly projectId?: string | undefined;
   readonly onRevealLibraryAsset?: ((libraryAssetId: string) => void) | undefined;
   readonly onPlaceOnTimeline?: ((libraryAssetId: string) => void) | undefined;
+  readonly onSlotsChanged?: (() => void) | undefined;
   readonly onClose: () => void;
 }
 
@@ -132,6 +134,7 @@ export function UnifiedSettingsDialog({
   projectId,
   onRevealLibraryAsset,
   onPlaceOnTimeline,
+  onSlotsChanged,
   onClose,
 }: UnifiedSettingsDialogProps) {
   const resolvedRoute = useMemo(
@@ -244,8 +247,19 @@ export function UnifiedSettingsDialog({
           reason: slot.reason,
         }));
 
+  const wasOpenRef = useRef(false);
+  const lastEntryRef = useRef(entry);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const opening = !wasOpenRef.current;
+    const entryChanged = lastEntryRef.current !== entry;
+    wasOpenRef.current = true;
+    lastEntryRef.current = entry;
+    if (!opening && !entryChanged) return;
     setActiveSection(resolvedRoute.section);
     setDraftPolicy(policy);
     const nextEffort = initialWorkhorse?.reasoningEffort ?? 'medium';
@@ -273,6 +287,7 @@ export function UnifiedSettingsDialog({
     setDraftSnap(draftStoreRef.current.snapshot());
   }, [
     open,
+    entry,
     resolvedRoute.section,
     policy,
     initialWorkhorse?.reasoningEffort,
@@ -609,6 +624,7 @@ export function UnifiedSettingsDialog({
                         projectId={projectId ?? 'active-editor-project'}
                         approvedRootId={libraryDirectory}
                         providers={livePersonalProviders}
+                        privacyMode={draftPolicy.privacyMode}
                         onRevealLibraryAsset={onRevealLibraryAsset}
                         onPlaceOnTimeline={onPlaceOnTimeline}
                       />
@@ -788,13 +804,39 @@ export function UnifiedSettingsDialog({
             )}
 
             {activeSection === 'local-runtimes' && (
-              <LocalRuntimesSection
-                authority={runtimeAuthority}
-                jobTracker={runtimeJobTracker}
-                focusedRuntimeId={resolvedRoute.runtimeId}
-                pendingTaskIntent={resolvedRoute.pendingTaskIntent}
-                onJobCancelled={onRuntimeJobCancelled}
-              />
+              <div className="unified-settings-section" data-settings-section="local-runtimes">
+                <div className="unified-settings-section-head">
+                  <h3>Local Models &amp; Runtimes</h3>
+                  <div className="unified-settings-head-actions">
+                    <span className="unified-settings-scope-badge">On-device &amp; LAN</span>
+                    <button
+                      type="button"
+                      className="button-secondary button-sm"
+                      data-testid="local-runtimes-jump-runway-kling"
+                      onClick={() => setActiveSection('ai-models')}
+                    >
+                      Runway &amp; Kling accounts
+                    </button>
+                  </div>
+                </div>
+                {resolvedRoute.pendingTaskIntent !== undefined && (
+                  <div
+                    className="unified-settings-intent-banner"
+                    data-pending-task-intent={resolvedRoute.pendingTaskIntent}
+                    dir="auto"
+                  >
+                    Pending task: {resolvedRoute.pendingTaskIntent}
+                  </div>
+                )}
+                <LocalBridgesSection onSlotsChanged={onSlotsChanged} />
+                <LocalRuntimesSection
+                  embedded
+                  authority={runtimeAuthority}
+                  jobTracker={runtimeJobTracker}
+                  focusedRuntimeId={resolvedRoute.runtimeId}
+                  onJobCancelled={onRuntimeJobCancelled}
+                />
+              </div>
             )}
 
             {activeSection === 'diagnostics' && (

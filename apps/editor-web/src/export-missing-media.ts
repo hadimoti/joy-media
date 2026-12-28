@@ -150,6 +150,35 @@ export function exportLacksVisualSource(
   return sourcedVisualClipCount === 0 && !hasHtmlScenes && missingClipCount === 0;
 }
 
+function hasLiveClipForAgentHtmlScene(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  object: VisualObjectV1,
+): boolean {
+  if (object.kind !== 'html-scene' || object.agentSceneId === undefined) return true;
+  const boundClipIds = new Set<string>();
+  const rawBindings = project.pluginData?.['joy.clipObjects'];
+  if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+    for (const [clipId, candidate] of Object.entries(rawBindings as Record<string, unknown>)) {
+      if (candidate === object.id) boundClipIds.add(clipId);
+    }
+  }
+  for (const item of project.universalTimeline?.items ?? []) {
+    if (item.source.kind === 'object' && item.source.id === object.id) {
+      boundClipIds.add(item.id.split(':object:')[0]!);
+    }
+  }
+  if (boundClipIds.size === 0) return false;
+  for (const comp of Object.values(timeline.compositions)) {
+    for (const track of comp.tracks) {
+      for (const clip of track.clips) {
+        if (boundClipIds.has(clip.id)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** The exact objects the export frame and scene capture may draw at this time. */
 export function exportVisibleObjectsAt(
   project: JoyProjectV1,
@@ -159,8 +188,18 @@ export function exportVisibleObjectsAt(
 ): readonly VisualObjectV1[] {
   const occurrences = timelineClipOccurrencesAt(timeline, timeUs, project);
   const bindings = seedVisibilityBindings(project, timeline);
-  return Object.values(project.visualObjects).filter((object) =>
-    isBoundObjectActive(project, object.id, timeUs, hiddenClipIds, timeline, occurrences, bindings),
+  return Object.values(project.visualObjects).filter(
+    (object) =>
+      hasLiveClipForAgentHtmlScene(project, timeline, object) &&
+      isBoundObjectActive(
+        project,
+        object.id,
+        timeUs,
+        hiddenClipIds,
+        timeline,
+        occurrences,
+        bindings,
+      ),
   );
 }
 

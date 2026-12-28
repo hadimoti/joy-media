@@ -249,8 +249,7 @@ export function SpeechGenerationPanel({
         engineChoices[0])
       : undefined;
   const selectedEngineStatus = modelStatus.find((model) => model.modelId === selectedEngine);
-  const purpose: SpeechConsentRequest['purpose'] =
-    route === 'local' && selectedEngine === 'chatterbox-fa' ? 'personal-noncommercial' : 'general';
+  const purpose: SpeechConsentRequest['purpose'] = 'general';
   useEffect(() => {
     setReferenceAssetId('');
     setConsent(false);
@@ -542,7 +541,13 @@ export function SpeechGenerationPanel({
             onChange={(event) => {
               const next = event.currentTarget.value as SpeechLanguage;
               setLanguage(next);
-              setEngineChoice(next === 'fa-IR' ? 'chatterbox-fa' : 'kokoro-82m');
+              setEngineChoice((prev) =>
+                engineSupportsLanguage(prev, next)
+                  ? prev
+                  : next === 'fa-IR'
+                    ? 'chatterbox-fa'
+                    : 'kokoro-82m',
+              );
               setReferenceAssetId('');
               setConsent(false);
               setCaptionTiming(undefined);
@@ -644,8 +649,7 @@ export function SpeechGenerationPanel({
             </div>
             {selectedEngine === 'chatterbox-fa' && (
               <p className="speech-license-notice">
-                Chatterbox Persian Expressive by Ramin Mahmoodi - CC-BY-NC-4.0 - for non-commercial
-                use only
+                Chatterbox Persian Expressive by Ramin Mahmoodi - MIT License (commercial-eligible)
               </p>
             )}
             {selectedEngineStatus?.state !== 'preflight-ready' && (
@@ -797,7 +801,7 @@ export function SpeechGenerationPanel({
             name="text"
             value={text}
             placeholder="Type or paste the narration text to generate…"
-            dir={language === 'fa-IR' ? 'rtl' : 'auto'}
+            dir="auto"
             lang={language}
             rows={5}
             disabled={busy}
@@ -831,7 +835,7 @@ export function SpeechGenerationPanel({
             <span>
               {route === 'configured-provider'
                 ? 'I authorize sending this text to the selected provider for speech generation. No reference audio is sent.'
-                : `I have permission to use this reference voice and consent to generating this text${purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}`}
+                : 'I have permission to use this reference voice and consent to generating this text.'}
             </span>
           </label>
         </div>

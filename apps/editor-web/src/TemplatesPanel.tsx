@@ -373,7 +373,7 @@ export function TemplatePreviewThumb({
             width: '100%',
             height: '100%',
             overflow: 'hidden',
-            background: '#141416',
+            background: '#191919',
           }}
         />
       ) : activeUrl !== undefined ? (

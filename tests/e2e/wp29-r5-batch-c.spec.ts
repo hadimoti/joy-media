@@ -124,7 +124,7 @@ async function openVideoCaptionTrack(
     await page.getByLabel('New caption track language').selectOption(language);
   }
   await page.getByRole('button', { name: 'Add caption track' }).click();
-  await page.getByRole('tab', { name: 'Generate' }).click();
+  await page.locator('.joy-panel-tab[data-panel-tab-id="generate"]').click();
   await expect(
     page.getByRole('button', {
       name: language === 'fa-IR' ? 'Generate Persian' : 'Generate English',
@@ -423,7 +423,7 @@ test.describe('WP-29 R5 batch C — captions', () => {
 
     server.failNext = true;
     await page.getByRole('button', { name: 'Add caption track' }).click();
-    await page.getByRole('tab', { name: 'Generate' }).click();
+    await page.locator('.joy-panel-tab[data-panel-tab-id="generate"]').click();
     await page.getByRole('button', { name: 'Generate English' }).last().click();
     await expect.poll(() => server.requests.length).toBe(2);
     await expect(page.locator('.captions-panel .joy-panel-note')).toContainText(

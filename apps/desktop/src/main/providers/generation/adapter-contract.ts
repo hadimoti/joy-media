@@ -143,8 +143,11 @@ export interface GenerationDiscoveredModel {
   readonly supportsImageConditioning: boolean;
   readonly aspectRatios?: readonly string[];
   readonly durationsSeconds?: readonly number[];
+  readonly allowedResolutions?: readonly string[];
+  readonly resolutionBudget?: string;
+  readonly isTemplate?: boolean;
   readonly maxQuantity?: number;
-  readonly pricingSource: 'provider-quote' | 'provider-upper-bound' | 'unknown';
+  readonly pricingSource: 'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown';
 }
 
 export interface GenerationDiscoverySnapshot {
@@ -163,12 +166,27 @@ export interface GenerationQuoteRequest {
   readonly connectionGeneration: number;
   readonly mediaKind: GenerationMediaKind;
   readonly modelId: string;
+  readonly templateId?: string;
   readonly prompt: string;
+  readonly negativePrompt?: string;
   readonly quantity?: number;
   readonly durationSeconds?: number;
   readonly aspectRatio?: string;
+  readonly resolution?: string;
+  readonly fps?: number;
+  readonly seed?: number;
+  readonly steps?: number;
+  readonly loraPreset?: string;
+  readonly startImageRef?: string;
+  readonly endImageRef?: string;
   readonly referenceAssetRefs?: readonly string[];
   readonly signal?: AbortSignal;
+}
+
+export interface GenerationPreflightMeta {
+  readonly canvasDimensions?: string;
+  readonly windowPlan?: string;
+  readonly queueDepth?: number;
 }
 
 export type GenerationCreditQuote =
@@ -183,6 +201,8 @@ export type GenerationCreditQuote =
       readonly quotedAt: string;
       readonly expiresAt?: string;
       readonly blocksCharge: false;
+      readonly pricingSource?: 'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown';
+      readonly preflightMeta?: GenerationPreflightMeta;
     }
   | {
       readonly known: false;

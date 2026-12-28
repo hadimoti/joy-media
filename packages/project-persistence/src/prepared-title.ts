@@ -1,9 +1,15 @@
 import { applyTransaction, type SpikeCommand } from '@joy-media/commands';
 import {
-  textDocumentFromString,
+  buildTextDocumentWithHighlights,
+  canonicalizeContentFontFamily,
+  estimateCenteredTextTopY,
+  isContentFontFamily,
   textTemplateById,
   textTemplateStyleForCanvas,
   universalTimelineForProject,
+  type TextFillV1,
+  type TextHighlightSpanV1,
+  type TextShadowV1,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './index.js';
 import type { ProjectHead } from './project-head-store.js';
@@ -15,7 +21,69 @@ export interface TextInsertTemplateOperation {
   readonly content: string;
   readonly startUs: number;
   readonly durationUs: number;
-  readonly placementPreset: 'center' | 'top' | 'bottom' | 'lower-third';
+  readonly placementPreset: 'center' | 'top' | 'upper' | 'bottom' | 'lower-third';
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly italic?: boolean;
+  readonly color?: string;
+  readonly fill?: TextFillV1;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
+}
+
+const HEX_COLOR_RE = /^#(?:[\da-f]{3}|[\da-f]{6})$/iu;
+
+function validatePreparedTextFill(fill: TextFillV1, fieldName: string): void {
+  if (fill.kind === 'solid') {
+    if (typeof fill.color !== 'string' || !HEX_COLOR_RE.test(fill.color)) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `${fieldName}.color must be #RGB or #RRGGBB.`,
+      );
+    }
+    return;
+  }
+  if (
+    fill.kind !== 'linear-gradient' ||
+    typeof fill.angleDeg !== 'number' ||
+    !Number.isFinite(fill.angleDeg) ||
+    Math.abs(fill.angleDeg) > 3600 ||
+    !Array.isArray(fill.stops) ||
+    fill.stops.length < 2 ||
+    fill.stops.length > 8
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      `${fieldName} must be a valid solid or linear-gradient fill with 2..8 stops.`,
+    );
+  }
+  for (const stop of fill.stops) {
+    if (
+      typeof stop.offset !== 'number' ||
+      !Number.isFinite(stop.offset) ||
+      stop.offset < 0 ||
+      stop.offset > 1 ||
+      typeof stop.color !== 'string' ||
+      !HEX_COLOR_RE.test(stop.color)
+    ) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `${fieldName}.stops entries require offset in 0..1 and #RGB/#RRGGBB color.`,
+      );
+    }
+  }
 }
 
 export function compileTitleInsertion(
@@ -151,11 +219,188 @@ export function compileTitleInsertion(
     );
   }
 
-  const scaledTextStyle = textTemplateStyleForCanvas(
+  const baseScaledStyle = textTemplateStyleForCanvas(
     template.style,
     visualComposition.width,
     visualComposition.height,
   );
+  if (operation.fontFamily !== undefined) {
+    const canonicalFont = canonicalizeContentFontFamily(operation.fontFamily);
+    if (!isContentFontFamily(canonicalFont)) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `Unsupported fontFamily "${operation.fontFamily}". Use a bundled font family (e.g., "Inter Variable", "Vazirmatn Variable", "Noto Sans Arabic", "Noto Naskh Arabic", or "system-ui").`,
+      );
+    }
+  }
+  if (
+    operation.fontWeight !== undefined &&
+    (!Number.isInteger(operation.fontWeight) ||
+      operation.fontWeight < 100 ||
+      operation.fontWeight > 900)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'fontWeight must be an integer between 100 and 900.',
+    );
+  }
+  if (
+    operation.fontSizePx !== undefined &&
+    (!Number.isInteger(operation.fontSizePx) ||
+      operation.fontSizePx < 8 ||
+      operation.fontSizePx > 512)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'fontSizePx must be an integer between 8 and 512.',
+    );
+  }
+  if (operation.color !== undefined && !HEX_COLOR_RE.test(operation.color)) {
+    throw new PreparedEditError('EDIT_TEXT_STYLE_INVALID', 'color must be #RGB or #RRGGBB.');
+  }
+  if (operation.fill !== undefined) {
+    validatePreparedTextFill(operation.fill, 'fill');
+  }
+  if (operation.accentFill !== undefined) {
+    validatePreparedTextFill(operation.accentFill, 'accentFill');
+  }
+  let resolvedAccentFontFamily: string | undefined;
+  if (operation.accentFontFamily !== undefined) {
+    const canonicalFont = canonicalizeContentFontFamily(operation.accentFontFamily);
+    if (!isContentFontFamily(canonicalFont)) {
+      throw new PreparedEditError(
+        'EDIT_TEXT_STYLE_INVALID',
+        `Unsupported accentFontFamily "${operation.accentFontFamily}". Use a bundled font family.`,
+      );
+    }
+    resolvedAccentFontFamily = canonicalFont;
+  }
+  if (
+    operation.accentFontWeight !== undefined &&
+    (!Number.isInteger(operation.accentFontWeight) ||
+      operation.accentFontWeight < 100 ||
+      operation.accentFontWeight > 900)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'accentFontWeight must be an integer between 100 and 900.',
+    );
+  }
+  if (
+    operation.accentFontSizePx !== undefined &&
+    (!Number.isInteger(operation.accentFontSizePx) ||
+      operation.accentFontSizePx < 8 ||
+      operation.accentFontSizePx > 512)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'accentFontSizePx must be an integer between 8 and 512.',
+    );
+  }
+  let normalizedHighlightSpans: readonly TextHighlightSpanV1[] | undefined;
+  if (operation.highlightSpans !== undefined) {
+    normalizedHighlightSpans = operation.highlightSpans.map((span) => {
+      if (span.fill !== undefined) validatePreparedTextFill(span.fill, 'highlightSpans[].fill');
+      if (
+        span.fontWeight !== undefined &&
+        (!Number.isInteger(span.fontWeight) || span.fontWeight < 100 || span.fontWeight > 900)
+      ) {
+        throw new PreparedEditError(
+          'EDIT_TEXT_STYLE_INVALID',
+          'highlightSpans[].fontWeight must be an integer between 100 and 900.',
+        );
+      }
+      if (
+        span.fontSizePx !== undefined &&
+        (!Number.isInteger(span.fontSizePx) || span.fontSizePx < 8 || span.fontSizePx > 512)
+      ) {
+        throw new PreparedEditError(
+          'EDIT_TEXT_STYLE_INVALID',
+          'highlightSpans[].fontSizePx must be an integer between 8 and 512.',
+        );
+      }
+      if (span.fontFamily === undefined) return span;
+      const canonical = canonicalizeContentFontFamily(span.fontFamily);
+      if (!isContentFontFamily(canonical)) {
+        throw new PreparedEditError(
+          'EDIT_TEXT_STYLE_INVALID',
+          `Unsupported highlight span fontFamily "${span.fontFamily}".`,
+        );
+      }
+      return { ...span, fontFamily: canonical };
+    });
+  }
+  if (
+    operation.maxWidthPx !== undefined &&
+    (!Number.isFinite(operation.maxWidthPx) ||
+      operation.maxWidthPx < 16 ||
+      operation.maxWidthPx > 8192)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'maxWidthPx must be a number between 16 and 8192.',
+    );
+  }
+  if (
+    operation.xPx !== undefined &&
+    (!Number.isFinite(operation.xPx) || Math.abs(operation.xPx) > 100_000)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'xPx must be a finite number between -100000 and 100000.',
+    );
+  }
+  if (
+    operation.yPx !== undefined &&
+    (!Number.isFinite(operation.yPx) || Math.abs(operation.yPx) > 100_000)
+  ) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      'yPx must be a finite number between -100000 and 100000.',
+    );
+  }
+  const scaledTextStyle = {
+    ...baseScaledStyle,
+    ...(operation.fontFamily === undefined
+      ? {}
+      : { fontFamily: canonicalizeContentFontFamily(operation.fontFamily) }),
+    ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
+    ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
+    ...(operation.italic === undefined ? {} : { italic: operation.italic }),
+    ...(operation.fill !== undefined
+      ? { fill: operation.fill }
+      : operation.color === undefined
+        ? {}
+        : { fill: { kind: 'solid' as const, color: operation.color } }),
+    ...(operation.maxWidthPx === undefined ? {} : { maxWidth: operation.maxWidthPx }),
+    ...(operation.shadow === undefined ? {} : { shadow: operation.shadow }),
+  };
+  let textDocument;
+  try {
+    textDocument = buildTextDocumentWithHighlights(operation.content, `${objectId}-block`, {
+      ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
+      ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
+      ...(resolvedAccentFontFamily === undefined
+        ? {}
+        : { accentFontFamily: resolvedAccentFontFamily }),
+      ...(operation.accentItalic === undefined ? {} : { accentItalic: operation.accentItalic }),
+      ...(operation.accentFontWeight === undefined
+        ? {}
+        : { accentFontWeight: operation.accentFontWeight }),
+      ...(operation.accentFontSizePx === undefined
+        ? {}
+        : { accentFontSizePx: operation.accentFontSizePx }),
+      ...(operation.accentFill === undefined ? {} : { accentFill: operation.accentFill }),
+      ...(normalizedHighlightSpans === undefined
+        ? {}
+        : { highlightSpans: normalizedHighlightSpans }),
+    });
+  } catch (error) {
+    throw new PreparedEditError(
+      'EDIT_TEXT_STYLE_INVALID',
+      error instanceof Error ? error.message : 'Invalid text highlight options.',
+    );
+  }
   // Match @joy-media/render-ir resolveTextDirection (first-strong-letter detection).
   const resolveFirstStrongDirection = (
     text: string,
@@ -194,27 +439,44 @@ export function compileTitleInsertion(
                 ? 'right'
                 : 'left'
               : 'center';
+  const isVerticalCanvas = visualComposition.height > visualComposition.width;
+  const presetX =
+    physicalAlign === 'right'
+      ? Math.round(visualComposition.width * 0.9)
+      : physicalAlign === 'left'
+        ? Math.round(visualComposition.width * 0.1)
+        : visualComposition.width / 2;
+  const presetY =
+    operation.placementPreset === 'upper'
+      ? Math.round(visualComposition.height * (isVerticalCanvas ? 320 / 1920 : 0.2))
+      : operation.placementPreset === 'top'
+        ? Math.round(visualComposition.height * (isVerticalCanvas ? 240 / 1920 : 0.12))
+        : operation.placementPreset === 'bottom'
+          ? Math.round(visualComposition.height * (isVerticalCanvas ? 1360 / 1920 : 0.8))
+          : operation.placementPreset === 'lower-third'
+            ? Math.round(visualComposition.height * (isVerticalCanvas ? 1320 / 1920 : 0.72))
+            : visualComposition.height / 2;
+  const resolvedY =
+    operation.yPx === undefined
+      ? presetY
+      : operation.anchorY === 'top'
+        ? operation.yPx
+        : estimateCenteredTextTopY(
+            operation.yPx,
+            operation.content,
+            scaledTextStyle.fontSizePx,
+            scaledTextStyle.lineHeight ?? 1.25,
+            scaledTextStyle.maxWidth,
+          );
   const object = {
     id: objectId,
     kind: 'text' as const,
     text: operation.content,
-    textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
+    textDocument,
     textStyle: scaledTextStyle,
     transform: {
-      x:
-        physicalAlign === 'right'
-          ? Math.round(visualComposition.width * 0.9)
-          : physicalAlign === 'left'
-            ? Math.round(visualComposition.width * 0.1)
-            : visualComposition.width / 2,
-      y:
-        operation.placementPreset === 'top'
-          ? visualComposition.height * 0.2
-          : operation.placementPreset === 'bottom'
-            ? visualComposition.height * 0.8
-            : operation.placementPreset === 'lower-third'
-              ? visualComposition.height * 0.72
-              : visualComposition.height / 2,
+      x: operation.xPx ?? presetX,
+      y: resolvedY,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,

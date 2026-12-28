@@ -75,7 +75,7 @@ describe('speech job contracts', () => {
         text: 'سلام',
         purpose: 'general',
       }),
-    ).toBeUndefined();
+    ).toBeDefined();
     expect(
       parseSpeechSynthesizeV1({
         schemaVersion: 1,

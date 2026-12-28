@@ -69,8 +69,10 @@ import {
   InterpHoldIcon,
   GripIcon,
   InterpLinearIcon,
+  PaletteIcon,
   SlidersIcon,
   TrashIcon,
+  TuningIcon,
 } from './icons.js';
 import {
   effectRegistry,
@@ -208,6 +210,8 @@ export interface InspectorSpeedChange {
   readonly placement?: SpeedCurvePlacement;
   /** When set, replace the selected clip's constant playback multiplier. */
   readonly rate?: number | undefined;
+  /** When set on a static/non-media clip (e.g. Text), trim timeline duration without altering playbackRate. */
+  readonly durationUs?: number | undefined;
   readonly timeRemap?: TimeRemapV2 | undefined;
 }
 
@@ -1467,6 +1471,9 @@ export function InspectorPanel({
         aria-selected={activeShellMode === 'edit'}
         onClick={() => setShellMode('edit')}
       >
+        <span className="inspector-mode-pill-icon" aria-hidden="true">
+          <TuningIcon />
+        </span>
         Edit
       </button>
       <button
@@ -1476,6 +1483,9 @@ export function InspectorPanel({
         aria-selected={activeShellMode === 'color'}
         onClick={() => setShellMode('color')}
       >
+        <span className="inspector-mode-pill-icon" aria-hidden="true">
+          <PaletteIcon />
+        </span>
         Color
       </button>
     </div>
@@ -1706,6 +1716,14 @@ export function InspectorPanel({
                 </div>
               </SectionAccordion>
             </>
+          ) : outputColorControls !== undefined ? (
+            <div
+              id="inspector-output-color"
+              data-section-anchor="inspector-output-color"
+              className="inspector-embedded-color"
+            >
+              {outputColorControls}
+            </div>
           ) : (
             <SectionAccordion
               title="Output Color"
@@ -1714,24 +1732,22 @@ export function InspectorPanel({
               open={isContextualOpen('output-color')}
               onOpenChange={(open) => setContextualSectionOpen('output-color', open)}
             >
-              {outputColorControls ?? (
-                <InspectorColorReceiver
-                  targetKind="output"
-                  targetId={project?.rootCompositionId ?? 'output'}
-                  targetLabel={sequenceSummary.compositionName}
-                  agentOpenSections={agentTargets.colorSubSections}
-                  {...(colorGrade === undefined ? {} : { value: colorGrade })}
-                  compareActive={colorCompareActive}
-                  scopesActive={colorScopesActive}
-                  {...(onToggleColorCompare === undefined
-                    ? {}
-                    : { onToggleCompare: onToggleColorCompare })}
-                  {...(onToggleColorScopes === undefined
-                    ? {}
-                    : { onToggleScopes: onToggleColorScopes })}
-                  {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
-                />
-              )}
+              <InspectorColorReceiver
+                targetKind="output"
+                targetId={project?.rootCompositionId ?? 'output'}
+                targetLabel={sequenceSummary.compositionName}
+                agentOpenSections={agentTargets.colorSubSections}
+                {...(colorGrade === undefined ? {} : { value: colorGrade })}
+                compareActive={colorCompareActive}
+                scopesActive={colorScopesActive}
+                {...(onToggleColorCompare === undefined
+                  ? {}
+                  : { onToggleCompare: onToggleColorCompare })}
+                {...(onToggleColorScopes === undefined
+                  ? {}
+                  : { onToggleScopes: onToggleColorScopes })}
+                {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+              />
             </SectionAccordion>
           )}
         </div>
@@ -1774,38 +1790,56 @@ export function InspectorPanel({
           </div>
         </div>
       )}
-      {!inspectorInactive && effectiveContextualShell && activeShellMode === 'color' && (
-        <SectionAccordion
-          title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
-          summary={title}
-          anchorId="inspector-clip-color"
-          open={isContextualOpen('clip-color')}
-          onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
-        >
-          {clipColorControls ?? outputColorControls ?? (
-            <InspectorColorReceiver
-              targetKind={contextualSelection.targetKind === 'audio' ? 'output' : 'clip'}
-              targetId={
-                contextualSelection.targetKind === 'audio'
-                  ? (project?.rootCompositionId ?? 'output')
-                  : contextualSelection.targetId
-              }
-              targetLabel={title}
-              agentOpenSections={agentTargets.colorSubSections}
-              {...(colorGrade === undefined ? {} : { value: colorGrade })}
-              compareActive={colorCompareActive}
-              scopesActive={colorScopesActive}
-              {...(onToggleColorCompare === undefined
-                ? {}
-                : { onToggleCompare: onToggleColorCompare })}
-              {...(onToggleColorScopes === undefined
-                ? {}
-                : { onToggleScopes: onToggleColorScopes })}
-              {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
-            />
-          )}
-        </SectionAccordion>
-      )}
+      {!inspectorInactive &&
+        effectiveContextualShell &&
+        activeShellMode === 'color' &&
+        (() => {
+          const embeddedColorNode =
+            contextualSelection.targetKind === 'audio'
+              ? outputColorControls
+              : (clipColorControls ?? outputColorControls);
+          if (embeddedColorNode !== undefined) {
+            return (
+              <div
+                id="inspector-clip-color"
+                data-section-anchor="inspector-clip-color"
+                className="inspector-embedded-color"
+              >
+                {embeddedColorNode}
+              </div>
+            );
+          }
+          return (
+            <SectionAccordion
+              title={contextualSelection.targetKind === 'audio' ? 'Output Color' : 'Clip Color'}
+              summary={title}
+              anchorId="inspector-clip-color"
+              open={isContextualOpen('clip-color')}
+              onOpenChange={(open) => setContextualSectionOpen('clip-color', open)}
+            >
+              <InspectorColorReceiver
+                targetKind={contextualSelection.targetKind === 'audio' ? 'output' : 'clip'}
+                targetId={
+                  contextualSelection.targetKind === 'audio'
+                    ? (project?.rootCompositionId ?? 'output')
+                    : contextualSelection.targetId
+                }
+                targetLabel={title}
+                agentOpenSections={agentTargets.colorSubSections}
+                {...(colorGrade === undefined ? {} : { value: colorGrade })}
+                compareActive={colorCompareActive}
+                scopesActive={colorScopesActive}
+                {...(onToggleColorCompare === undefined
+                  ? {}
+                  : { onToggleCompare: onToggleColorCompare })}
+                {...(onToggleColorScopes === undefined
+                  ? {}
+                  : { onToggleScopes: onToggleColorScopes })}
+                {...(onColorGradeChange === undefined ? {} : { onChange: onColorGradeChange })}
+              />
+            </SectionAccordion>
+          );
+        })()}
       {!inspectorInactive && lockStrip.locked && (
         <div
           className="inspector-lock-strip"
@@ -1873,6 +1907,9 @@ export function InspectorPanel({
                 ...project,
                 visualObjects: { ...project.visualObjects, [next.id]: next },
               });
+            }}
+            onCommitProject={(next) => {
+              editorContext?.replaceVisualProject?.(next);
             }}
             {...(onImportProjectFont === undefined ? {} : { onImportProjectFont })}
           />
@@ -2431,6 +2468,13 @@ export function InspectorPanel({
             open={effectiveSpeedOpen}
             onToggle={toggleSpeedOpen}
             clipId={selectedClipId ?? 'none'}
+            clipLabel={selectedName || title || selectedClipId || 'Clip'}
+            isStaticDurationOnly={
+              contextualSelection.targetKind === 'text' ||
+              contextualSelection.targetKind === 'caption' ||
+              contextualSelection.targetKind === 'image' ||
+              contextualSelection.targetKind === 'shape'
+            }
             speed={clipSpeed ?? { rate: 1, supportsReverse: false }}
             {...(clipSpeed === undefined || selectedClipId === undefined
               ? {}
@@ -2999,15 +3043,21 @@ export function SpeedSection({
   open,
   onToggle,
   clipId,
+  clipLabel,
+  isStaticDurationOnly = false,
   speed,
   onChange,
 }: {
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly clipId: string;
+  readonly clipLabel?: string | undefined;
+  readonly isStaticDurationOnly?: boolean | undefined;
   readonly speed: InspectorClipSpeed;
   readonly onChange?: ((change: InspectorSpeedChange, label: string) => void) | undefined;
 }) {
+  const displayLabel =
+    clipLabel !== undefined && clipLabel.trim().length > 0 ? clipLabel.trim() : clipId;
   const frozen = speed.rate === 0;
   const toolContext = useContext(EditorPanelContext);
   const stretching = toolContext?.editTool === 'rate-stretch';
@@ -3127,7 +3177,7 @@ export function SpeedSection({
     rateCommittedRef.current = true;
     setRateError(undefined);
     setDraftRate(String(valid));
-    onChange?.({ rate: valid }, `Speed ${clipId} → ${formatInspectorSpeedRate(valid)}`);
+    onChange?.({ rate: valid }, `Speed ${displayLabel} → ${formatInspectorSpeedRate(valid)}`);
   };
 
   const commitDraftRate = () => {
@@ -3160,7 +3210,7 @@ export function SpeedSection({
         requestRate(valid);
       },
     },
-    `Speed ${clipId}`,
+    `Speed ${displayLabel}`,
   );
   const rateScrub = useNumberScrub({
     value: Number(draftRate),
@@ -3196,7 +3246,7 @@ export function SpeedSection({
           ],
         },
       },
-      `Remap source time for ${clipId}`,
+      `Remap source time for ${displayLabel}`,
     );
   };
 
@@ -3270,12 +3320,12 @@ export function SpeedSection({
         <h3>Speed &amp; Time</h3>
         {speed.durationUs !== undefined && (
           <span className="inspector-speed-value">
-            {speed.timeRemap ? '' : formatInspectorSpeedRate(rate) + ' · '}
+            {speed.timeRemap || isStaticDurationOnly ? '' : formatInspectorSpeedRate(rate) + ' · '}
             {formatDuration(speed.durationUs)}
           </span>
         )}
       </button>
-      {open && (placement || speed.authored) && (
+      {open && !isStaticDurationOnly && (placement || speed.authored) && (
         <div className="inspector-speed-presets" role="group" aria-label="Speed mode">
           <button
             type="button"
@@ -3301,12 +3351,13 @@ export function SpeedSection({
           </button>
         </div>
       )}
-      {open && !placement && !speed.authored && (
+      {open && !isStaticDurationOnly && !placement && !speed.authored && (
         <p className="inspector-speed-support-note">
           Speed curves require a supported video with verified source timing.
         </p>
       )}
       {open &&
+        !isStaticDurationOnly &&
         showCurve &&
         (placement ? (
           <SpeedCurveEditor
@@ -3320,7 +3371,7 @@ export function SpeedSection({
             This curve is read-only for the current selection.
           </p>
         ))}
-      {open && placement && toolContext?.setEditTool && (
+      {open && !isStaticDurationOnly && placement && toolContext?.setEditTool && (
         <button
           type="button"
           className="inspector-speed-preset"
@@ -3331,46 +3382,50 @@ export function SpeedSection({
           Stretch on timeline (R)
         </button>
       )}
-      {open && !showCurve && (
+      {open && (isStaticDurationOnly || !showCurve) && (
         <>
-          {frozen && (
+          {!isStaticDurationOnly && frozen && (
             <p className="inspector-speed-support-note" role="status">
               This is a freeze frame. Speed changes are read-only; use Undo to restore its source
               motion.
             </p>
           )}
-          <div className="inspector-speed-control">
-            <span className="inspector-speed-label">Direction</span>
-            <div className="inspector-speed-presets" role="group" aria-label="Playback direction">
-              <button
-                type="button"
-                className="inspector-speed-preset"
-                aria-pressed={rate >= 0}
-                disabled={!canChange}
-                onClick={() => requestRate(Math.abs(rate))}
-              >
-                Forward
-              </button>
-              <button
-                type="button"
-                className="inspector-speed-preset inspector-speed-reverse"
-                aria-label="Set speed to reverse"
-                aria-pressed={rate < 0}
-                aria-description={
-                  supportsReverse
-                    ? 'Program Monitor reverse preview is silent; export reverses audio.'
-                    : undefined
-                }
-                disabled={!canChange || !supportsReverse}
-                title={supportsReverse ? 'Play backwards' : 'Reverse is unavailable for this clip'}
-                onClick={() => requestRate(-Math.abs(rate))}
-              >
-                Reverse
-              </button>
+          {!isStaticDurationOnly && (
+            <div className="inspector-speed-control">
+              <span className="inspector-speed-label">Direction</span>
+              <div className="inspector-speed-presets" role="group" aria-label="Playback direction">
+                <button
+                  type="button"
+                  className="inspector-speed-preset"
+                  aria-pressed={rate >= 0}
+                  disabled={!canChange}
+                  onClick={() => requestRate(Math.abs(rate))}
+                >
+                  Forward
+                </button>
+                <button
+                  type="button"
+                  className="inspector-speed-preset inspector-speed-reverse"
+                  aria-label="Set speed to reverse"
+                  aria-pressed={rate < 0}
+                  aria-description={
+                    supportsReverse
+                      ? 'Program Monitor reverse preview is silent; export reverses audio.'
+                      : undefined
+                  }
+                  disabled={!canChange || !supportsReverse}
+                  title={
+                    supportsReverse ? 'Play backwards' : 'Reverse is unavailable for this clip'
+                  }
+                  onClick={() => requestRate(-Math.abs(rate))}
+                >
+                  Reverse
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
-          {!frozen && !speed.timeRemap && (
+          {!isStaticDurationOnly && !frozen && !speed.timeRemap && (
             <div className="inspector-speed-control">
               <span className="inspector-speed-label">Constant speed</span>
               <input
@@ -3506,14 +3561,29 @@ export function SpeedSection({
                 onBlur={(event) => {
                   const duration = parseSeconds(event.currentTarget.value);
                   event.currentTarget.value = formatSeconds(remapDurationUs);
-                  if (!duration) setRateError('Enter a positive duration in seconds.');
-                  else if (duration !== remapDurationUs)
-                    requestRate((rate * remapDurationUs) / duration);
+                  if (!duration) {
+                    setRateError('Enter a positive duration in seconds.');
+                  } else if (duration !== remapDurationUs) {
+                    setRateError(undefined);
+                    if (isStaticDurationOnly) {
+                      onChange?.(
+                        { durationUs: duration },
+                        `Duration ${displayLabel} → ${formatDuration(duration)}`,
+                      );
+                    } else {
+                      requestRate((rate * remapDurationUs) / duration);
+                    }
+                  }
                 }}
               />
             </label>
           )}
-          {!speed.timeRemap && (
+          {isStaticDurationOnly && rateError !== undefined && (
+            <p className="inspector-speed-support-note inspector-speed-error" role="alert">
+              {rateError}
+            </p>
+          )}
+          {!isStaticDurationOnly && !speed.timeRemap && (
             <div className="inspector-speed-control">
               <span className="inspector-speed-label">Speed presets</span>
               <div className="inspector-speed-presets" role="group" aria-label="Speed presets">
@@ -3534,79 +3604,81 @@ export function SpeedSection({
             </div>
           )}
 
-          <div className="inspector-speed-control" aria-label="Time remap">
-            <span className="inspector-speed-label">Time remap</span>
-            <div className="inspector-grid-row-plain">
-              <label htmlFor={`insp-remap-start-${clipId}`}>Start source (seconds)</label>
-              <input
-                id={`insp-remap-start-${clipId}`}
-                type="number"
-                min={0}
-                step={0.000001}
-                value={draftRemapStartUs}
-                disabled={!canChange}
-                style={{ cursor: remapStartScrub.cursorStyle }}
-                onChange={(event) => setDraftRemapStartUs(event.currentTarget.value)}
-                onPointerDown={remapStartScrub.onPointerDown}
-                onPointerMove={remapStartScrub.onPointerMove}
-                onPointerUp={remapStartScrub.onPointerUp}
-                onPointerCancel={remapStartScrub.onPointerCancel}
-                onLostPointerCapture={remapStartScrub.onLostPointerCapture}
-                onClickCapture={remapStartScrub.onClickCapture}
-                onKeyDown={remapStartScrub.onKeyDown}
-              />
-            </div>
-            <div className="inspector-grid-row-plain">
-              <label htmlFor={`insp-remap-end-${clipId}`}>End source (seconds)</label>
-              <input
-                id={`insp-remap-end-${clipId}`}
-                type="number"
-                min={0}
-                step={0.000001}
-                value={draftRemapEndUs}
-                disabled={!canChange}
-                style={{ cursor: remapEndScrub.cursorStyle }}
-                onChange={(event) => setDraftRemapEndUs(event.currentTarget.value)}
-                onPointerDown={remapEndScrub.onPointerDown}
-                onPointerMove={remapEndScrub.onPointerMove}
-                onPointerUp={remapEndScrub.onPointerUp}
-                onPointerCancel={remapEndScrub.onPointerCancel}
-                onLostPointerCapture={remapEndScrub.onLostPointerCapture}
-                onClickCapture={remapEndScrub.onClickCapture}
-                onKeyDown={remapEndScrub.onKeyDown}
-              />
-            </div>
-            <div className="inspector-speed-actions">
-              <button
-                type="button"
-                className="icon-button icon-button-labeled inspector-speed-apply"
-                disabled={!canChange}
-                onClick={requestTimeRemap}
-              >
-                {speed.timeRemap === undefined ? 'Set source range' : 'Update source range'}
-              </button>
-              {speed.timeRemap !== undefined && (
+          {!isStaticDurationOnly && (
+            <div className="inspector-speed-control" aria-label="Time remap">
+              <span className="inspector-speed-label">Time remap</span>
+              <div className="inspector-grid-row-plain">
+                <label htmlFor={`insp-remap-start-${clipId}`}>Start source (seconds)</label>
+                <input
+                  id={`insp-remap-start-${clipId}`}
+                  type="number"
+                  min={0}
+                  step={0.000001}
+                  value={draftRemapStartUs}
+                  disabled={!canChange}
+                  style={{ cursor: remapStartScrub.cursorStyle }}
+                  onChange={(event) => setDraftRemapStartUs(event.currentTarget.value)}
+                  onPointerDown={remapStartScrub.onPointerDown}
+                  onPointerMove={remapStartScrub.onPointerMove}
+                  onPointerUp={remapStartScrub.onPointerUp}
+                  onPointerCancel={remapStartScrub.onPointerCancel}
+                  onLostPointerCapture={remapStartScrub.onLostPointerCapture}
+                  onClickCapture={remapStartScrub.onClickCapture}
+                  onKeyDown={remapStartScrub.onKeyDown}
+                />
+              </div>
+              <div className="inspector-grid-row-plain">
+                <label htmlFor={`insp-remap-end-${clipId}`}>End source (seconds)</label>
+                <input
+                  id={`insp-remap-end-${clipId}`}
+                  type="number"
+                  min={0}
+                  step={0.000001}
+                  value={draftRemapEndUs}
+                  disabled={!canChange}
+                  style={{ cursor: remapEndScrub.cursorStyle }}
+                  onChange={(event) => setDraftRemapEndUs(event.currentTarget.value)}
+                  onPointerDown={remapEndScrub.onPointerDown}
+                  onPointerMove={remapEndScrub.onPointerMove}
+                  onPointerUp={remapEndScrub.onPointerUp}
+                  onPointerCancel={remapEndScrub.onPointerCancel}
+                  onLostPointerCapture={remapEndScrub.onLostPointerCapture}
+                  onClickCapture={remapEndScrub.onClickCapture}
+                  onKeyDown={remapEndScrub.onKeyDown}
+                />
+              </div>
+              <div className="inspector-speed-actions">
                 <button
                   type="button"
                   className="icon-button icon-button-labeled inspector-speed-apply"
                   disabled={!canChange}
-                  onClick={() =>
-                    onChange?.({ timeRemap: undefined }, `Clear time remap for ${clipId}`)
-                  }
+                  onClick={requestTimeRemap}
                 >
-                  Clear source range
+                  {speed.timeRemap === undefined ? 'Set source range' : 'Update source range'}
                 </button>
+                {speed.timeRemap !== undefined && (
+                  <button
+                    type="button"
+                    className="icon-button icon-button-labeled inspector-speed-apply"
+                    disabled={!canChange}
+                    onClick={() =>
+                      onChange?.({ timeRemap: undefined }, `Clear time remap for ${displayLabel}`)
+                    }
+                  >
+                    Clear source range
+                  </button>
+                )}
+              </div>
+              {remapError !== undefined && (
+                <p className="inspector-speed-support-note inspector-speed-error" role="alert">
+                  {remapError}
+                </p>
               )}
             </div>
-            {remapError !== undefined && (
-              <p className="inspector-speed-support-note inspector-speed-error" role="alert">
-                {remapError}
-              </p>
-            )}
-          </div>
+          )}
         </>
       )}
-      {open && !frozen && (
+      {open && !frozen && !isStaticDurationOnly && (
         <SpeedTimeAccordion
           value={speedAccordionValue}
           onCommit={handleSpeedAccordionCommit}

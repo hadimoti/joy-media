@@ -9953,7 +9953,11 @@ describe('native edit command', () => {
         },
         transform: {
           x: expectedX,
-          y: before.bundle.visual.compositions.root!.height * 0.72,
+          y:
+            before.bundle.visual.compositions.root!.height >
+            before.bundle.visual.compositions.root!.width
+              ? Math.round(before.bundle.visual.compositions.root!.height * (1320 / 1920))
+              : Math.round(before.bundle.visual.compositions.root!.height * 0.72),
         },
       });
       // Replaying the exact applied plan is idempotent and preserves the saved head.
@@ -12605,5 +12609,90 @@ describe('native edit command', () => {
     });
     expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
     expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
+  it('CLI-V123-04 & 05: assigns per-family audio track orders (A1=0, A2=1) and supports visualObject.remove prepare/apply/undo', async () => {
+    const beforeHead = store.readHead(projectId)!;
+    const beforeAll = [
+      ...beforeHead.bundle.timeline.compositions.root!.tracks,
+      ...beforeHead.bundle.visual.compositions.root!.tracks,
+      ...(beforeHead.bundle.visual.timelineTrackDeck?.rows ?? []).map((r) => ({
+        id: r.trackId,
+        family: r.family,
+        order: r.order,
+      })),
+    ];
+    const isAudio = (t: { readonly family?: string; readonly kind?: string }) =>
+      t.family === 'audio' || t.kind === 'audio';
+    const beforeMaxAudioOrder = beforeAll.reduce(
+      (max, t) => (isAudio(t) ? Math.max(max, t.order) : max),
+      -1,
+    );
+    const beforeMaxVisualOrder = beforeAll.reduce(
+      (max, t) => (!isAudio(t) ? Math.max(max, t.order) : max),
+      -1,
+    );
+
+    const addVExtra = await invoke([
+      'prepare',
+      'timeline.addTrack',
+      'visual',
+      'Visual Extra',
+      '--track',
+      'visual-extra',
+    ]);
+    expect(addVExtra.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(addVExtra.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const addA1 = await invoke([
+      'prepare',
+      'timeline.addTrack',
+      'audio',
+      'Audio 1',
+      '--track',
+      'audio-a1',
+    ]);
+    expect(addA1.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(addA1.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const addA2 = await invoke([
+      'prepare',
+      'timeline.addTrack',
+      'audio',
+      'Audio 2',
+      '--track',
+      'audio-a2',
+    ]);
+    expect(addA2.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(addA2.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const tracksAfterAudio = store.readHead(projectId)!.bundle.timeline.compositions.root!.tracks;
+    expect(tracksAfterAudio.find((t) => t.id === 'visual-extra')?.order).toBe(
+      beforeMaxVisualOrder + 1,
+    );
+    // Audio track orders must advance strictly per-family without being bumped by visual-extra.
+    expect(tracksAfterAudio.find((t) => t.id === 'audio-a1')?.order).toBe(beforeMaxAudioOrder + 1);
+    expect(tracksAfterAudio.find((t) => t.id === 'audio-a2')?.order).toBe(beforeMaxAudioOrder + 2);
+
+    const beforeRemove = store.readHead(projectId)!;
+    expect(beforeRemove.bundle.visual.visualObjects['title']).toBeDefined();
+    const prepRemove = await invoke(['prepare', 'visualObject.remove', '--object', 'title']);
+    expect(prepRemove.code).toBe(0);
+    expect(prepRemove.value.operation).toEqual({
+      kind: 'visualObject.remove',
+      objectId: 'title',
+    });
+    writeFileSync(planFile, JSON.stringify(prepRemove.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)!.bundle.visual.visualObjects['title']).toBeUndefined();
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)!.bundle.visual.visualObjects['title']).toEqual(
+      beforeRemove.bundle.visual.visualObjects['title'],
+    );
   });
 });

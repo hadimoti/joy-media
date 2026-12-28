@@ -1571,5 +1571,192 @@ describe('JoyCodeSessionCoordinator', () => {
         sqlite.close();
       }
     });
+
+    it('BUG-P11-JC-14: recovers cleanly from burst stale-project and transient STORAGE_UNAVAILABLE during concurrent joy_edit commits without showing a conflict banner', async () => {
+      const storage = memoryStorage();
+      const project = buildReferenceSpikeProject();
+      const editorSession = new EditorSession(storage, project, INITIAL_EDITOR_PROJECT);
+      const writer = fakeWriter(60);
+      const seeded = createJoyCodeSessionProject(
+        project.id,
+        'session-jc14',
+        '2026-12-24T00:00:00.000Z',
+      );
+      const sqlite = createRealSqliteNativeFixture({
+        browserProjectId: project.id,
+        catalogProjectId: 'catalog-jc14',
+        initialRecord: seeded,
+      });
+
+      let stage2Intercepts = 0;
+      let autoCommitIntercepts = 0;
+      let commitsTotal = 0;
+      sqlite.setCommitInterceptor(async (_request, perform) => {
+        commitsTotal += 1;
+        // Commit #1 = Stage 1 user row -> allow cleanly.
+        if (commitsTotal === 1) return perform();
+        // Stage 2 terminal save: simulate 2 consecutive stale-project responses from concurrent joy_edit.
+        if (stage2Intercepts < 2) {
+          stage2Intercepts += 1;
+          return {
+            schemaVersion: 1,
+            status: 'stale-project',
+            currentProjectRevision: `proj-rev-live-${stage2Intercepts}`,
+          };
+        }
+        // Subsequent auto-commit: simulate 1 stale-project + 1 transient STORAGE_UNAVAILABLE.
+        if (commitsTotal >= 5 && autoCommitIntercepts === 0) {
+          autoCommitIntercepts += 1;
+          return {
+            schemaVersion: 1,
+            status: 'stale-project',
+            currentProjectRevision: 'proj-rev-live-3',
+          };
+        }
+        if (commitsTotal >= 6 && autoCommitIntercepts === 1) {
+          autoCommitIntercepts += 1;
+          return { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' };
+        }
+        return perform();
+      });
+
+      const engine = createFakeEngineClient({
+        replyText: 'Saved after concurrent joy_edit commits.',
+      });
+      try {
+        const coordinator = createJoyCodeSessionCoordinator({
+          browserProjectId: project.id,
+          catalogProjectId: 'catalog-jc14',
+          storage,
+          writer,
+          nativeProjectSessionHostFactory: async () => sqlite.host,
+        });
+        await coordinator.waitForNativeReady();
+        const scope = coordinator.getVerifiedScope('session-jc14')!;
+        const outcome = await coordinator.runRemoteTextTurn({
+          scope,
+          requestId: 'req-jc14',
+          prompt: 'Run concurrent edits',
+          editorSession,
+          engineClient: engine.client,
+          settings: DEFAULT_AGENT_POLICY,
+          approvedRoute: {
+            provider: 'openai-compatible',
+            profileId: 'profile-local',
+            modelId: 'local-fixture',
+            category: 'local-endpoint',
+            routeKind: 'local-loopback',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+          },
+          activeConnectionRoute: {
+            category: 'local-endpoint',
+            routeKind: 'local-loopback',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+          },
+          acpSelection: null,
+        });
+        expect(outcome.ok).toBe(true);
+        expect(stage2Intercepts).toBe(2);
+        expect(coordinator.getSnapshot().nativeWritesBlocked).toBe(false);
+        expect(coordinator.getSnapshot().persistenceNotice).toBeUndefined();
+
+        const leaseRes = coordinator.beginTurn(scope, 'desktop', 'req-post-turn-append');
+        expect(leaseRes.ok).toBe(true);
+        if (leaseRes.ok) {
+          const appended = coordinator.append(leaseRes.lease, {
+            role: 'assistant',
+            body: 'Post-turn status saved cleanly',
+          });
+          expect(appended.ok).toBe(true);
+          if (appended.ok) {
+            const commitRes = await appended.committed;
+            expect(commitRes.ok).toBe(true);
+          }
+          coordinator.finish(leaseRes.lease, 'completed');
+        }
+        expect(coordinator.getSnapshot().nativeWritesBlocked).toBe(false);
+        expect(coordinator.getSnapshot().persistenceNotice).toBeUndefined();
+        coordinator.dispose();
+      } finally {
+        sqlite.close();
+      }
+    });
+
+    it('BUG-P11-JC-17: Reload session clears nativeWritesBlocked deadlock immediately without failing re-commit and unblocks New session and Send message', async () => {
+      const storage = memoryStorage();
+      const project = buildReferenceSpikeProject();
+      const writer = fakeWriter(61);
+      const seeded = createJoyCodeSessionProject(
+        project.id,
+        'session-jc17',
+        '2026-12-24T00:00:00.000Z',
+      );
+      const sqlite = createRealSqliteNativeFixture({
+        browserProjectId: project.id,
+        catalogProjectId: 'catalog-jc17',
+        initialRecord: seeded,
+      });
+
+      let blockCommits = true;
+      sqlite.setCommitInterceptor(async (_request, perform) => {
+        if (blockCommits) {
+          return {
+            schemaVersion: 1,
+            status: 'stale',
+            currentIndexRevision: 'competing-writer-rev',
+          };
+        }
+        return perform();
+      });
+
+      try {
+        const coordinator = createJoyCodeSessionCoordinator({
+          browserProjectId: project.id,
+          catalogProjectId: 'catalog-jc17',
+          storage,
+          writer,
+          nativeProjectSessionHostFactory: async () => sqlite.host,
+        });
+        await coordinator.waitForNativeReady();
+        const scope = coordinator.getVerifiedScope('session-jc17')!;
+
+        // Trigger a genuine competing-writer save conflict with unsaved local message.
+        const leaseRes = coordinator.beginTurn(scope, 'desktop', 'req-jc17-conflict');
+        expect(leaseRes.ok).toBe(true);
+        if (leaseRes.ok) {
+          const appended = coordinator.append(leaseRes.lease, {
+            role: 'assistant',
+            body: 'Unsaved reply during conflict',
+          });
+          if (appended.ok) {
+            const res = await appended.committed;
+            expect(res.ok).toBe(false);
+          }
+          coordinator.finish(leaseRes.lease, 'completed');
+        }
+        expect(coordinator.getSnapshot().nativeWritesBlocked).toBe(true);
+
+        // Even while commits are still failing, clicking Reload session MUST accept the
+        // authoritative native snapshot and clear the deadlock instead of re-blocking!
+        const reloaded = await coordinator.reloadNativeSessions();
+        expect(reloaded.ok).toBe(true);
+        expect(coordinator.getSnapshot().nativeWritesBlocked).toBe(false);
+        expect(coordinator.getSnapshot().persistenceNotice).toBeUndefined();
+
+        // Once commits succeed again, New session and Retry save both work cleanly.
+        blockCommits = false;
+        const freshScope = coordinator.getVerifiedScope()!;
+        const created = await coordinator.createSession(freshScope, 'desktop');
+        expect(created.ok).toBe(true);
+        expect(coordinator.getSnapshot().nativeWritesBlocked).toBe(false);
+
+        const retried = await coordinator.retryNativeSync();
+        expect(retried.ok).toBe(true);
+        expect(coordinator.getSnapshot().nativeWritesBlocked).toBe(false);
+        coordinator.dispose();
+      } finally {
+        sqlite.close();
+      }
+    });
   });
 });

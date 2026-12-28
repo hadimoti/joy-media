@@ -19,11 +19,78 @@ import { PanelShell } from './PanelShell.js';
 import { SlidingTabFrame } from './SlidingTabFrame.js';
 import { ColorSwatchPicker } from './ColorPickerPopover.js';
 import { PropertyRow } from './components/PropertyRow.js';
+import {
+  SliderPropertyControl,
+  useTransientPropertyControl,
+} from './components/PropertyControlAdapters.js';
 import { TextTabIcon } from './icons.js';
 import { resolveObjectIdForSelection } from './sticker-bindings.js';
 import { TEXT_TEMPLATES, type TextTemplateV1 } from './text-template-catalog.js';
 import { insertTextTemplate } from './text-template-transaction.js';
 import type { EditorSession } from './editor-session.js';
+
+function TextRangeRow({
+  targetKey,
+  label,
+  value,
+  formatValue,
+  min,
+  max,
+  step,
+  onPreview,
+  onPreviewEnd,
+  onCommit,
+}: {
+  readonly targetKey: string;
+  readonly label: string;
+  readonly value: number;
+  readonly formatValue: (v: number) => string;
+  readonly min: number;
+  readonly max: number;
+  readonly step?: number | undefined;
+  readonly onPreview?: ((next: number) => void) | undefined;
+  readonly onPreviewEnd?: (() => void) | undefined;
+  readonly onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const displayed = draft ?? value;
+  useEffect(() => {
+    setDraft(null);
+  }, [targetKey]);
+  const adapter = useTransientPropertyControl<number>(
+    {
+      read: () => displayed,
+      preview: (next) => {
+        setDraft(next);
+        onPreview?.(next);
+      },
+      restore: () => {
+        setDraft(null);
+        onPreviewEnd?.();
+      },
+      commit: ({ next }) => {
+        setDraft(null);
+        onPreviewEnd?.();
+        onCommit(next);
+      },
+    },
+    label,
+    targetKey,
+  );
+  return (
+    <PropertyRow label={label} value={formatValue(displayed)}>
+      <SliderPropertyControl
+        value={displayed}
+        adapter={adapter}
+        ariaLabel={label}
+        min={min}
+        max={max}
+        step={step}
+        className=""
+      />
+    </PropertyRow>
+  );
+}
 
 type TextTab = 'templates' | 'edit';
 type TextCategory = 'All' | TextTemplateV1['category'];
@@ -55,6 +122,45 @@ const CATEGORIES: readonly TextCategory[] = [
   'Highlights',
   'Social',
 ];
+const SPAN_GRADIENT_PRESETS = [
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    stops: [
+      { offset: 0, color: '#059669' },
+      { offset: 0.5, color: '#34d399' },
+      { offset: 1, color: '#a7f3d0' },
+    ],
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson',
+    stops: [
+      { offset: 0, color: '#dc2626' },
+      { offset: 0.5, color: '#f87171' },
+      { offset: 1, color: '#fecaca' },
+    ],
+  },
+  {
+    id: 'cyan',
+    label: 'Cyan',
+    stops: [
+      { offset: 0, color: '#0284c7' },
+      { offset: 0.5, color: '#38bdf8' },
+      { offset: 1, color: '#bae6fd' },
+    ],
+  },
+  {
+    id: 'gold',
+    label: 'Gold',
+    stops: [
+      { offset: 0, color: '#d97706' },
+      { offset: 0.5, color: '#fbbf24' },
+      { offset: 1, color: '#fef08a' },
+    ],
+  },
+] as const;
+
 export function TextPanel({
   project,
   session,
@@ -62,6 +168,7 @@ export function TextPanel({
   playheadUs,
   onSelectClip,
   onProjectChange,
+  onProjectPreview,
   onProjectRevision,
   onImportProjectFont,
   onRequestInspectorEdit,
@@ -72,6 +179,7 @@ export function TextPanel({
   readonly playheadUs: number;
   readonly onSelectClip: (clipIds: readonly string[]) => void;
   readonly onProjectChange: (project: JoyProjectV1) => void;
+  readonly onProjectPreview?: ((project: JoyProjectV1 | undefined) => void) | undefined;
   readonly onProjectRevision: () => void;
   readonly onImportProjectFont?:
     ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
@@ -217,12 +325,26 @@ export function TextPanel({
                     projectFontSelection.capture(selectedText.id),
                   )
           }
-          onChange={(next) =>
+          onPreview={
+            onProjectPreview === undefined
+              ? undefined
+              : (next) =>
+                  onProjectPreview(
+                    next === undefined
+                      ? undefined
+                      : {
+                          ...project,
+                          visualObjects: { ...project.visualObjects, [next.id]: next },
+                        },
+                  )
+          }
+          onChange={(next) => {
+            onProjectPreview?.(undefined);
             onProjectChange({
               ...project,
               visualObjects: { ...project.visualObjects, [next.id]: next },
-            })
-          }
+            });
+          }}
         />
       )}
     </PanelShell>
@@ -447,11 +569,13 @@ function TemplatePreview({ template }: { readonly template: TextTemplateV1 }) {
 
 export function TextEditor({
   object,
+  onPreview,
   onChange,
   projectFonts = [],
   onImportProjectFont,
 }: {
   readonly object: VisualObjectV1;
+  readonly onPreview?: ((next: VisualObjectV1 | undefined) => void) | undefined;
   readonly onChange: (next: VisualObjectV1) => void;
   readonly projectFonts?: readonly { readonly family: string; readonly label: string }[];
   readonly onImportProjectFont?: ((file: File) => Promise<void>) | undefined;
@@ -476,6 +600,9 @@ export function TextEditor({
 
   const update = (patch: Partial<TextStyleV1>) =>
     onChange({ ...object, textStyle: { ...style, ...patch } });
+  const previewStyle = (patch: Partial<TextStyleV1>) =>
+    onPreview?.({ ...object, textStyle: { ...style, ...patch } });
+  const clearPreview = () => onPreview?.(undefined);
   const updateDocument = (nextDocument: TextDocumentV1) =>
     onChange({ ...object, text: textDocumentToString(nextDocument), textDocument: nextDocument });
   const updateRuns = (
@@ -668,21 +795,78 @@ export function TextEditor({
                 onChange={(hex) => updateSelectedRunStyle({ highlightColor: hex })}
               />
             </label>
-            <button
-              type="button"
-              className="text-inline-action"
-              aria-label="Toggle selected span accent"
-              aria-pressed={selectedRun.run.style?.highlightColor !== undefined}
-              onClick={() =>
-                selectedRun.run.style?.highlightColor === undefined
-                  ? updateSelectedRunStyle({ highlightColor: '#f6c453' })
-                  : clearSelectedRunStyle('highlightColor')
-              }
+            <div className="text-highlight-actions">
+              <button
+                type="button"
+                className="text-inline-action"
+                aria-label="Toggle selected span accent"
+                aria-pressed={selectedRun.run.style?.highlightColor !== undefined}
+                onClick={() =>
+                  selectedRun.run.style?.highlightColor === undefined
+                    ? updateSelectedRunStyle({ highlightColor: '#f6c453' })
+                    : clearSelectedRunStyle('highlightColor')
+                }
+              >
+                {selectedRun.run.style?.highlightColor === undefined
+                  ? 'Emphasize selected span'
+                  : 'Clear selected span accent'}
+              </button>
+              <button
+                type="button"
+                className="text-inline-action"
+                aria-label="Toggle selected span italic"
+                aria-pressed={Boolean(selectedRun.run.style?.italic)}
+                onClick={() =>
+                  selectedRun.run.style?.italic
+                    ? clearSelectedRunStyle('italic')
+                    : updateSelectedRunStyle({ italic: true })
+                }
+              >
+                {selectedRun.run.style?.italic ? 'Span italic: On' : 'Italic span'}
+              </button>
+            </div>
+            <div
+              className="text-highlight-actions"
+              role="group"
+              aria-label="Selected span gradient"
             >
-              {selectedRun.run.style?.highlightColor === undefined
-                ? 'Emphasize selected span'
-                : 'Clear selected span accent'}
-            </button>
+              {SPAN_GRADIENT_PRESETS.map((preset) => {
+                const isActive =
+                  selectedRun.run.style?.fill?.kind === 'linear-gradient' &&
+                  selectedRun.run.style.fill.stops[0]?.color === preset.stops[0].color;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="text-inline-action"
+                    aria-label={`Apply ${preset.label} gradient to selected span`}
+                    aria-pressed={isActive}
+                    onClick={() =>
+                      updateSelectedRunStyle({
+                        highlightColor: preset.stops[0].color,
+                        fill: {
+                          kind: 'linear-gradient',
+                          angleDeg: 90,
+                          stops: preset.stops.map((stop) => ({ ...stop })),
+                        },
+                      })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              {selectedRun.run.style?.fill?.kind === 'linear-gradient' && (
+                <button
+                  type="button"
+                  className="text-inline-action"
+                  aria-label="Clear selected span gradient"
+                  onClick={() => clearSelectedRunStyle('fill')}
+                >
+                  Clear gradient
+                </button>
+              )}
+            </div>
           </>
         )}
       </section>
@@ -721,25 +905,29 @@ export function TextEditor({
             />
           </label>
         )}
-        <PropertyRow label="Size" value={`${Math.round(style.fontSizePx)}px`}>
-          <input
-            type="range"
-            min={24}
-            max={220}
-            value={style.fontSizePx}
-            onChange={(event) => update({ fontSizePx: event.currentTarget.valueAsNumber })}
-          />
-        </PropertyRow>
-        <PropertyRow label="Weight" value={String(style.fontWeight)}>
-          <input
-            type="range"
-            min={300}
-            max={900}
-            step={50}
-            value={style.fontWeight}
-            onChange={(event) => update({ fontWeight: event.currentTarget.valueAsNumber })}
-          />
-        </PropertyRow>
+        <TextRangeRow
+          targetKey={`${object.id}:fontSizePx`}
+          label="Size"
+          value={style.fontSizePx}
+          formatValue={(v) => `${Math.round(v)}px`}
+          min={24}
+          max={220}
+          onPreview={(fontSizePx) => previewStyle({ fontSizePx })}
+          onPreviewEnd={clearPreview}
+          onCommit={(fontSizePx) => update({ fontSizePx })}
+        />
+        <TextRangeRow
+          targetKey={`${object.id}:fontWeight`}
+          label="Weight"
+          value={style.fontWeight}
+          formatValue={(v) => String(v)}
+          min={300}
+          max={900}
+          step={50}
+          onPreview={(fontWeight) => previewStyle({ fontWeight })}
+          onPreviewEnd={clearPreview}
+          onCommit={(fontWeight) => update({ fontWeight })}
+        />
         <label className="text-editor-row">
           <span>Align</span>
           <select
@@ -854,24 +1042,34 @@ export function TextEditor({
             }
           />
         </label>
-        <PropertyRow label="Stroke width" value={`${style.stroke?.widthPx ?? 0}px`}>
-          <input
-            type="range"
-            min={0}
-            max={12}
-            step={1}
-            value={style.stroke?.widthPx ?? 0}
-            onChange={(event) =>
-              update({
-                stroke: {
-                  color: style.stroke?.color ?? '#f6c453',
-                  widthPx: event.currentTarget.valueAsNumber,
-                  opacity: 1,
-                },
-              })
-            }
-          />
-        </PropertyRow>
+        <TextRangeRow
+          targetKey={`${object.id}:strokeWidthPx`}
+          label="Stroke width"
+          value={style.stroke?.widthPx ?? 0}
+          formatValue={(v) => `${v}px`}
+          min={0}
+          max={12}
+          step={1}
+          onPreview={(widthPx) =>
+            previewStyle({
+              stroke: {
+                color: style.stroke?.color ?? '#f6c453',
+                widthPx,
+                opacity: 1,
+              },
+            })
+          }
+          onPreviewEnd={clearPreview}
+          onCommit={(widthPx) =>
+            update({
+              stroke: {
+                color: style.stroke?.color ?? '#f6c453',
+                widthPx,
+                opacity: 1,
+              },
+            })
+          }
+        />
         <label className="text-color-row">
           <span>Shadow</span>
           <ColorSwatchPicker
@@ -890,25 +1088,37 @@ export function TextEditor({
             }
           />
         </label>
-        <PropertyRow label="Shadow blur" value={`${style.shadow?.blurPx ?? 0}px`}>
-          <input
-            type="range"
-            min={0}
-            max={32}
-            value={style.shadow?.blurPx ?? 0}
-            onChange={(event) =>
-              update({
-                shadow: {
-                  color: style.shadow?.color ?? '#000000',
-                  offsetX: style.shadow?.offsetX ?? 4,
-                  offsetY: style.shadow?.offsetY ?? 4,
-                  blurPx: event.currentTarget.valueAsNumber,
-                  opacity: style.shadow?.opacity ?? 0.55,
-                },
-              })
-            }
-          />
-        </PropertyRow>
+        <TextRangeRow
+          targetKey={`${object.id}:shadowBlurPx`}
+          label="Shadow blur"
+          value={style.shadow?.blurPx ?? 0}
+          formatValue={(v) => `${v}px`}
+          min={0}
+          max={32}
+          onPreview={(blurPx) =>
+            previewStyle({
+              shadow: {
+                color: style.shadow?.color ?? '#000000',
+                offsetX: style.shadow?.offsetX ?? 4,
+                offsetY: style.shadow?.offsetY ?? 4,
+                blurPx,
+                opacity: style.shadow?.opacity ?? 0.55,
+              },
+            })
+          }
+          onPreviewEnd={clearPreview}
+          onCommit={(blurPx) =>
+            update({
+              shadow: {
+                color: style.shadow?.color ?? '#000000',
+                offsetX: style.shadow?.offsetX ?? 4,
+                offsetY: style.shadow?.offsetY ?? 4,
+                blurPx,
+                opacity: style.shadow?.opacity ?? 0.55,
+              },
+            })
+          }
+        />
         <label className="text-color-row">
           <span>Glow</span>
           <ColorSwatchPicker
@@ -925,16 +1135,18 @@ export function TextEditor({
             }
           />
         </label>
-        <PropertyRow label="Opacity" value={style.opacity.toFixed(2)}>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={style.opacity}
-            onChange={(event) => update({ opacity: event.currentTarget.valueAsNumber })}
-          />
-        </PropertyRow>
+        <TextRangeRow
+          targetKey={`${object.id}:opacity`}
+          label="Opacity"
+          value={style.opacity}
+          formatValue={(v) => v.toFixed(2)}
+          min={0}
+          max={1}
+          step={0.01}
+          onPreview={(opacity) => previewStyle({ opacity })}
+          onPreviewEnd={clearPreview}
+          onCommit={(opacity) => update({ opacity })}
+        />
         <label className="text-editor-row">
           <span>Blend</span>
           <select

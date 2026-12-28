@@ -62,12 +62,17 @@ async function runOwnedSpeechProcess(
       '-I',
       '-S',
       '-B',
-      ...(platform === 'win32' ? ['-X', 'pycache_prefix=NUL'] : []),
+      ...(platform === 'win32' ? ['-X', 'utf8', '-X', 'pycache_prefix=NUL'] : []),
       controllerPath(platform),
       options.command,
       ...options.args,
     ],
-    { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+    {
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(platform === 'win32' ? { env: { ...process.env, PYTHONUTF8: '1' } } : {}),
+    },
   );
   return await new Promise<OwnedSpeechResult>((resolveResult, rejectResult) => {
     let buffer = '';

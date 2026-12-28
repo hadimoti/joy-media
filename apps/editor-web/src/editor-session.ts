@@ -196,12 +196,14 @@ export interface EditorSessionWriter {
  * change set as an artifact. Those have to undo together or the project is left
  * holding a record of a change that is no longer applied.
  */
+const MAX_UNDO_DEPTH = 200;
+
 interface HistoryStackEntry {
   readonly operations: readonly EditorOperation[];
   readonly label: string;
   readonly commandCount: number;
   readonly sequence: number;
-  readonly expectedVisualSnapshot?: string;
+  expectedVisualSnapshot?: string;
 }
 
 const timelineAdapter: PersistenceAdapter<SpikeProject, CommandTransaction> = {
@@ -280,8 +282,8 @@ export class EditorSession {
   readonly #compoundJournalScope: CompoundJournalScope;
   readonly #timelinePersistence: LocalProjectPersistence<SpikeProject, CommandTransaction>;
   readonly #visualObjectPersistence: LocalProjectPersistence<JoyProjectV1, VisualObjectTransaction>;
-  readonly #timeline: EditorCommandController;
-  readonly #visualObjects: VisualObjectProjectHistory;
+  #timeline: EditorCommandController;
+  #visualObjects: VisualObjectProjectHistory;
   readonly #undo: HistoryStackEntry[] = [];
   readonly #redo: HistoryStackEntry[] = [];
   readonly agentIdempotency: BrowserAgentIdempotencyStore;
@@ -333,6 +335,13 @@ export class EditorSession {
   #sequence = 0;
   /** A failed rollback leaves the journal as the only recovery authority. */
   #persistenceRecoveryRequired = false;
+  #cachedHistoryEntries:
+    | {
+        readonly undoSnapshot: readonly HistoryStackEntry[];
+        readonly redoSnapshot: readonly HistoryStackEntry[];
+        readonly entries: readonly HistoryEntry[];
+      }
+    | undefined;
 
   constructor(
     storage: BrowserKeyValueStore,
@@ -538,6 +547,16 @@ export class EditorSession {
   }
 
   get historyEntries(): readonly HistoryEntry[] {
+    const cached = this.#cachedHistoryEntries;
+    if (
+      cached !== undefined &&
+      cached.undoSnapshot.length === this.#undo.length &&
+      cached.redoSnapshot.length === this.#redo.length &&
+      this.#undo.every((entry, idx) => entry === cached.undoSnapshot[idx]) &&
+      this.#redo.every((entry, idx) => entry === cached.redoSnapshot[idx])
+    ) {
+      return cached.entries;
+    }
     const cursorSequence = this.historyCursorSequence;
     // Photoshop-style linear strip: Document → past → current tip → future redo states.
     const document: HistoryEntry = {
@@ -553,10 +572,15 @@ export class EditorSession {
       return this.#toEntry(e, isTip ? 'current' : 'undo');
     });
     const futureRows = [...this.#redo].reverse().map((e) => this.#toEntry(e, 'redo'));
-    if (cursorSequence === 0) {
-      return [document, ...futureRows];
-    }
-    return [document, ...pastRows, ...futureRows];
+    const entries = Object.freeze(
+      cursorSequence === 0 ? [document, ...futureRows] : [document, ...pastRows, ...futureRows],
+    );
+    this.#cachedHistoryEntries = {
+      undoSnapshot: [...this.#undo],
+      redoSnapshot: [...this.#redo],
+      entries,
+    };
+    return entries;
   }
 
   /** Sequence of the present state (0 = empty document / no commits). */
@@ -1122,14 +1146,21 @@ export class EditorSession {
    * already-recorded edit (for example creating default audio rows for newly
    * inserted timeline clips) so one Undo still reverses the user's action.
    */
-  synchronizeVisualProject(next: JoyProjectV1): JoyProjectV1 {
+  synchronizeVisualProject(
+    next: JoyProjectV1,
+    options?: { readonly rebaseMetadata?: boolean },
+  ): JoyProjectV1 {
     this.#assertPersistenceReady();
     this.#assertSnapshotCoverage(next);
+    const prev = this.#visualObjects.present;
     // Persist and validate before swapping the live document. Quota or schema
     // failures must leave the in-memory session on the last durable revision.
     const project = this.#visualObjectPersistence.saveSnapshot(next, false);
     this.#visualObjects.replacePresent(project);
     this.#visualObjectRevision += 1;
+    if (options?.rebaseMetadata === true) {
+      this.#rebaseSnapshotMetadata(prev, project, true);
+    }
     this.timelineMediaCacheScope.synchronizeAssets(project.assets);
     return project;
   }
@@ -1235,14 +1266,187 @@ export class EditorSession {
     this.#commitPersistencePlans(plans);
   }
 
+  /**
+   * Adopt a newly committed native project head bundle in-place on this live session
+   * without tearing down the mounted editor workspace (`S1-ui`).
+   */
+  adoptNativeHeadBundle(bundle: {
+    readonly timeline: SpikeProject;
+    readonly visual: JoyProjectV1;
+    readonly graph?: WorkflowGraphV2;
+    readonly artifacts?: ArtifactStore;
+    readonly lookInstances: LookInstancesDocument;
+  }): void {
+    this.#assertPersistenceReady();
+    if (
+      bundle.timeline.id !== this.#timeline.project.id ||
+      bundle.visual.id !== this.#visualObjects.present.id ||
+      bundle.lookInstances.id !== this.#lookInstancesDocument.id
+    ) {
+      throw new PersistenceError(
+        'PERSISTENCE_NATIVE_HEAD_SCOPE_MISMATCH',
+        'Native project head bundle does not match the open session project IDs.',
+      );
+    }
+    assertAuthoredSpeedSourcePair(bundle.timeline, bundle.visual);
+    const nextTimeline = this.#timelinePersistence.saveSnapshot(bundle.timeline, false);
+    const nextVisual = this.#visualObjectPersistence.saveSnapshot(bundle.visual, false);
+    if (!this.#lookInstancesLogInitialized) {
+      this.#lookInstancesPersistence.initialize(this.#lookInstancesDocument);
+      this.#lookInstancesLogInitialized = true;
+    }
+    const nextLooks = this.#lookInstancesPersistence.saveSnapshot(bundle.lookInstances, false);
+    if (this.#graphPersistence !== undefined) {
+      if (bundle.graph !== undefined) {
+        const nextGraphDoc: PersistedGraphDocument = {
+          id: this.#graphDocument.id,
+          graph: bundle.graph,
+        };
+        this.#graphDocument = this.#graphPersistence.saveSnapshot(nextGraphDoc, false);
+        this.#graphRevision += 1;
+        this.graphDocumentState = 'loaded';
+      } else {
+        const emptyGraphDoc: PersistedGraphDocument = {
+          id: this.#graphDocument.id,
+          graph: EMPTY_WORKFLOW_GRAPH,
+        };
+        this.#graphDocument = this.graphEnabled
+          ? this.#graphPersistence.saveSnapshot(emptyGraphDoc, false)
+          : emptyGraphDoc;
+        this.#graphRevision += 1;
+        this.graphDocumentState = this.graphEnabled ? 'loaded' : 'unavailable';
+      }
+    }
+    if (this.#artifactPersistence !== undefined) {
+      if (bundle.artifacts !== undefined) {
+        const nextArtifactDoc: PersistedArtifactDocument = {
+          id: this.#artifactDocument.id,
+          schemaVersion: 1,
+          store: bundle.artifacts,
+        };
+        this.#artifactDocument = this.#artifactPersistence.saveSnapshot(nextArtifactDoc, false);
+        this.#artifactRevision += 1;
+        this.artifactDocumentState = 'loaded';
+      } else {
+        const emptyArtifactDoc: PersistedArtifactDocument = {
+          id: this.#artifactDocument.id,
+          schemaVersion: 1,
+          store: EMPTY_ARTIFACT_STORE,
+        };
+        this.#artifactDocument = this.graphEnabled
+          ? this.#artifactPersistence.saveSnapshot(emptyArtifactDoc, false)
+          : emptyArtifactDoc;
+        this.#artifactRevision += 1;
+        this.artifactDocumentState = this.graphEnabled ? 'loaded' : 'unavailable';
+      }
+    }
+    this.#timeline = new EditorCommandController(nextTimeline);
+    this.#visualObjects = new VisualObjectProjectHistory(nextVisual);
+    this.#lookInstancesDocument = nextLooks;
+    this.#timelineRevision += 1;
+    this.#visualObjectRevision += 1;
+    this.#lookInstancesRevision += 1;
+    this.#undo.length = 0;
+    this.#redo.length = 0;
+    this.#snapshotUndo.length = 0;
+    this.#snapshotRedo.length = 0;
+    this.#graphUndo.length = 0;
+    this.#graphRedo.length = 0;
+    this.#artifactUndo.length = 0;
+    this.#artifactRedo.length = 0;
+    this.#lookInstancesSnapshotUndo.length = 0;
+    this.#lookInstancesSnapshotRedo.length = 0;
+    this.timelineMediaCacheScope.synchronizeAssets(nextVisual.assets);
+  }
+
   /** Persist project metadata without adding a creative undo entry. */
   renameProjectTitle(title: string): JoyProjectV1 {
     this.#assertPersistenceReady();
-    const next = { ...this.#visualObjects.present, title, updatedAt: new Date().toISOString() };
+    const prev = this.#visualObjects.present;
+    const next = { ...prev, title, updatedAt: new Date().toISOString() };
     this.#visualObjectPersistence.saveSnapshot(next, false);
     this.#visualObjects.replacePresent(next);
     this.#visualObjectRevision += 1;
+    this.#rebaseSnapshotMetadata(prev, next, false);
     return next;
+  }
+
+  /**
+   * Carry non-undoable metadata (`title`, `exportPreset`, `updatedAt`, and
+   * optionally derived `audio`) onto snapshot undo/redo entries so inline
+   * renames, export preset updates, and derived audio bookkeeping never brick
+   * `undo()` / `jumpToHistory()` with `PERSISTENCE_HISTORY_CONFLICT`.
+   */
+  #rebaseSnapshotMetadata(
+    prev: JoyProjectV1,
+    next: JoyProjectV1,
+    includeDerivedAudio: boolean,
+  ): void {
+    const hasTitle = prev.title !== next.title;
+    const hasExportPreset = prev.exportPreset !== next.exportPreset;
+    const hasUpdatedAt = prev.updatedAt !== next.updatedAt;
+    const hasAudio =
+      includeDerivedAudio && JSON.stringify(prev.audio) !== JSON.stringify(next.audio);
+    if (!hasTitle && !hasExportPreset && !hasUpdatedAt && !hasAudio) return;
+
+    const applyMetadata = (target: JoyProjectV1): JoyProjectV1 => {
+      if (!hasTitle && !hasExportPreset && !hasUpdatedAt) return target;
+      const copy: Record<string, unknown> = { ...target };
+      if (hasTitle) copy['title'] = next.title;
+      if (hasExportPreset) {
+        if (next.exportPreset === undefined) delete copy['exportPreset'];
+        else copy['exportPreset'] = next.exportPreset;
+      }
+      if (hasUpdatedAt) {
+        if (next.updatedAt === undefined) delete copy['updatedAt'];
+        else copy['updatedAt'] = next.updatedAt;
+      }
+      return copy as unknown as JoyProjectV1;
+    };
+
+    const topUndo = this.#snapshotUndo.at(-1);
+    const topRedo = this.#snapshotRedo.at(-1);
+    const prevCanonical = hasAudio ? canonicalJson(prev) : undefined;
+    const applyAudio = (target: JoyProjectV1): JoyProjectV1 => {
+      const nextCopy: Record<string, unknown> = { ...target };
+      if (next.audio === undefined) delete nextCopy['audio'];
+      else nextCopy['audio'] = next.audio;
+      return nextCopy as unknown as JoyProjectV1;
+    };
+    if (hasAudio && topUndo !== undefined && canonicalJson(topUndo.after) === prevCanonical) {
+      topUndo.after = applyAudio(topUndo.after);
+    }
+    if (hasAudio && topRedo !== undefined && canonicalJson(topRedo.before) === prevCanonical) {
+      topRedo.before = applyAudio(topRedo.before);
+    }
+
+    if (hasTitle || hasExportPreset || hasUpdatedAt) {
+      for (const entry of this.#snapshotUndo) {
+        entry.before = applyMetadata(entry.before);
+        entry.after = applyMetadata(entry.after);
+      }
+      for (const entry of this.#snapshotRedo) {
+        entry.before = applyMetadata(entry.before);
+        entry.after = applyMetadata(entry.after);
+      }
+    }
+
+    const rebaseExpectedSnapshot = (entry: HistoryStackEntry): void => {
+      if (entry.expectedVisualSnapshot === undefined) return;
+      let parsed: JoyProjectV1;
+      try {
+        parsed = JSON.parse(entry.expectedVisualSnapshot) as JoyProjectV1;
+      } catch {
+        return;
+      }
+      let updated = applyMetadata(parsed);
+      if (hasAudio && prevCanonical !== undefined && canonicalJson(parsed) === prevCanonical) {
+        updated = applyAudio(updated);
+      }
+      entry.expectedVisualSnapshot = canonicalJson(updated);
+    };
+    for (const entry of this.#undo) rebaseExpectedSnapshot(entry);
+    for (const entry of this.#redo) rebaseExpectedSnapshot(entry);
   }
 
   undo(): void {
@@ -1509,7 +1713,7 @@ export class EditorSession {
   }
 
   #assertVisualSnapshotMatches(expected: JoyProjectV1, direction: 'Undo' | 'Redo'): void {
-    if (JSON.stringify(this.#visualObjects.present) !== JSON.stringify(expected)) {
+    if (canonicalJson(this.#visualObjects.present) !== canonicalJson(expected)) {
       throw new PersistenceError(
         'PERSISTENCE_HISTORY_CONFLICT',
         `${direction} conflict: the visual document changed since this history snapshot`,
@@ -1519,13 +1723,13 @@ export class EditorSession {
 
   #checkCompoundVisualPrecondition(expected: JoyProjectV1 | undefined): string | undefined {
     if (expected === undefined) return undefined;
-    const snapshot = JSON.stringify(expected);
+    const snapshot = canonicalJson(expected);
     this.#assertCompoundVisualSnapshot(snapshot);
     return snapshot;
   }
 
   #assertCompoundVisualSnapshot(snapshot: string): void {
-    if (JSON.stringify(this.#visualObjects.present) !== snapshot) {
+    if (canonicalJson(this.#visualObjects.present) !== snapshot) {
       throw new PersistenceError(
         'PERSISTENCE_HISTORY_CONFLICT',
         'compound conflict: the visual document does not match the expected snapshot',
@@ -1671,6 +1875,45 @@ export class EditorSession {
       sequence: ++this.#sequence,
       ...(expectedVisualSnapshot === undefined ? {} : { expectedVisualSnapshot }),
     });
+    let evictedTimeline = false;
+    let evictedVisual = false;
+    while (this.#undo.length > MAX_UNDO_DEPTH) {
+      const evicted = this.#undo.shift();
+      if (evicted === undefined) break;
+      for (const operation of evicted.operations) {
+        if (operation === 'document-snapshot') this.#snapshotUndo.shift();
+        else if (operation === 'graph') this.#graphUndo.shift();
+        else if (operation === 'artifact') this.#artifactUndo.shift();
+        else if (operation === 'look-instance') this.#lookInstancesSnapshotUndo.shift();
+        else if (operation === 'timeline') evictedTimeline = true;
+        else if (operation === 'visual-object') evictedVisual = true;
+      }
+    }
+    if (evictedTimeline) {
+      let retainedTimeline = 0;
+      for (const entry of this.#undo) {
+        for (const op of entry.operations) {
+          if (op === 'timeline') retainedTimeline += 1;
+        }
+      }
+      while (this.#timeline.undoCount > retainedTimeline) {
+        this.#timeline.evictOldestUndo();
+      }
+    }
+    if (evictedVisual) {
+      let retainedVisual = 0;
+      for (const entry of this.#undo) {
+        for (const op of entry.operations) {
+          if (op === 'visual-object') retainedVisual += 1;
+        }
+      }
+      while (this.#visualObjects.undoCount > retainedVisual) {
+        this.#visualObjects.evictOldestUndo();
+      }
+    }
+    while (this.#snapshotUndo.length > MAX_UNDO_DEPTH) {
+      this.#snapshotUndo.shift();
+    }
     // Every per-bus redo stack is cleared, not just the one that was dispatched.
     // Clearing only the unified stack leaves the others holding records no
     // history entry refers to any more — harmless today because they sit below
@@ -1721,6 +1964,17 @@ export function recoverEditorSessionCompoundWrite(
   visualProjectId: string,
 ): void {
   recoverPreparedCompoundWrite(storage, { timelineProjectId, visualProjectId });
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(item as Record<string, unknown>).sort()) {
+      sorted[k] = (item as Record<string, unknown>)[k];
+    }
+    return sorted;
+  });
 }
 
 function recoverPreparedCompoundWrite(

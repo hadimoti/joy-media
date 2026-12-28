@@ -27,6 +27,12 @@ export class EditorCommandController {
   get canRedo(): boolean {
     return this.#history.canRedo;
   }
+  get undoCount(): number {
+    return this.#history.undoCount;
+  }
+  evictOldestUndo(): void {
+    this.#history.evictOldestUndo();
+  }
   dispatch(transaction: CommandTransaction): SpikeProject {
     return this.#history.apply(transaction);
   }

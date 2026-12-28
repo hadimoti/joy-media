@@ -2472,6 +2472,131 @@ describe('desktop.media channels', () => {
     });
   });
 
+  it('allows safe local Chatterbox preset voiceId slugs without a sourceAsset and fails closed on invalid or spoofed voiceIds', async () => {
+    const consentManager = createVoiceConsentManager();
+    const { db, orchestrator, handlers } = setup(undefined, undefined, {
+      voiceConsent: consentManager,
+    });
+    const bytes = new Uint8Array([1, 2, 3]);
+    handlers['desktop.media.asset.register']({
+      id: 'fa-voice',
+      kind: 'audio',
+      displayName: 'Voice reference',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.byteLength,
+    });
+    await handlers['desktop.media.asset.upload-original']({ assetId: 'fa-voice', bytes });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: [
+        'speech.synthesize',
+        'speech.model.chatterbox-fa',
+        'speech.model.chatterbox-en',
+      ],
+      lastHelloAt: 'T0',
+    });
+
+    // Valid Persian preset without sourceAsset uses BUILTIN_SPEECH_OUTPUT_REF_ID ('speech-output')
+    const faPreset = await handlers['desktop.media.speech.run']({
+      jobType: 'speech.synthesize',
+      payload: {
+        schemaVersion: 1,
+        language: 'fa-IR',
+        modelId: 'chatterbox-fa',
+        text: 'سلام',
+        voiceId: 'hadi-persian',
+      },
+      consent: { acknowledged: true, purpose: 'general' },
+    });
+    expect(faPreset).toMatchObject({ ok: true, data: { jobId: 'job-1' } });
+    expect(db.jobDispatch.get('job-1')?.refId).toBe('speech-output');
+    expect(JSON.parse(db.jobDispatch.get('job-1')!.payloadJson!)).toMatchObject({
+      modelId: 'chatterbox-fa',
+      voiceId: 'hadi-persian',
+      purpose: 'general',
+      worker: { consent: { acknowledged: true, purpose: 'general' } },
+    });
+    expect(consentManager.getVoice('hadi-persian')).toBeUndefined();
+    expect(orchestrator.lease('worker-1')).toMatchObject({
+      refId: 'speech-output',
+      payload: { modelId: 'chatterbox-fa', voiceId: 'hadi-persian' },
+    });
+
+    // Valid English preset without sourceAsset also routes through speech-output
+    const enPreset = await handlers['desktop.media.speech.run']({
+      jobType: 'speech.synthesize',
+      payload: {
+        schemaVersion: 1,
+        language: 'en-US',
+        modelId: 'chatterbox-en',
+        text: 'Hello preset',
+        voiceId: 'hadi-english',
+      },
+      consent: { acknowledged: true, purpose: 'general' },
+    });
+    expect(enPreset).toMatchObject({ ok: true, data: { jobId: 'job-2' } });
+    expect(db.jobDispatch.get('job-2')?.refId).toBe('speech-output');
+    expect(JSON.parse(db.jobDispatch.get('job-2')!.payloadJson!)).toMatchObject({
+      modelId: 'chatterbox-en',
+      voiceId: 'hadi-english',
+    });
+
+    // Missing both sourceAsset and preset voiceId still fails SOURCE_UNAVAILABLE for chatterbox-fa
+    await expect(
+      handlers['desktop.media.speech.run']({
+        jobType: 'speech.synthesize',
+        payload: {
+          schemaVersion: 1,
+          language: 'fa-IR',
+          modelId: 'chatterbox-fa',
+          text: 'سلام',
+        },
+        consent: { acknowledged: true, purpose: 'general' },
+      }),
+    ).resolves.toMatchObject({ ok: false, error: 'SOURCE_UNAVAILABLE' });
+
+    // Invalid / traversal / malformed preset slugs fail closed
+    for (const badVoiceId of [
+      '../escape',
+      '..',
+      'Hadi-Persian',
+      'hadi_persian',
+      '-leading',
+      'a'.repeat(65),
+    ]) {
+      await expect(
+        handlers['desktop.media.speech.run']({
+          jobType: 'speech.synthesize',
+          payload: {
+            schemaVersion: 1,
+            language: 'fa-IR',
+            modelId: 'chatterbox-fa',
+            text: 'سلام',
+            voiceId: badVoiceId,
+          },
+          consent: { acknowledged: true, purpose: 'general' },
+        }),
+      ).resolves.toMatchObject({ ok: false, error: 'Invalid media request' });
+    }
+
+    // Combining sourceAsset with even a valid preset voiceId slug stays strictly forbidden
+    await expect(
+      handlers['desktop.media.speech.run']({
+        jobType: 'speech.synthesize',
+        refId: 'fa-voice',
+        payload: {
+          schemaVersion: 1,
+          language: 'fa-IR',
+          modelId: 'chatterbox-fa',
+          text: 'سلام',
+          voiceId: 'hadi-persian',
+        },
+        consent: { acknowledged: true, purpose: 'general' },
+      }),
+    ).resolves.toMatchObject({ ok: false, error: 'CONSENT_DENIED' });
+    expect(db.jobDispatch.get('job-3')).toBeUndefined();
+  });
+
   it('returns the CANCELED code when a queued speech job is canceled', async () => {
     const { db, handlers } = setup();
     db.jobDispatch.savePresence({

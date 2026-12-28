@@ -101,16 +101,6 @@ export function createVoiceCloningConsentStore(
           'CONSENT_DENIED: At least one allowed purpose is required',
         );
       }
-      if (
-        params.scope.modelIds?.includes('chatterbox-fa') &&
-        (params.scope.allowCommercial ||
-          params.scope.purposes.some((purpose) => purpose !== 'personal-noncommercial'))
-      ) {
-        throw new VoiceConsentError(
-          'CONSENT_DENIED',
-          'CONSENT_DENIED: Persian Chatterbox consent scope must be non-commercial (personal-noncommercial)',
-        );
-      }
 
       const voice = await consentManager.enrollVoice({
         displayName: params.displayName,
@@ -231,15 +221,6 @@ export function createVoiceCloningConsentStore(
         throw new VoiceConsentError(
           'CONSENT_DENIED',
           'CONSENT_DENIED: Commercial synthesis is excluded from the consented cloning scope',
-        );
-      }
-      if (
-        params.modelId === 'chatterbox-fa' &&
-        (binding.scope.allowCommercial || params.purpose !== 'personal-noncommercial')
-      ) {
-        throw new VoiceConsentError(
-          'CONSENT_DENIED',
-          'CONSENT_DENIED: Chatterbox Persian cloning requires personal-noncommercial scope',
         );
       }
       return voice;

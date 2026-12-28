@@ -777,6 +777,72 @@ export class ProjectHeadLifecycle {
     }
   }
 
+  /**
+   * Read and bind the latest committed native head in-place without closing or
+   * remounting the open editor session (`S1-ui`).
+   */
+  async refreshLatestHead(
+    isWriterCurrent: () => boolean,
+    canCommit?: () => boolean,
+  ): Promise<
+    | {
+        readonly kind: 'updated' | 'unchanged';
+        readonly revision: string;
+        readonly bundle: ProjectDocumentBundle;
+      }
+    | { readonly kind: 'blocked-local-work' }
+    | { readonly kind: 'unavailable' }
+  > {
+    const active = this.#active;
+    if (
+      active === undefined ||
+      (active.mode !== 'bound' && active.mode !== 'local-draft') ||
+      !this.#writerIsCurrent(active.generation, isWriterCurrent)
+    )
+      return { kind: 'unavailable' };
+    try {
+      const head = await this.options.client.get(active.entry.id);
+      if (
+        !this.#isActive(active) ||
+        !this.#writerIsCurrent(active.generation, isWriterCurrent) ||
+        head.kind !== 'found' ||
+        head.projectId !== active.entry.id ||
+        !isRevision(head.revision) ||
+        !isProjectHeadBundle(head.bundle) ||
+        !bundleMatchesCatalog(active.entry, head.bundle)
+      )
+        return { kind: 'unavailable' };
+      if (head.revision === active.baseRevision) {
+        return { kind: 'unchanged', revision: head.revision, bundle: head.bundle };
+      }
+      const normalized = normalizeBundle(head.bundle);
+      if (normalized === undefined) return { kind: 'unavailable' };
+      const digest = await this.#hashBundle(normalized);
+      if (
+        !isSha256(digest) ||
+        !this.#isActive(active) ||
+        !this.#writerIsCurrent(active.generation, isWriterCurrent)
+      )
+        return { kind: 'unavailable' };
+      if (canCommit !== undefined && !canCommit()) {
+        return { kind: 'blocked-local-work' };
+      }
+      this.#writeWitness({
+        version: 1,
+        projectId: active.entry.id,
+        revision: head.revision,
+        bundleSha256: digest,
+      });
+      active.mode = 'bound';
+      active.baseRevision = head.revision;
+      active.confirmedSha256 = digest;
+      active.confirmedAssets = normalized.visual.assets;
+      return { kind: 'updated', revision: head.revision, bundle: normalized };
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  }
+
   cancel(): void {
     this.#generation += 1;
     this.#active = undefined;

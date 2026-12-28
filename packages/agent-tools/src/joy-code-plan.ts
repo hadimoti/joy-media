@@ -1,5 +1,11 @@
 import { containsForbiddenPattern, deepCheckForbiddenPatterns } from './creative-brief.js';
-import { PROPERTY_OWNER_KINDS, PROPERTY_TIME_DOMAINS } from '@joy-media/project-schema';
+import {
+  PROPERTY_OWNER_KINDS,
+  PROPERTY_TIME_DOMAINS,
+  type TextFillV1,
+  type TextHighlightSpanV1,
+  type TextShadowV1,
+} from '@joy-media/project-schema';
 
 export const JOY_CODE_PLAN_SCHEMA_VERSION = 1 as const;
 
@@ -27,7 +33,12 @@ export const JOY_CODE_OPERATION_KINDS = [
 
 export type JoyCodeOperationKind = (typeof JOY_CODE_OPERATION_KINDS)[number];
 
-export const JOY_MCP_ONLY_OPERATION_KINDS = ['stock.importAndPlace'] as const;
+export const JOY_MCP_ONLY_OPERATION_KINDS = [
+  'stock.importAndPlace',
+  'text.setStyle',
+  'timeline.addTrack',
+  'visualObject.remove',
+] as const;
 export type JoyMcpOnlyOperationKind = (typeof JOY_MCP_ONLY_OPERATION_KINDS)[number];
 export const JOY_MCP_OPERATION_KINDS = [
   ...JOY_CODE_OPERATION_KINDS,
@@ -35,7 +46,13 @@ export const JOY_MCP_OPERATION_KINDS = [
 ] as const;
 export type JoyMcpOperationKind = (typeof JOY_MCP_OPERATION_KINDS)[number];
 
-export const JOY_CODE_PLACEMENT_PRESETS = ['center', 'top', 'bottom', 'lower-third'] as const;
+export const JOY_CODE_PLACEMENT_PRESETS = [
+  'center',
+  'top',
+  'upper',
+  'bottom',
+  'lower-third',
+] as const;
 
 export type JoyCodePlacementPreset = (typeof JOY_CODE_PLACEMENT_PRESETS)[number];
 
@@ -157,6 +174,26 @@ export interface JoyCodeInsertTemplateOperationV1 extends JoyCodeOperationBase {
   readonly durationUs: number;
   readonly placementPreset: JoyCodePlacementPreset;
   readonly outputRef?: JoyCodeVisualObjectOutputRefV1;
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly italic?: boolean;
+  readonly color?: string;
+  readonly fill?: TextFillV1;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1;
+  readonly textShadow?: TextShadowV1;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
 }
 
 export interface JoyCodeSetTextContentOperationV1 extends JoyCodeOperationBase {
@@ -280,6 +317,19 @@ export interface JoyCodeSceneImportAndPlaceOperationV1 extends JoyCodeOperationB
   readonly presetFallback?: JoyCodeScenePresetIdV1;
   readonly expectedSha256?: string;
   readonly sceneId?: string;
+  readonly html?: string;
+  readonly files?: Readonly<Record<string, string>>;
+  readonly sceneDir?: string;
+  readonly htmlPath?: string;
+  readonly filePath?: string;
+  readonly path?: string;
+  readonly title?: string;
+  readonly entryPath?: string;
+  readonly transparentBackground?: boolean;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly trackId?: string;
   readonly compositionId?: string;
   readonly targetTrack: string;
   readonly startUs: number;
@@ -376,6 +426,50 @@ export interface JoyStockImportAndPlaceOperationV1 {
   readonly durationUs?: number;
 }
 
+export interface JoyMcpSetTextStyleOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'text.setStyle';
+  readonly objectId: string;
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly italic?: boolean;
+  readonly color?: string;
+  readonly fill?: TextFillV1;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1;
+  readonly textShadow?: TextShadowV1;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
+}
+
+export interface JoyMcpAddTrackOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'timeline.addTrack';
+  readonly family: 'visual' | 'audio';
+  readonly name?: string;
+  readonly trackId?: string;
+  readonly compositionId?: string;
+}
+
+export interface JoyMcpRemoveVisualObjectOperationV1 {
+  readonly id: string;
+  readonly dependsOn: readonly string[];
+  readonly kind: 'visualObject.remove';
+  readonly objectId: string;
+}
+
 export type JoyCodePlanOperationV1 =
   | JoyCodeTrimClipOperationV1
   | JoyCodeSplitClipOperationV1
@@ -399,7 +493,12 @@ export type JoyCodePlanOperationV1 =
 
 export type JoyCodeCompoundOperationV1 = JoyCodePlanOperationV1 | JoyCodeRemoteExtendedOperationV1;
 
-export type JoyMcpOperation = JoyCodePlanOperationV1 | JoyStockImportAndPlaceOperationV1;
+export type JoyMcpOperation =
+  | JoyCodePlanOperationV1
+  | JoyStockImportAndPlaceOperationV1
+  | JoyMcpSetTextStyleOperationV1
+  | JoyMcpAddTrackOperationV1
+  | JoyMcpRemoveVisualObjectOperationV1;
 
 export interface JoyCodeModelPlanV1 {
   readonly schemaVersion: typeof JOY_CODE_PLAN_SCHEMA_VERSION;
@@ -816,6 +915,26 @@ function parseOperation(
         'durationUs',
         'placementPreset',
         'outputRef',
+        'fontFamily',
+        'fontWeight',
+        'fontSizePx',
+        'italic',
+        'color',
+        'fill',
+        'maxWidthPx',
+        'shadow',
+        'textShadow',
+        'accentWord',
+        'accentColor',
+        'accentFontFamily',
+        'accentItalic',
+        'accentFontWeight',
+        'accentFontSizePx',
+        'accentFill',
+        'highlightSpans',
+        'xPx',
+        'yPx',
+        'anchorY',
       ],
       errors,
       path,
@@ -859,12 +978,40 @@ function parseOperation(
         path + '.durationUs',
       );
     }
+    const xPx = value.xPx;
+    if (
+      xPx !== undefined &&
+      (typeof xPx !== 'number' || !Number.isFinite(xPx) || Math.abs(xPx) > 100_000)
+    ) {
+      error(
+        errors,
+        'invalid-placement',
+        'xPx must be a finite number within [-100000, 100000]',
+        path + '.xPx',
+      );
+    }
+    const yPx = value.yPx;
+    if (
+      yPx !== undefined &&
+      (typeof yPx !== 'number' || !Number.isFinite(yPx) || Math.abs(yPx) > 100_000)
+    ) {
+      error(
+        errors,
+        'invalid-placement',
+        'yPx must be a finite number within [-100000, 100000]',
+        path + '.yPx',
+      );
+    }
     if (
       templateId === undefined ||
       content === undefined ||
       startUs === undefined ||
       durationUs === undefined ||
-      !JOY_CODE_PLACEMENT_PRESETS.includes(placementPreset as JoyCodePlacementPreset)
+      !JOY_CODE_PLACEMENT_PRESETS.includes(placementPreset as JoyCodePlacementPreset) ||
+      (xPx !== undefined &&
+        (typeof xPx !== 'number' || !Number.isFinite(xPx) || Math.abs(xPx) > 100_000)) ||
+      (yPx !== undefined &&
+        (typeof yPx !== 'number' || !Number.isFinite(yPx) || Math.abs(yPx) > 100_000))
     )
       return undefined;
     return {
@@ -876,6 +1023,8 @@ function parseOperation(
       durationUs,
       placementPreset: placementPreset as JoyCodePlacementPreset,
       ...(outputRef === undefined ? {} : { outputRef }),
+      ...(xPx === undefined ? {} : { xPx }),
+      ...(yPx === undefined ? {} : { yPx }),
     };
   }
 

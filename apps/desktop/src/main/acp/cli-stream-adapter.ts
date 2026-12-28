@@ -266,6 +266,84 @@ function flattenPromptBlocks(blocks: readonly Record<string, unknown>[]): string
  * CCSwitch proxy, `qwen` 1.0+, and `codex exec --json`) without requiring bulky external npm
  * wrapper packages. Emits the exact same `sessionUpdate` events as OpenFilm's `AgentSession`.
  */
+function extractToolResultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((entry) => {
+        if (typeof entry === 'string') return entry;
+        if (
+          entry &&
+          typeof entry === 'object' &&
+          typeof (entry as Record<string, unknown>)['text'] === 'string'
+        ) {
+          return String((entry as Record<string, unknown>)['text']);
+        }
+        return '';
+      })
+      .filter((s) => s.length > 0)
+      .join('\n');
+  }
+  if (content && typeof content === 'object') {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec['text'] === 'string') return rec['text'];
+    if (typeof rec['output'] === 'string') return rec['output'];
+  }
+  return '';
+}
+
+function isProcessPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+const SHELL_TOOL_NAME_RE =
+  /^(?:bash|sh|shell|powershell|pwsh|cmd|run_shell_command|run_command|execute_command|exec_command|terminal)$/i;
+
+/**
+ * Determines whether a `tool_result` from a CLI coding harness (Qwen Code / Claude Code)
+ * represents a background shell command whose child process is still running (`BUG-P11-JC-07`).
+ * Prevents premature `completed` notifications before the background process exits.
+ */
+export function isBackgroundToolResultStillRunning(options: {
+  readonly requestedBackground: boolean;
+  readonly rawOutput: unknown;
+  readonly toolName?: string | undefined;
+  readonly checkPidAlive?: ((pid: number) => boolean) | undefined;
+}): boolean {
+  if (
+    !options.requestedBackground &&
+    typeof options.toolName === 'string' &&
+    !SHELL_TOOL_NAME_RE.test(options.toolName.trim())
+  ) {
+    return false;
+  }
+  const text = extractToolResultText(options.rawOutput);
+  const indicatesBackgroundStart =
+    options.requestedBackground ||
+    /\b(?:started|running|launched)\s+in\s+(?:the\s+)?background\b|\bbackground\s+(?:task|process|shell|job|command)\s+(?:started|launched|id|pid)\b/i.test(
+      text,
+    );
+  if (!indicatesBackgroundStart) return false;
+  const indicatesExited =
+    /\b(?:exited\s+with|exit\s+code\s*[:=]?\s*\d+|process\s+(?:exited|ended|finished|completed)|completed\s+with\s+exit|terminated)\b/i.test(
+      text,
+    );
+  if (indicatesExited) return false;
+  const pidMatch = /\bpid\s*[:=#]?\s*(\d{2,9})\b/i.exec(text);
+  const pid = pidMatch ? Number(pidMatch[1]) : undefined;
+  if (pid !== undefined) {
+    const checkAlive = options.checkPidAlive ?? isProcessPidAlive;
+    return checkAlive(pid);
+  }
+  return true;
+}
+
 export class CliStreamSession {
   readonly opts: CliStreamSessionOptions;
   readonly spec = AGENTS['claude'];
@@ -731,6 +809,8 @@ export class CliStreamSession {
 
       const codexTextLengths = new Map<string, number>();
       const codexReasoningLengths = new Map<string, number>();
+      const backgroundToolCallIds = new Set<string>();
+      const toolNameByCallId = new Map<string, string>();
       let lastErrorText: string | null = null;
       let sawAuthError = false;
 
@@ -1125,7 +1205,18 @@ export class CliStreamSession {
                 }
                 const callId = String(item['id'] ?? `tc-${randomUUID().slice(0, 8)}`);
                 const name = String(item['name'] ?? 'tool');
+                toolNameByCallId.set(callId, name);
                 const input = item['input'];
+                if (input && typeof input === 'object' && !Array.isArray(input)) {
+                  const inputRec = input as Record<string, unknown>;
+                  if (
+                    inputRec['run_in_background'] === true ||
+                    inputRec['is_background'] === true ||
+                    inputRec['background'] === true
+                  ) {
+                    backgroundToolCallIds.add(callId);
+                  }
+                }
                 if (
                   (name === 'TodoWrite' || name === 'update_plan_steps') &&
                   input &&
@@ -1172,10 +1263,28 @@ export class CliStreamSession {
             for (const part of content) {
               const item = part as Record<string, unknown>;
               if (item['type'] === 'tool_result' && typeof item['tool_use_id'] === 'string') {
+                const callId = item['tool_use_id'];
+                const isError = item['is_error'] === true;
+                const requestedBackground = backgroundToolCallIds.has(callId);
+                const toolName = toolNameByCallId.get(callId);
+                const isShellTool =
+                  typeof toolName === 'string' && SHELL_TOOL_NAME_RE.test(toolName.trim());
+                const stillRunning =
+                  !isError &&
+                  (requestedBackground || isShellTool) &&
+                  isBackgroundToolResultStillRunning({
+                    requestedBackground,
+                    toolName,
+                    rawOutput: item['content'],
+                  });
+                if (!stillRunning) {
+                  backgroundToolCallIds.delete(callId);
+                  toolNameByCallId.delete(callId);
+                }
                 this.opts.onUpdate?.({
                   sessionUpdate: 'tool_call_update',
-                  toolCallId: item['tool_use_id'],
-                  status: item['is_error'] === true ? 'failed' : 'completed',
+                  toolCallId: callId,
+                  status: isError ? 'failed' : stillRunning ? 'in_progress' : 'completed',
                   rawOutput: item['content'],
                 });
               }
@@ -1278,6 +1387,18 @@ export class CliStreamSession {
         if (settled) return;
         settled = true;
         clearTimer();
+        // Drain any buffered trailing NDJSON chunk already sitting in stdout before detaching.
+        let bufferedChunk: Buffer | string | null;
+        while ((bufferedChunk = child.stdout?.read?.() ?? null) !== null) {
+          stdoutBuf += String(bufferedChunk);
+          let nl = stdoutBuf.indexOf('\n');
+          while (nl >= 0) {
+            const line = stdoutBuf.slice(0, nl);
+            stdoutBuf = stdoutBuf.slice(nl + 1);
+            handleLine(line);
+            nl = stdoutBuf.indexOf('\n');
+          }
+        }
         if (stdoutBuf.trim().length > 0) handleLine(stdoutBuf);
         // Release pipe listeners without killing detached background grandchildren (BUG-QA-14).
         child.stdout?.removeAllListeners();

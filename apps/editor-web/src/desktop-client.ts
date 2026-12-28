@@ -3,6 +3,7 @@ import {
   parseAgentReasoningEffort,
   type AgentReasoningEffort,
   type AgentSlotId,
+  type LocalBridgesConfig,
   type RegistryProviderId,
 } from '@joy-media/provider-sdk';
 import { isJoyAgentProviderId, type JoyAgentProviderId } from './joy-agent/protocol.js';
@@ -55,6 +56,7 @@ export interface DesktopJoyBridge {
   onTelegramStatus?(listener: (status: DesktopTelegramStatus) => void): () => void;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;
   onDroppedImportProgress?(listener: (progress: DesktopDroppedImportProgress) => void): () => void;
+  acpRevealExport?(exportId: string): Promise<{ readonly ok: boolean; readonly error?: string }>;
 }
 
 export interface DesktopDroppedFileTicket {
@@ -264,6 +266,8 @@ export interface DesktopProviderProfile {
 export interface SaveDesktopProviderProfileRequest {
   /** The owner has confirmed this public custom endpoint (S8). */
   readonly acknowledgedPublicEndpoint?: boolean | undefined;
+  /** Explicit opt-in allowing RFC1918 LAN bridge addresses for `strata`. */
+  readonly allowExplicitLanBridge?: boolean | undefined;
   readonly id?: string | undefined;
   readonly name?: string | undefined;
   readonly provider: string;
@@ -289,8 +293,12 @@ export async function saveDesktopProviderProfile(
   const keyless = request.apiKey === undefined || request.apiKey === '';
   const verdict = evaluateEndpoint(request.provider, request.baseUrl, {
     consentToPublicEndpoint: request.acknowledgedPublicEndpoint === true,
+    allowExplicitLanBridge: request.allowExplicitLanBridge === true,
   });
-  const local = verdict.allowed && verdict.kind === 'loopback';
+  const local =
+    verdict.allowed &&
+    (verdict.kind === 'loopback' ||
+      (request.provider === 'strata' && verdict.kind === 'lan-bridge'));
   const payload =
     request.id === undefined && keyless && local ? { ...request, apiKey: 'not-provided' } : request;
   const data = await requireBridge().invoke('desktop.provider-profile.save', payload);
@@ -772,6 +780,8 @@ export interface DesktopAssetCatalog {
     readonly image: number;
     readonly video?: number;
   };
+  /** Stat-cached 3D model count returned with catalog metadata so the 3D tab badge is accurate before opening 3D. */
+  readonly models3dTotal?: number;
   readonly assets: readonly unknown[];
 }
 
@@ -1295,12 +1305,23 @@ export async function listDesktopPersonalProviders(): Promise<
   return Array.isArray(data) ? (data as readonly DesktopPersonalProviderEntry[]) : [];
 }
 
+/** Dispatched when WanGP local bridges or personal visual providers (Runway/Kling) change. */
+export const GENERATION_PROVIDERS_CHANGED_EVENT = 'joy:generation-providers-changed';
+
+function notifyGenerationProvidersChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(GENERATION_PROVIDERS_CHANGED_EVENT));
+  }
+}
+
 export async function connectDesktopPersonalProvider(
-  providerId: 'runway' | 'kling',
+  providerId: 'runway' | 'kling' | 'wangp',
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.connect', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.connect', {
     providerId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function refreshDesktopPersonalProvider(
@@ -1317,31 +1338,39 @@ export async function reconnectDesktopPersonalProvider(
   providerId: 'runway' | 'kling',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.reconnect', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.reconnect', {
     providerId,
     accountRefId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function switchDesktopPersonalProviderAccount(
   providerId: 'runway' | 'kling',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.switch', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.switch', {
     providerId,
     accountRefId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function disconnectDesktopPersonalProvider(
-  providerId: 'runway' | 'kling',
+  providerId: 'runway' | 'kling' | 'wangp',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.disconnect', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.disconnect', {
     providerId,
     accountRefId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
+
+export type DesktopPersonalGenerationProviderId = 'runway' | 'kling' | 'wangp';
 
 export interface DesktopPersonalGenerationModel {
   readonly modelId: string;
@@ -1350,10 +1379,15 @@ export interface DesktopPersonalGenerationModel {
   readonly supportsImageConditioning: boolean;
   readonly aspectRatios?: readonly string[] | undefined;
   readonly durationsSeconds?: readonly number[] | undefined;
+  readonly allowedResolutions?: readonly string[] | undefined;
+  readonly resolutionBudget?: string | undefined;
+  readonly isTemplate?: boolean | undefined;
+  readonly pricingSource?:
+    'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown' | undefined;
 }
 
 export interface DesktopPersonalGenerationDiscovery {
-  readonly providerId: 'runway' | 'kling';
+  readonly providerId: DesktopPersonalGenerationProviderId;
   readonly accountRefId: string;
   readonly connectionGeneration: number;
   readonly discoveredAt: string;
@@ -1363,9 +1397,16 @@ export interface DesktopPersonalGenerationDiscovery {
   readonly balanceUnitLabel?: string | undefined;
 }
 
+export interface DesktopPersonalGenerationPreflightMeta {
+  readonly canvasDimensions?: string | undefined;
+  readonly windowPlan?: string | undefined;
+  readonly queueDepth?: number | undefined;
+}
+
 export interface DesktopPersonalGenerationQuote {
   readonly durableJobId: string;
-  readonly providerId: 'runway' | 'kling';
+  readonly approvedRootId?: string | undefined;
+  readonly providerId: DesktopPersonalGenerationProviderId;
   readonly accountRefId: string;
   readonly connectionGeneration: number;
   readonly modelId: string;
@@ -1373,6 +1414,16 @@ export interface DesktopPersonalGenerationQuote {
   readonly prompt: string;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
   readonly quote:
     | {
         readonly known: true;
@@ -1380,7 +1431,10 @@ export interface DesktopPersonalGenerationQuote {
         readonly estimatedCredits: number;
         readonly upperBoundCredits?: number | undefined;
         readonly unitLabel: string;
+        readonly pricingSource?:
+          'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown' | undefined;
         readonly blocksCharge: false;
+        readonly preflightMeta?: DesktopPersonalGenerationPreflightMeta | undefined;
       }
     | {
         readonly known: false;
@@ -1394,7 +1448,7 @@ export interface DesktopPersonalGenerationJob {
   readonly durableJobId: string;
   readonly projectId: string;
   readonly approvedRootId: string;
-  readonly providerId: 'runway' | 'kling';
+  readonly providerId: DesktopPersonalGenerationProviderId;
   readonly modelId: string;
   readonly mediaKind: 'image' | 'video';
   readonly prompt: string;
@@ -1403,6 +1457,9 @@ export interface DesktopPersonalGenerationJob {
   readonly approvalDigest: string;
   readonly estimatedCredits?: number | undefined;
   readonly unitLabel?: string | undefined;
+  readonly pricingSource?:
+    'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown' | undefined;
+  readonly blocksCharge?: boolean | undefined;
   readonly phase:
     | 'queued'
     | 'submitting'
@@ -1432,7 +1489,7 @@ export interface DesktopPersonalGenerationJob {
 }
 
 export async function discoverDesktopPersonalGeneration(
-  providerId: 'runway' | 'kling',
+  providerId: DesktopPersonalGenerationProviderId,
 ): Promise<DesktopPersonalGenerationDiscovery> {
   return (await requireBridge().invoke('desktop.personal-generation.discover', {
     providerId,
@@ -1442,12 +1499,22 @@ export async function discoverDesktopPersonalGeneration(
 export async function quoteDesktopPersonalGeneration(input: {
   readonly projectId: string;
   readonly approvedRootId?: string | undefined;
-  readonly providerId: 'runway' | 'kling';
+  readonly providerId: DesktopPersonalGenerationProviderId;
   readonly modelId: string;
   readonly mediaKind: 'image' | 'video';
   readonly prompt: string;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
 }): Promise<DesktopPersonalGenerationQuote> {
   return (await requireBridge().invoke(
     'desktop.personal-generation.quote',
@@ -1459,7 +1526,7 @@ export async function submitDesktopPersonalGeneration(input: {
   readonly durableJobId: string;
   readonly projectId: string;
   readonly approvedRootId: string;
-  readonly providerId: 'runway' | 'kling';
+  readonly providerId: DesktopPersonalGenerationProviderId;
   readonly accountRefId: string;
   readonly connectionGeneration: number;
   readonly modelId: string;
@@ -1467,14 +1534,150 @@ export async function submitDesktopPersonalGeneration(input: {
   readonly prompt: string;
   readonly durationSeconds?: number | undefined;
   readonly aspectRatio?: string | undefined;
+  readonly resolution?: string | undefined;
+  readonly fps?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly templateId?: string | undefined;
+  readonly steps?: number | undefined;
+  readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
+  readonly startImageRef?: string | undefined;
+  readonly endImageRef?: string | undefined;
+  readonly referenceAssetRefs?: readonly string[] | undefined;
   readonly quoteId?: string | undefined;
   readonly estimatedCredits?: number | undefined;
+  readonly pricingSource?:
+    'provider-quote' | 'provider-upper-bound' | 'free-local' | 'unknown' | undefined;
+  readonly blocksCharge?: boolean | undefined;
   readonly approvalDigest: string;
 }): Promise<DesktopPersonalGenerationJob> {
   return (await requireBridge().invoke(
     'desktop.personal-generation.submit',
     input,
   )) as DesktopPersonalGenerationJob;
+}
+
+export async function stageDesktopPersonalGenerationFrame(
+  dataUrl: string,
+  label?: string,
+): Promise<{ readonly refId: string; readonly label: string }> {
+  return (await requireBridge().invoke('desktop.personal-generation.stage-frame', {
+    dataUrl,
+    ...(label !== undefined ? { label } : {}),
+  })) as { readonly refId: string; readonly label: string };
+}
+
+// ===== Local Open-Weight Model Bridges (Strata LLM + WanGP Visuals, v1.2.3) =====
+
+export interface DesktopLocalBridgesSnapshot {
+  readonly config: LocalBridgesConfig;
+  readonly hasStrataApiKey: boolean;
+  readonly hasWangpBearerToken: boolean;
+}
+
+export interface DesktopStrataModelInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly contextLength?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly modalities?: readonly string[] | undefined;
+}
+
+export interface DesktopStrataInspectResponse {
+  readonly inspection: {
+    readonly ok: true;
+    readonly loaded: boolean;
+    readonly origin: string;
+    readonly baseUrl: string;
+    readonly models: readonly DesktopStrataModelInfo[];
+    readonly capabilities: {
+      readonly supportsTools: boolean;
+      readonly supportsParallelToolCalls: boolean;
+      readonly supportsVision: boolean;
+      readonly isSleeping: boolean;
+    };
+    readonly healthStatus?: string | undefined;
+  };
+  readonly config: LocalBridgesConfig;
+}
+
+export type DesktopStrataControlAction = 'load' | 'unload' | 'vram-shrink' | 'vram-restore';
+
+export interface DesktopStrataControlResponse {
+  readonly control: {
+    readonly ok: true;
+    readonly action: DesktopStrataControlAction;
+    readonly status: number;
+    readonly message?: string | undefined;
+  };
+  readonly config: LocalBridgesConfig;
+}
+
+export async function getDesktopLocalBridges(): Promise<DesktopLocalBridgesSnapshot> {
+  return (await requireBridge().invoke('desktop.local-bridges.get')) as DesktopLocalBridgesSnapshot;
+}
+
+export async function saveDesktopLocalBridges(
+  config: LocalBridgesConfig,
+): Promise<DesktopLocalBridgesSnapshot> {
+  const result = (await requireBridge().invoke(
+    'desktop.local-bridges.save',
+    config,
+  )) as DesktopLocalBridgesSnapshot;
+  notifyGenerationProvidersChanged();
+  return result;
+}
+
+export async function setDesktopLocalBridgeSecret(
+  bridge: 'strata' | 'wangp',
+  secret: string,
+): Promise<{
+  readonly bridge: 'strata' | 'wangp';
+  readonly hasStrataApiKey: boolean;
+  readonly hasWangpBearerToken: boolean;
+}> {
+  return (await requireBridge().invoke('desktop.local-bridges.set-secret', {
+    bridge,
+    secret,
+  })) as {
+    readonly bridge: 'strata' | 'wangp';
+    readonly hasStrataApiKey: boolean;
+    readonly hasWangpBearerToken: boolean;
+  };
+}
+
+export async function clearDesktopLocalBridgeSecret(bridge: 'strata' | 'wangp'): Promise<{
+  readonly bridge: 'strata' | 'wangp';
+  readonly hasStrataApiKey: boolean;
+  readonly hasWangpBearerToken: boolean;
+}> {
+  return (await requireBridge().invoke('desktop.local-bridges.clear-secret', {
+    bridge,
+  })) as {
+    readonly bridge: 'strata' | 'wangp';
+    readonly hasStrataApiKey: boolean;
+    readonly hasWangpBearerToken: boolean;
+  };
+}
+
+export async function inspectDesktopStrataBridge(input?: {
+  readonly baseUrl?: string | undefined;
+  readonly allowLan?: boolean | undefined;
+}): Promise<DesktopStrataInspectResponse> {
+  return (await requireBridge().invoke(
+    'desktop.local-bridges.inspect-strata',
+    input ?? {},
+  )) as DesktopStrataInspectResponse;
+}
+
+export async function controlDesktopStrataBridge(
+  action: DesktopStrataControlAction,
+  reserveMib?: number,
+): Promise<DesktopStrataControlResponse> {
+  return (await requireBridge().invoke('desktop.local-bridges.control-strata', {
+    action,
+    ...(reserveMib !== undefined ? { reserveMib } : {}),
+  })) as DesktopStrataControlResponse;
 }
 
 export async function listDesktopPersonalGenerationJobs(): Promise<

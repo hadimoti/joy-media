@@ -56,7 +56,7 @@ export function prepareTextTemplateInsertion(
   playheadUs: number,
   idSuffix: string,
   durationOverrideUs?: number,
-  placement: 'center' | 'top' | 'bottom' | 'lower-third' = 'center',
+  placement: 'center' | 'top' | 'upper' | 'bottom' | 'lower-third' = 'center',
   contentOverride?: string,
 ): PreparedTextTemplateInsertion | undefined {
   const composition = timeline.compositions[timeline.rootCompositionId];
@@ -66,10 +66,14 @@ export function prepareTextTemplateInsertion(
   const objectId = `text-${template.id}-${idSuffix}`;
   const clipId = `clip-${objectId}`;
   const requestedDurationUs = durationOverrideUs ?? 5_000_000;
-  const startUs = Math.max(
-    0,
-    Math.min(playheadUs, Math.max(0, composition.durationUs - requestedDurationUs)),
-  );
+  const clampedPlayheadUs = Math.max(0, Math.min(playheadUs, composition.durationUs));
+  const remainingUs = composition.durationUs - clampedPlayheadUs;
+  // Minimum visible title duration (100ms) when clamping against timeline end (BUG-P11-JC-24).
+  const minClampedDurationUs = Math.min(requestedDurationUs, 100_000);
+  const startUs =
+    remainingUs >= minClampedDurationUs
+      ? clampedPlayheadUs
+      : Math.max(0, composition.durationUs - requestedDurationUs);
   const durationUs = Math.min(requestedDurationUs, composition.durationUs - startUs);
   if (durationUs <= 0) return undefined;
   const scaledTextStyle = textTemplateStyleForCanvas(
@@ -92,13 +96,23 @@ export function prepareTextTemplateInsertion(
         resolvedText,
       ),
       y:
-        placement === 'top'
-          ? visualComposition.height * 0.2
-          : placement === 'bottom'
-            ? visualComposition.height * 0.8
-            : placement === 'lower-third'
-              ? visualComposition.height * 0.72
-              : visualComposition.height / 2,
+        visualComposition.height > visualComposition.width
+          ? placement === 'top'
+            ? (visualComposition.height * 240) / 1920
+            : placement === 'upper'
+              ? (visualComposition.height * 320) / 1920
+              : placement === 'lower-third'
+                ? (visualComposition.height * 1320) / 1920
+                : placement === 'bottom'
+                  ? (visualComposition.height * 1360) / 1920
+                  : visualComposition.height / 2
+          : placement === 'top' || placement === 'upper'
+            ? visualComposition.height * 0.2
+            : placement === 'bottom'
+              ? visualComposition.height * 0.8
+              : placement === 'lower-third'
+                ? visualComposition.height * 0.72
+                : visualComposition.height / 2,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,

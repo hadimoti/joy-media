@@ -160,6 +160,7 @@ export class LocalDatabase {
     this.now = options.now ?? (() => new Date().toISOString());
     this.idFactory = options.idFactory ?? (() => crypto.randomUUID());
     this.db = new DatabaseSync(options.filePath);
+    this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec('PRAGMA journal_mode = WAL');
     this.jobDispatch = new SqliteJobDispatchStore(this.db);
     this.generationJobs = new SqliteGenerationJobStore(this.db);
@@ -239,11 +240,12 @@ export class LocalDatabase {
     runMigrations(this.db, { now: this.now, ...(options.migration ?? {}) });
     // A key whose save never reached its profile row belongs to no profile. Nothing is saving while
     // the database opens, so those rows can go now (PLAN-v4 §6c).
-    // Preserve Personal AI provider OAuth tokens (`joy.pa.oauth.*`) and Telegram bot tokens
-    // (`joy.telegram.bot.*`), which are indexed outside `provider_profiles`.
+    // Preserve Personal AI provider OAuth tokens (`joy.pa.oauth.*`), Telegram bot tokens
+    // (`joy.telegram.bot.*`), and local bridge keys (`local-bridge:*`), which are indexed
+    // outside `provider_profiles`.
     this.db
       .prepare(
-        "DELETE FROM secrets WHERE handle_id NOT LIKE 'joy.pa.oauth.%' AND handle_id NOT LIKE 'joy.telegram.bot.%' AND handle_id NOT IN (SELECT secret_handle_id FROM provider_profiles)",
+        "DELETE FROM secrets WHERE handle_id NOT LIKE 'joy.pa.oauth.%' AND handle_id NOT LIKE 'joy.telegram.bot.%' AND handle_id NOT LIKE 'local-bridge:%' AND handle_id NOT IN (SELECT secret_handle_id FROM provider_profiles)",
       )
       .run();
   }
@@ -311,9 +313,10 @@ export class LocalDatabase {
    * Worker that no longer exists. This is the desktop host's crash-recovery contract for jobs.
    */
   recoverInterrupted(): readonly JobRecord[] {
-    const interrupted = this.listJobs().filter(
-      (job) => job.status === 'queued' || job.status === 'running',
-    );
+    const rows = this.db
+      .prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at ASC")
+      .all() as unknown as readonly JobRow[];
+    const interrupted = rows.map(jobFromRow);
     if (interrupted.length === 0) return [];
     const clearLeaseStmt = this.db.prepare(
       'UPDATE job_dispatch SET lease_token = NULL, lease_expires_at = NULL WHERE job_id = ?',
@@ -586,20 +589,15 @@ export class LocalDatabase {
   getAssetLibraryInfo(overrideDir?: string): AssetLibraryInfo {
     const dir = overrideDir ?? this.getAssetLibraryDirectory();
     const defaultDir = this.getDefaultAssetLibraryDirectory();
-    const isDefault = path.normalize(dir) === path.normalize(defaultDir);
+    const isDefault =
+      this.assetLibraryDirectoryKey(dir) === this.assetLibraryDirectoryKey(defaultDir);
     const exists = fs.existsSync(dir);
     const catalogPath = path.join(dir, 'catalog.json');
     const hasCatalog = fs.existsSync(catalogPath);
     let counts = EMPTY_ASSET_LIBRARY_COUNTS;
     if (hasCatalog) {
       try {
-        const raw = fs.readFileSync(catalogPath, 'utf8');
-        const parsed = JSON.parse(raw);
-        // The asset list is the catalogue itself; a missing list is empty rather
-        // than an invitation to trust a second, potentially stale source.
-        if (Array.isArray(parsed.assets)) {
-          counts = countLibraryAssets(parsed.assets.filter(isVisibleLibraryAsset));
-        }
+        counts = readCachedAssetLibraryCountsSync(dir, catalogPath);
       } catch {
         // ignore read error
       }
@@ -619,6 +617,54 @@ export class LocalDatabase {
     this.projectHeads.close();
     this.db.close();
   }
+}
+
+interface CachedLibraryCounts {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly counts: AssetLibraryCounts;
+}
+
+const libraryCountsCache = new Map<string, CachedLibraryCounts>();
+
+function readCachedAssetLibraryCountsSync(dir: string, catalogPath: string): AssetLibraryCounts {
+  const canonicalRoot = fs.realpathSync.native(dir);
+  const key = process.platform === 'win32' ? canonicalRoot.toLowerCase() : canonicalRoot;
+  const stat = fs.lstatSync(catalogPath, { bigint: true });
+  if (!stat.isFile() || stat.isSymbolicLink()) return EMPTY_ASSET_LIBRARY_COUNTS;
+  const cached = libraryCountsCache.get(key);
+  if (
+    cached !== undefined &&
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.size === stat.size &&
+    cached.mtimeNs === stat.mtimeNs &&
+    cached.ctimeNs === stat.ctimeNs
+  ) {
+    return cached.counts;
+  }
+  const raw = fs.readFileSync(catalogPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  // The asset list is the catalogue itself; a missing list is empty rather
+  // than an invitation to trust a second, potentially stale source.
+  const counts = Array.isArray(parsed.assets)
+    ? countLibraryAssets(parsed.assets.filter(isVisibleLibraryAsset))
+    : EMPTY_ASSET_LIBRARY_COUNTS;
+  if (libraryCountsCache.size >= 16) {
+    libraryCountsCache.delete(libraryCountsCache.keys().next().value!);
+  }
+  libraryCountsCache.set(key, {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeNs: stat.mtimeNs,
+    ctimeNs: stat.ctimeNs,
+    counts,
+  });
+  return counts;
 }
 
 function mediaFromRow(row: MediaRow): MediaManifestEntry {

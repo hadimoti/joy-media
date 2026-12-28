@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CliFlags } from './cli.js';
-import { MAX_PLAN_BYTES, readBoundedEditPlanFile } from './commands/edit-cmd.js';
 import type { ParsedCommandLine } from './utils/flags.js';
 import { withStructuredCliOutput } from './utils/logger.js';
 import {
@@ -28,7 +27,7 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const REVISION = /^[A-Za-z0-9._:-]{1,256}$/u;
 const GENERATED_CREATE_KEY =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const MAX_INPUT_BYTES = MAX_PLAN_BYTES + 2048;
+const MAX_INPUT_BYTES = 8192 + 2048;
 const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
@@ -40,6 +39,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   profile: ['apply', 'undo'],
   worker: ['speech'],
   studio: ['speech'],
+  speech: ['status', 'presets', 'transcribe', 'synthesize', 'captions', 'evaluate'],
   project: [
     'list',
     'create',
@@ -60,7 +60,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   graph: ['inspect'],
-  scene: ['inspect', 'import-glb', 'place-preset', 'generate-prop'],
+  scene: ['inspect', 'import-glb', 'place-preset', 'generate-prop', 'validate', 'write-html'],
   workflow: ['list', 'inspect'],
   edit: [
     'looks',
@@ -246,8 +246,7 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     code: 'CONSENT_DENIED',
     message: 'Speech generation requires matching explicit consent.',
     retryable: false,
-    remediation:
-      'Provide --consent and the intended purpose; Persian requires personal-noncommercial.',
+    remediation: 'Provide --consent and the intended purpose (general or personal-noncommercial).',
   },
   source_unavailable: {
     code: 'SOURCE_UNAVAILABLE',
@@ -803,6 +802,10 @@ const SPECIFIC_FAILURES = new Set([
   'SCENE_SCULTA_SOURCE_NOT_FOUND',
   'SCENE_SCULTA_CONFLICT',
   'SCENE_SOURCE_CONFLICT',
+  'SCENE_VALIDATION_FAILED',
+  'SCENE_HTML_INVALID',
+  'SCENE_PATH_UNSAFE',
+  'SCENE_PATH_CONFINEMENT_VIOLATION',
 ]);
 
 const PROFILE_FAILURE_CODES: readonly string[] = [
@@ -865,7 +868,12 @@ function createRecovery(
 
 function errorDetail(value: unknown, code: number): MachineError {
   const outer = record(value);
-  const details = outer?.kind === 'speech-job-error' ? record(outer.error) : outer;
+  const details =
+    outer?.kind === 'speech-job-error' ||
+    outer?.kind === 'speech-capability-status-error' ||
+    outer?.kind === 'speech-presets-list-error'
+      ? record(outer.error)
+      : outer;
   const raw =
     typeof details?.code === 'string' ? details.code.toLowerCase().replace(/-/gu, '_') : '';
   const key = raw === 'usage_error' ? 'usage' : raw;
@@ -986,12 +994,15 @@ export async function runMachineCommand(
     typeof values['request-id'] === 'string' && REQUEST_ID.test(values['request-id'])
       ? values['request-id']
       : randomUUID();
-  const isSpeechRoute = (entry === 'worker' || entry === 'studio') && action === 'speech';
-  const isSpeechStatusRoute = isSpeechRoute && positionals[2] === 'status';
+  const isSpeechRoute =
+    entry === 'speech' || ((entry === 'worker' || entry === 'studio') && action === 'speech');
+  const speechSub = entry === 'speech' ? action : positionals[2];
+  const isSpeechReadOnlyRoute =
+    isSpeechRoute && (speechSub === 'status' || speechSub === 'presets');
   const isSpeechDispatchRoute =
-    isSpeechRoute && (positionals[2] === 'transcribe' || positionals[2] === 'synthesize');
+    isSpeechRoute && (speechSub === 'transcribe' || speechSub === 'synthesize');
   const projectId =
-    !isSpeechStatusRoute && typeof values.project === 'string' && ID.test(values.project)
+    !isSpeechReadOnlyRoute && typeof values.project === 'string' && ID.test(values.project)
       ? values.project
       : undefined;
   const streaming = values.format === 'ndjson';
@@ -1120,7 +1131,10 @@ export async function runMachineCommand(
     const timelineRead = command === 'timeline query' || command === 'track list';
     const graphRead = command === 'graph inspect';
     const sceneRead = command === 'scene inspect';
-    const scenePlacement = command === 'scene import-glb' || command === 'scene place-preset';
+    const scenePlacement =
+      command === 'scene import-glb' ||
+      command === 'scene place-preset' ||
+      command === 'scene write-html';
     const pagedRead =
       timelineRead ||
       graphRead ||
@@ -1354,7 +1368,9 @@ export async function runMachineCommand(
 async function readPlanInput(input: string, signal: AbortSignal): Promise<unknown> {
   try {
     const bytes =
-      input === '-' ? await readStdin(signal) : readBoundedEditPlanFile(input, MAX_INPUT_BYTES);
+      input === '-'
+        ? await readStdin(signal)
+        : (await import('./commands/edit-cmd.js')).readBoundedEditPlanFile(input, MAX_INPUT_BYTES);
     const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     const envelope = record(value);
     // The nested edit is checked by the same digest and project validation as a legacy plan.

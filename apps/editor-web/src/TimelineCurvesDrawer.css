@@ -6,8 +6,8 @@
   flex-direction: column;
   gap: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: var(--joy-bg-panel, #101012);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-panel);
+  color: var(--joy-text);
   padding: 6px 10px 8px;
   box-sizing: border-box;
 }
@@ -33,7 +33,7 @@
 .timeline-curves-drawer-title {
   font-size: 12px;
   font-weight: 600;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   white-space: nowrap;
 }
 
@@ -44,7 +44,7 @@
   padding: 2px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--joy-bg-elevated, #141416);
+  background: var(--joy-bg-elevated);
 }
 
 .timeline-curves-mode-btn {
@@ -53,14 +53,14 @@
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
 }
 
 .timeline-curves-mode-btn.is-active {
-  background: var(--joy-bg-control, #1c1c1e);
+  background: var(--joy-bg-active);
   color: var(--joy-accent, #ffd568);
 }
 
@@ -75,7 +75,7 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 5px;
   background: #000000;
-  color: var(--joy-text, #f4f4f5);
+  color: var(--joy-text);
   font-size: 12px;
 }
 
@@ -89,7 +89,7 @@
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -117,8 +117,8 @@
   padding: 0 8px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 5px;
-  background: var(--joy-bg-control, #18181a);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-control);
+  color: var(--joy-text);
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
@@ -149,13 +149,13 @@
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
   cursor: pointer;
 }
 
 .timeline-curves-icon-btn:hover {
-  background: var(--joy-bg-control, #1c1c1e);
-  color: var(--joy-text, #f4f4f5);
+  background: var(--joy-bg-hover);
+  color: var(--joy-text);
 }
 
 .timeline-curves-icon-btn:focus-visible:not([data-joy-pointer-focus]) {
@@ -168,7 +168,7 @@
   min-height: 0;
   overflow-x: auto;
   overflow-y: auto;
-  background: var(--joy-bg-elevated, #141416);
+  background: var(--joy-bg-elevated);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 6px;
   padding: 6px 8px;
@@ -182,11 +182,11 @@
   gap: 10px;
   padding: 6px 4px;
   font-size: 12px;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }
 
 .timeline-curves-status {
   margin: 0;
   font-size: 12px;
-  color: var(--joy-text-secondary, #a1a1aa);
+  color: var(--joy-text-secondary);
 }

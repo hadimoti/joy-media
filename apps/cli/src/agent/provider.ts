@@ -1,4 +1,6 @@
 /* global process, fetch */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   OPENROUTER_BASE_URL,
   ProviderConfigError,
@@ -10,17 +12,22 @@ import {
 import {
   defaultBaseUrl,
   CHATGPT_RESPONSES_BASE_URL,
+  STRATA_DEFAULT_BASE_URL,
+  STRATA_PROVIDER_ID,
   evaluateEndpoint,
   findRegistryProvider,
   findRegistryRegion,
   getProviderThinkingMode,
   isAuthMethodPermitted,
+  normalizeStrataBaseUrl,
+  parseLocalBridgesConfig,
   XAI_OAUTH_INFERENCE_BASE_URL,
   isAgentSlotConfigured,
   CUSTOM_PROVIDER_ID,
   isCustomProviderId,
   REGISTRY_PROVIDER_IDS,
   type AgentSlotId,
+  type StrataBridgeConfig,
 } from '@joy-media/provider-sdk';
 import { KIMI_CODE_BASE_URL } from '@joy-media/provider-oauth';
 import type { LanguageModel } from 'ai';
@@ -32,7 +39,7 @@ import {
   type OAuthTokenManager,
 } from './oauth-runtime.js';
 import { loadAgentSlot } from './agent-slots.js';
-import { loadAiProviders, loadCliConfig } from '../utils/config.js';
+import { getJoyMediaDir, loadAiProviders, loadCliConfig } from '../utils/config.js';
 import type { OAuthCredential } from '../utils/credential-store.js';
 import {
   createPublicEndpointFetch,
@@ -56,6 +63,7 @@ const RETIRED_PROVIDERS: ReadonlySet<string> = new Set(['kilo', 'joy-hosted']);
 const KEY_ENVIRONMENT: Readonly<Record<string, string>> = {
   openrouter: 'OPENROUTER_API_KEY',
   openai: 'OPENAI_API_KEY',
+  strata: 'STRATA_API_KEY',
 };
 
 export function isRetiredProvider(provider: string): boolean {
@@ -127,7 +135,95 @@ export const BUILTIN_PROVIDERS: Readonly<Record<string, BuiltinProvider>> = Obje
     envKey: 'ANTHROPIC_API_KEY',
   },
   'lm-studio': { kind: 'custom', baseUrl: 'http://127.0.0.1:1234/v1', model: 'gpt-4o' },
+  strata: {
+    kind: 'custom',
+    baseUrl: STRATA_DEFAULT_BASE_URL,
+    model: '',
+    envKey: 'STRATA_API_KEY',
+  },
 });
+
+const LOCAL_BRIDGES_CONFIG_FILENAME = 'local-bridges.json';
+
+function loadStrataBridgeDefaults(): Partial<
+  Pick<StrataBridgeConfig, 'baseUrl' | 'allowLan' | 'defaultModelId'>
+> {
+  const path = join(getJoyMediaDir(), LOCAL_BRIDGES_CONFIG_FILENAME);
+  if (!existsSync(path)) return {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const { config } = parseLocalBridgesConfig(parsed);
+    return {
+      baseUrl: config.strata.baseUrl,
+      allowLan: config.strata.allowLan,
+      ...(config.strata.defaultModelId.length > 0
+        ? { defaultModelId: config.strata.defaultModelId }
+        : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Discovers the first loaded model ID from a Strata server's `/v1/models` endpoint when `--model`
+ * is omitted. Fails closed on refused endpoints and never leaks API keys.
+ */
+export async function discoverStrataModelId(options: {
+  readonly baseUrl: string;
+  readonly apiKey?: string | undefined;
+  readonly allowLan?: boolean | undefined;
+  readonly fetchFn?: JoyFetch | undefined;
+  readonly timeoutMs?: number | undefined;
+}): Promise<string | undefined> {
+  const normalized = normalizeStrataBaseUrl(options.baseUrl);
+  const verdict = evaluateEndpoint(STRATA_PROVIDER_ID, normalized, {
+    allowExplicitLanBridge: options.allowLan === true,
+  });
+  if (!verdict.allowed) return undefined;
+  const fetchFn: JoyFetch = options.fetchFn ?? ((input, init) => fetch(input, init));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 5_000);
+  try {
+    const response = await fetchFn(`${verdict.origin}${verdict.basePath}/models`, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        accept: 'application/json',
+        ...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {}),
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) return undefined;
+    const payload: unknown = await response.json();
+    const list =
+      payload !== null &&
+      typeof payload === 'object' &&
+      !Array.isArray(payload) &&
+      Array.isArray((payload as { data?: unknown }).data)
+        ? (payload as { data: unknown[] }).data
+        : Array.isArray(payload)
+          ? payload
+          : [];
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim().length > 0) return item.trim();
+      if (
+        item !== null &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        typeof (item as { id?: unknown }).id === 'string'
+      ) {
+        const id = (item as { id: string }).id.trim();
+        if (id.length > 0) return id;
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function builtin(name: string): BuiltinProvider | undefined {
   return Object.prototype.hasOwnProperty.call(BUILTIN_PROVIDERS, name)
@@ -272,8 +368,10 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
   // 2. The provider type: the saved one, or the registry provider with the same name.
   const type = profile?.provider ?? name;
   refuseRetired(type);
+  const isStrata = type === STRATA_PROVIDER_ID;
+  const strataDefaults = isStrata ? loadStrataBridgeDefaults() : undefined;
   const registered = findRegistryProvider(type);
-  if (registered === undefined && !isCustomProviderId(type)) {
+  if (registered === undefined && !isCustomProviderId(type) && !isStrata) {
     throw new AgentConfigError(
       `Unknown provider "${type}". Run "joy-media agent provider list" to see the providers.`,
     );
@@ -298,11 +396,22 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
     );
   }
 
-  // 3. The base URL: the option, the global override, the saved profile, or the provider's default.
+  // 3. The base URL: the option, the global override, the saved profile, local bridge config, or the provider's default.
   // A global override (custom URL or default model) belongs to the active provider only, so it never reaches another provider.
   const usingConfigured = name === cliConfig.activeProvider;
   const configuredBaseUrl = usingConfigured ? cliConfig.customBaseUrl : undefined;
-  const baseUrl = options.baseUrl ?? configuredBaseUrl ?? profile?.baseUrl ?? defaultBaseUrl(type);
+  const rawBaseUrl =
+    options.baseUrl ??
+    configuredBaseUrl ??
+    profile?.baseUrl ??
+    strataDefaults?.baseUrl ??
+    (isStrata ? STRATA_DEFAULT_BASE_URL : defaultBaseUrl(type));
+  const baseUrl =
+    rawBaseUrl === undefined
+      ? undefined
+      : isStrata
+        ? normalizeStrataBaseUrl(rawBaseUrl)
+        : rawBaseUrl;
   if (baseUrl === undefined) {
     throw new AgentConfigError(
       `No base URL is set for "${name}". Add one with: joy-media agent provider add ${name} --url <url>`,
@@ -312,17 +421,21 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
   // 4. The endpoint policy, the same rules the desktop broker applies. A public endpoint needs the owner's consent.
   const consented =
     profile?.endpointConsent !== undefined && profile.endpointConsent === consentKey(type, baseUrl);
-  const verdict = evaluateEndpoint(type, baseUrl, { consentToPublicEndpoint: consented });
+  const verdict = evaluateEndpoint(type, baseUrl, {
+    consentToPublicEndpoint: consented,
+    ...(isStrata ? { allowExplicitLanBridge: strataDefaults?.allowLan === true } : {}),
+  });
   if (!verdict.allowed) {
     throw new AgentConfigError(`The base URL of "${name}" is refused: ${verdict.reason}`);
   }
 
-  // 5. The model: the option, the global default, or the profile's. There is no built-in model.
+  // 5. The model: the option, the global default, the profile's, or Strata bridge default. There is no built-in model.
   const modelId =
     options.model ??
     slot?.model ??
     (usingConfigured ? cliConfig.defaultModel : undefined) ??
-    profile?.defaultModel;
+    profile?.defaultModel ??
+    strataDefaults?.defaultModelId;
   if (modelId === undefined || modelId.trim().length === 0) {
     throw new AgentConfigError(
       `No model is set for "${name}". Choose one with: joy-media agent model set <id>`,
@@ -332,10 +445,10 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
     throw new AgentConfigError(`The model id must be 1-${MAX_MODEL_ID_LENGTH} characters long.`);
   }
 
-  // 6. The key: the option, the environment, or the saved key. Only a local server may run without one.
+  // 6. The key: the option, the environment, or the saved key. Only a local server (or opted-in Strata LAN bridge) may run without one.
   const envKey = environmentKey(type);
   const apiKey = options.apiKey ?? envKey ?? profile?.apiKey;
-  if (apiKey === undefined && verdict.kind !== 'loopback') {
+  if (apiKey === undefined && verdict.kind !== 'loopback' && verdict.kind !== 'lan-bridge') {
     throw new AgentConfigError(
       `No API key is saved for "${name}". Save one with: joy-media agent provider add ${name} --url <url> --api-key <key>`,
     );
@@ -462,9 +575,49 @@ export function resolveAgentConfigurationMetadata(options: ResolveProviderOption
 export async function resolveAgentConfig(
   options: ResolveProviderOptions = {},
   tokenManager: OAuthTokenManager = getDefaultOAuthTokenManager(),
+  deps: { readonly fetchFn?: JoyFetch | undefined } = {},
 ): Promise<ByokSessionConfig> {
   const route = selectAgentRoute(options);
-  if (route.oauth === undefined) return resolveByokConfig(route.options);
+  if (route.oauth === undefined) {
+    const cliConfig = loadCliConfig();
+    const aiProviders = loadAiProviders();
+    const slot = route.options.slot === undefined ? undefined : loadAgentSlot(route.options.slot);
+    const name =
+      slot?.profileId ??
+      route.options.provider ??
+      cliConfig.activeProvider ??
+      (route.options.baseUrl === undefined ? undefined : CUSTOM_PROVIDER_ID);
+    const profile = name === undefined ? undefined : aiProviders[name];
+    const type = profile?.provider ?? name;
+    const usingConfigured = name === cliConfig.activeProvider;
+    const hasModel =
+      route.options.model ??
+      slot?.model ??
+      (usingConfigured ? cliConfig.defaultModel : undefined) ??
+      profile?.defaultModel;
+    if (type === STRATA_PROVIDER_ID && (!hasModel || hasModel.trim().length === 0)) {
+      const defaults = loadStrataBridgeDefaults();
+      if (!defaults.defaultModelId) {
+        const baseUrl =
+          route.options.baseUrl ??
+          (usingConfigured ? cliConfig.customBaseUrl : undefined) ??
+          profile?.baseUrl ??
+          defaults.baseUrl ??
+          STRATA_DEFAULT_BASE_URL;
+        const apiKey = route.options.apiKey ?? environmentKey(type) ?? profile?.apiKey;
+        const discovered = await discoverStrataModelId({
+          baseUrl,
+          apiKey,
+          allowLan: defaults.allowLan,
+          fetchFn: deps.fetchFn,
+        });
+        if (discovered !== undefined) {
+          return resolveByokConfig({ ...route.options, model: discovered });
+        }
+      }
+    }
+    return resolveByokConfig(route.options);
+  }
   const { name, type, modelId } = route.oauth;
   let credential: OAuthCredential;
   try {
@@ -641,7 +794,7 @@ function engineMode(
   if (type === 'chatgpt') return 'chatgpt-responses';
   if (type === 'openrouter') return 'openrouter';
   if (type === 'claude') return 'anthropic-messages';
-  return isCustomProviderId(type) ? 'custom' : 'openai-compatible';
+  return isCustomProviderId(type) || type === STRATA_PROVIDER_ID ? 'custom' : 'openai-compatible';
 }
 
 function refuseRetired(provider: string): void {

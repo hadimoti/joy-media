@@ -26,7 +26,7 @@ export const DEV_RENDERER_RETRY_MS = 1000;
 export const DEV_LOADING_BAR_MS = 2800;
 
 /** How long the packaged splash loading bar fills before presenting the ready app window. */
-export const PACKAGED_SPLASH_BAR_MS = 1800;
+export const PACKAGED_SPLASH_BAR_MS = 350;
 
 /**
  * A packaged start shows the JOY Media loading window after a short grace period only if its renderer is still loading.
@@ -133,13 +133,13 @@ function loadingPageCss(barMs: number): string {
   return [
     'html,body{height:100%;margin:0;box-sizing:border-box}',
     'body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;',
-    'background:#000000;color:#ececef;border:1px solid #3a3a40;border-radius:10px;overflow:hidden;',
+    'background:#000000;color:#e6e6e6;border:1px solid #323232;border-radius:10px;overflow:hidden;',
     "font-family:'Inter Variable','Vazirmatn Variable','Noto Sans Arabic',Tahoma,system-ui,sans-serif}",
     'img{width:116px;height:116px;object-fit:contain;transform-origin:50% 50%;animation:wiggle 2.4s ease-in-out infinite}',
     '.wordmark{margin:0;font-size:40px;font-weight:700;letter-spacing:0.02em}',
-    '.status{margin:0;font-size:14px;color:#a8a8b0;letter-spacing:0.01em}',
-    '.bar{width:248px;height:6px;border-radius:999px;background:#1e1e1e;border:1px solid #3a3a3a;overflow:hidden}',
-    `.bar i{display:block;height:100%;transform:scaleX(0);transform-origin:left center;background:linear-gradient(90deg,#f4b72f,#ffc94f);animation:fill ${barMs}ms cubic-bezier(.22,.61,.36,1) forwards}`,
+    '.status{margin:0;font-size:14px;color:#b8b8b8;letter-spacing:0.01em}',
+    '.bar{width:248px;height:6px;border-radius:999px;background:#191919;border:1px solid #323232;overflow:hidden}',
+    `.bar i{display:block;height:100%;transform:scaleX(0);transform-origin:left center;background:linear-gradient(90deg,#ffd568,#ffc94f);animation:fill ${barMs}ms cubic-bezier(.22,.61,.36,1) forwards}`,
     '@keyframes fill{to{transform:scaleX(1)}}',
     '@keyframes wiggle{0%{transform:rotate(0deg)}10%{transform:rotate(-7deg)}20%{transform:rotate(6deg)}30%{transform:rotate(-5deg)}40%{transform:rotate(3deg)}50%{transform:rotate(-2deg)}60%,100%{transform:rotate(0deg)}}',
     '@media (prefers-reduced-motion:reduce){img{animation:none}}',

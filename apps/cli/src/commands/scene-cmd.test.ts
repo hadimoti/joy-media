@@ -613,4 +613,294 @@ describe('CLI scene inspection, GLB interchange, and project-folder containment'
       store.close();
     }
   });
+
+  it('validates openfilm-0.1 HTML scenes via scene validate and commits sidecars under CAS via scene write-html', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'joy-scene-html-cli-'));
+    tempDirs.push(workDir);
+    const dbPath = join(workDir, 'test.sqlite3');
+    const store = new SqliteProjectHeadStore(dbPath);
+    const projectId = 'proj-html-scene-cli';
+    const base = createEmptyEditorProject({
+      projectId,
+      title: 'HTML Scene Project',
+      now: '2026-12-27T00:00:00Z',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+    });
+    const seed = store.commit({
+      projectId,
+      expectedRevision: null,
+      requestKey: 'seed-html-scene',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-html-scene',
+      bundle: {
+        timeline: base.timeline,
+        visual: base.visual,
+        graph: EMPTY_WORKFLOW_GRAPH,
+        artifacts: EMPTY_ARTIFACT_STORE,
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    store.close();
+
+    const validHtml = `<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/__joy/fonts/vazirmatn.css" />
+  </head>
+  <body>
+    <h1>می‌سازد</h1>
+    <script type="module">
+      import { sampleBeatReaction } from '/__joy/libs/beat-reactive.js';
+      window.film = { duration: 3, frame(t) { sampleBeatReaction(t, [0.5, 1.0]); } };
+    </script>
+  </body>
+</html>`;
+    const htmlFile = join(workDir, 'hero.html');
+    writeFileSync(htmlFile, validHtml, 'utf8');
+
+    const badHtmlFile = join(workDir, 'bad.html');
+    writeFileSync(
+      badHtmlFile,
+      '<!doctype html><html><body><script src="https://cdn.example.com/x.js"></script></body></html>',
+      'utf8',
+    );
+
+    const flagsBase: CliFlags = {
+      project: projectId,
+      sqlitePath: dbPath,
+      apply: false,
+      name: undefined,
+      provider: undefined,
+      model: undefined,
+      apiKey: undefined,
+      baseUrl: undefined,
+      output: undefined,
+      width: undefined,
+      height: undefined,
+      fps: undefined,
+      track: undefined,
+      clip: undefined,
+      asset: undefined,
+      start: undefined,
+      duration: undefined,
+      end: undefined,
+      at: undefined,
+      scale: undefined,
+      preset: undefined,
+      out: undefined,
+      concurrency: undefined,
+      json: true,
+      system: false,
+      'media-engine': false,
+      oauth: false,
+    };
+
+    const captureStdout = async (fn: () => Promise<number>) => {
+      const chunks: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: unknown) => {
+        chunks.push(
+          typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'),
+        );
+        return true;
+      }) as typeof process.stdout.write;
+      try {
+        const code = await fn();
+        return { code, output: chunks.join('') };
+      } finally {
+        process.stdout.write = origWrite;
+      }
+    };
+
+    // 1. scene validate: valid (0), invalid (1), missing (2)
+    const valOk = await captureStdout(() => handleSceneCommand(['validate', htmlFile], flagsBase));
+    expect(valOk.code).toBe(0);
+    expect(JSON.parse(valOk.output)).toMatchObject({ valid: true, kind: 'openfilm-html' });
+
+    const valBad = await captureStdout(() =>
+      handleSceneCommand(['validate', badHtmlFile], flagsBase),
+    );
+    expect(valBad.code).toBe(1);
+    const badParsed = JSON.parse(valBad.output) as {
+      valid: boolean;
+      issues: Array<{ code: string }>;
+    };
+    expect(badParsed.valid).toBe(false);
+    expect(badParsed.issues.map((i) => i.code)).toEqual(
+      expect.arrayContaining(['SCENE_EXTERNAL_URL_FORBIDDEN', 'SCENE_CONTRACT_MISSING']),
+    );
+
+    const valMissing = await captureStdout(() =>
+      handleSceneCommand(['validate', join(workDir, 'missing.html')], flagsBase),
+    );
+    expect(valMissing.code).toBe(2);
+    expect(JSON.parse(valMissing.output)).toMatchObject({ valid: false, code: 'INPUT_UNREADABLE' });
+
+    // 2. scene write-html rejects invalid HTML without mutating project head
+    const badWrite = await captureStdout(() =>
+      handleSceneCommand(['write-html'], {
+        ...flagsBase,
+        source: badHtmlFile,
+        expectedRevision: seed.resultingRevision,
+        idempotencyKey: 'bad-write-1',
+      }),
+    );
+    expect(badWrite.code).toBe(1);
+    expect(JSON.parse(badWrite.output)).toMatchObject({
+      type: 'error',
+      code: 'SCENE_VALIDATION_FAILED',
+    });
+    expect(readSavedProjectHead(dbPath, projectId)?.revision).toBe(seed.resultingRevision);
+
+    // 3. scene write-html commits valid HTML file + places html-scene clip/object
+    const firstWrite = await captureStdout(() =>
+      handleSceneCommand(['write-html'], {
+        ...flagsBase,
+        source: htmlFile,
+        sceneId: 'hero-html',
+        name: 'Hero — می‌سازد',
+        track: 'new-visual-track',
+        startUs: '500000',
+        durationUs: '3000000',
+        expectedRevision: seed.resultingRevision,
+        idempotencyKey: 'write-html-1',
+      }),
+    );
+    expect(firstWrite.code).toBe(0);
+    const receipt1 = JSON.parse(firstWrite.output) as {
+      kind: string;
+      revision: string;
+      sceneId: string;
+      clipId: string;
+      objectId: string;
+      trackId: string;
+      placed: boolean;
+      replayed: boolean;
+      contentRevision: number;
+    };
+    expect(receipt1).toMatchObject({
+      kind: 'scene-write-html',
+      sceneId: 'hero-html',
+      placed: true,
+      replayed: false,
+      contentRevision: 1,
+    });
+    const head1 = readSavedProjectHead(dbPath, projectId)!;
+    const htmlScenes1 = (
+      head1.bundle.visual as unknown as {
+        readonly agentHtmlScenes?: Readonly<
+          Record<
+            string,
+            {
+              readonly id: string;
+              readonly title: string;
+              readonly runtime: string;
+              readonly entryPath: string;
+              readonly durationUs: number;
+              readonly inlineFiles?: Readonly<Record<string, string>>;
+            }
+          >
+        >;
+      }
+    ).agentHtmlScenes;
+    expect(htmlScenes1?.['hero-html']).toMatchObject({
+      id: 'hero-html',
+      title: 'Hero — می‌سازد',
+      runtime: 'openfilm-0.1',
+      entryPath: 'index.html',
+      durationUs: 3_000_000,
+    });
+    expect(head1.bundle.visual.visualObjects[receipt1.objectId]).toMatchObject({
+      kind: 'html-scene',
+      agentSceneId: 'hero-html',
+    });
+
+    // 4. Idempotent replay returns identical receipt with replayed: true
+    const replayWrite = await captureStdout(() =>
+      handleSceneCommand(['write-html'], {
+        ...flagsBase,
+        source: htmlFile,
+        sceneId: 'hero-html',
+        name: 'Hero — می‌سازد',
+        track: 'new-visual-track',
+        startUs: '500000',
+        durationUs: '3000000',
+        expectedRevision: seed.resultingRevision,
+        idempotencyKey: 'write-html-1',
+      }),
+    );
+    expect(replayWrite.code).toBe(0);
+    expect(JSON.parse(replayWrite.output)).toMatchObject({
+      revision: receipt1.revision,
+      replayed: true,
+    });
+
+    // 5. Scene directory with sidecar + --no-place registers record without creating a clip/object
+    const sceneDir = join(workDir, 'multi-file-scene');
+    mkdirSync(sceneDir, { recursive: true });
+    writeFileSync(
+      join(sceneDir, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="./anim.js"></script></body></html>',
+      'utf8',
+    );
+    writeFileSync(
+      join(sceneDir, 'anim.js'),
+      'window.film = { duration: 2, frame(t) { void t; } };',
+      'utf8',
+    );
+    const dirWrite = await captureStdout(() =>
+      handleSceneCommand(['write-html'], {
+        ...flagsBase,
+        source: sceneDir,
+        sceneId: 'dir-scene',
+        name: 'Dir Scene',
+        durationUs: '2000000',
+        noPlace: true,
+        expectedRevision: receipt1.revision,
+        idempotencyKey: 'write-html-dir-1',
+      }),
+    );
+    expect(dirWrite.code).toBe(0);
+    const receipt2 = JSON.parse(dirWrite.output) as {
+      revision: string;
+      placed: boolean;
+      fileCount: number;
+      clipId?: string;
+    };
+    expect(receipt2).toMatchObject({ placed: false, fileCount: 2 });
+    expect(receipt2.clipId).toBeUndefined();
+    const head2 = readSavedProjectHead(dbPath, projectId)!;
+    const htmlScenes2 = (
+      head2.bundle.visual as unknown as {
+        readonly agentHtmlScenes?: Readonly<
+          Record<string, { readonly inlineFiles?: Readonly<Record<string, string>> }>
+        >;
+      }
+    ).agentHtmlScenes;
+    expect(Object.keys(htmlScenes2?.['dir-scene']?.inlineFiles ?? {}).sort()).toEqual([
+      'anim.js',
+      'index.html',
+    ]);
+    expect(Object.keys(head2.bundle.visual.visualObjects)).toEqual([receipt1.objectId]);
+
+    // 6. Stale revision fails with REVISION_CONFLICT
+    const staleWrite = await captureStdout(() =>
+      handleSceneCommand(['write-html'], {
+        ...flagsBase,
+        source: htmlFile,
+        sceneId: 'stale-scene',
+        expectedRevision: seed.resultingRevision,
+        idempotencyKey: 'write-html-stale',
+      }),
+    );
+    expect(staleWrite.code).toBe(1);
+    expect(JSON.parse(staleWrite.output)).toMatchObject({
+      type: 'error',
+      code: 'REVISION_CONFLICT',
+      actualRevision: receipt2.revision,
+    });
+  });
 });

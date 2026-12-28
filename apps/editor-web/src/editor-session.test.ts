@@ -1114,4 +1114,186 @@ describe('EditorSession', () => {
       [...values.keys()].some((key) => key.startsWith('joy-media.editor-compound-write.v1:')),
     ).toBe(false);
   });
+
+  it('keeps undo and jumpToHistory working after renameProjectTitle and synchronizeVisualProject metadata/audio updates', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const rootId = session.timelineProject.rootCompositionId;
+    const baseAudio = session.visualProject.audio ?? {
+      clips: {},
+      buses: [
+        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+      ],
+      effects: [],
+    };
+
+    // Snapshot compound edit followed by inline rename and export preset/audio sync.
+    session.dispatchCompound('Split with visual snapshot', {
+      document: {
+        ...session.visualProject,
+        visualObjects: { ...session.visualProject.visualObjects },
+      },
+      timeline: {
+        label: 'Split product',
+        commands: [
+          {
+            type: 'timeline.splitClip',
+            payload: {
+              compositionId: rootId,
+              trackId: 'track-0',
+              clipId: 'product',
+              atUs: 15_000_000,
+              newClipId: 'product-split-rebase',
+            },
+          },
+        ],
+      },
+    });
+    session.renameProjectTitle('Renamed After Edit');
+    session.synchronizeVisualProject(
+      {
+        ...session.visualProject,
+        exportPreset: 'youtube-1080',
+        audio: {
+          ...baseAudio,
+          clips: {
+            ...baseAudio.clips,
+            'product-split-rebase': { gain: 1, pan: 0, mute: false, solo: false },
+          },
+        },
+      },
+      { rebaseMetadata: true },
+    );
+
+    expect(() => session.undo()).not.toThrow();
+    expect(session.visualProject.title).toBe('Renamed After Edit');
+    expect(session.visualProject.exportPreset).toBe('youtube-1080');
+    expect(() => session.redo()).not.toThrow();
+    expect(session.visualProject.title).toBe('Renamed After Edit');
+    expect(session.visualProject.exportPreset).toBe('youtube-1080');
+    expect(session.visualProject.audio?.clips['product-split-rebase']).toBeDefined();
+    expect(() => session.jumpToHistory(0)).not.toThrow();
+    expect(session.visualProject.title).toBe('Renamed After Edit');
+  });
+
+  it('rebases redo audio and expectedVisualSnapshot with canonical JSON after undo', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const rootId = session.timelineProject.rootCompositionId;
+    const baseAudio = session.visualProject.audio ?? {
+      clips: {},
+      buses: [
+        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+      ],
+      effects: [],
+    };
+    const expected = structuredClone(session.visualProject);
+    session.dispatchCompound('Guarded snapshot split', {
+      expectedVisualProject: expected,
+      document: {
+        ...session.visualProject,
+        visualObjects: { ...session.visualProject.visualObjects },
+      },
+      timeline: {
+        label: 'Split product',
+        commands: [
+          {
+            type: 'timeline.splitClip',
+            payload: {
+              compositionId: rootId,
+              trackId: 'track-0',
+              clipId: 'product',
+              atUs: 15_000_000,
+              newClipId: 'product-split-redo-rebase',
+            },
+          },
+        ],
+      },
+    });
+    session.undo();
+    session.synchronizeVisualProject(
+      {
+        ...session.visualProject,
+        exportPreset: 'youtube-1080',
+        audio: {
+          ...baseAudio,
+          clips: {
+            ...baseAudio.clips,
+            'product-split-redo-rebase': { gain: 0.9, pan: 0, mute: false, solo: false },
+          },
+        },
+      },
+      { rebaseMetadata: true },
+    );
+    expect(() => session.redo()).not.toThrow();
+    expect(session.visualProject.exportPreset).toBe('youtube-1080');
+  });
+
+  it('caps undo and snapshot undo depth at 200 entries', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    for (let i = 0; i < 205; i += 1) {
+      session.dispatchCompound(`Snapshot ${i}`, {
+        document: {
+          ...session.visualProject,
+          title: `Title ${i}`,
+        },
+      });
+    }
+    const undoEntries = session.historyEntries.filter((entry) => entry.direction !== 'redo');
+    // Document root + 200 undo entries = 201 rows.
+    expect(undoEntries.length).toBeLessThanOrEqual(201);
+    let undone = 0;
+    while (session.canUndo) {
+      session.undo();
+      undone += 1;
+    }
+    expect(undone).toBe(200);
+  });
+
+  it('bounds underlying timeline and visual-object undo stacks at 200 entries', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const rootId = session.timelineProject.rootCompositionId;
+    for (let i = 0; i < 205; i += 1) {
+      session.dispatchTimeline({
+        label: `Move ${i}`,
+        commands: [
+          {
+            type: 'timeline.moveClip',
+            payload: {
+              compositionId: rootId,
+              trackId: 'track-0',
+              clipId: 'product',
+              newStartUs: 100_000_000 + i * 1_000,
+            },
+          },
+        ],
+      });
+    }
+    let undone = 0;
+    while (session.canUndo) {
+      session.undo();
+      undone += 1;
+    }
+    expect(undone).toBe(200);
+    // After undoing 200 moves (from move #204 back to state after move #4),
+    // the oldest 5 moves were evicted cleanly and cannot be undone further.
+    const movedClip = session.timelineProject.compositions[rootId]!.tracks[0]!.clips.find(
+      (c) => c.id === 'product',
+    )!;
+    expect(movedClip.startUs).toBe(100_000_000 + 4 * 1_000);
+  });
 });

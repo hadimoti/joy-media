@@ -181,10 +181,10 @@ describe('Rate Stretch mode, fixed-edge gestures, one-clip round-trip, and 0af4b
 
     const cssPath = join(dirname(fileURLToPath(import.meta.url)), 'speed-curve-editor.css');
     const css = readFileSync(cssPath, 'utf8');
-    // Zero legacy purple accents; aligned to warm yellow #ffd568/#f2c65a + obsidian #101012 + #000000 strictly on inputs/selects.
+    // Zero legacy purple accents; aligned to warm yellow #ffd568/#f2c65a + graphite #191919 + #000000 strictly on inputs/selects.
     expect(css).not.toMatch(/#c4b5fd|#d5ccff|#43366b|#e6deff/i);
     expect(css).toContain('#ffd568');
-    expect(css).toContain('#101012');
+    expect(css).toContain('#191919');
     expect(css).toContain(':focus-visible:not([data-joy-pointer-focus])');
   });
 });

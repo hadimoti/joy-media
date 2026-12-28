@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildCompactSkillDirectory,
+  CREATIVE_SKILL_BODY_IDS,
+  LEGACY_JOY_CODE_GUIDE_IDS,
+  renderSkillBodyForBudget,
   routeCreativeSkillRequest,
   type CreativeBriefV1,
 } from '@joy-media/agent-tools';
@@ -104,6 +107,51 @@ function makeMinimalSceneProject(): JoyProjectV1 {
 }
 
 describe('JoyCode Creative Skills Integration (Milestones 1-3)', () => {
+  it('passes the largest three standard bodies together through the worker boundary', () => {
+    const activeSkillBody = CREATIVE_SKILL_BODY_IDS.map((id) =>
+      renderSkillBodyForBudget(id, 'standard')!,
+    )
+      .sort((a, b) => new TextEncoder().encode(b).length - new TextEncoder().encode(a).length)
+      .slice(0, 3)
+      .join('\n\n');
+    expect(
+      isMainToWorkerMessage({
+        protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+        type: 'run',
+        request: {
+          runId: 'craft-budget',
+          runEpoch: 1,
+          prompt: 'Check the clip',
+          mode: 'tool-loop',
+          activeSkillBody,
+          compactSkillDirectory: buildCompactSkillDirectory().compactText,
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it('keeps actionable proof checks in compact guidance without authorizing edits for a brief', () => {
+    const brief = routeCreativeSkillRequest({
+      prompt: 'Write a creative brief for a 3D product video.',
+      contextWindowTokens: 4096,
+    });
+    expect(brief.requiresSceneFacts).toBe(true);
+    expect(brief.isReadOnlyBrief).toBe(true);
+    expect(brief.allowedOperationKinds).toEqual([]);
+    expect(brief.activeSkillBodyText).toContain('proof');
+    for (const [prompt, check] of [
+      ['Place a saved 3D scene.', 'silhouette'],
+      ['Add sound design to the clip.', 'audible attack'],
+      ['Style the title.', 'glyph'],
+      ['Make a vertical reel.', 'muted'],
+    ] as const) {
+      const route = routeCreativeSkillRequest({ prompt, contextWindowTokens: 4096 });
+      expect(route.budgetTier).toBe('compact');
+      // Under context pressure the worker can retain just the first sentence.
+      expect(route.activeSkillBodyText?.split(/[.!?] /u)[0], prompt).toContain(check);
+    }
+  });
+
   it('enforces trim-only operation scope across validateBrowserProposal, protocol, and main-thread staging', async () => {
     const trimRoute = routeCreativeSkillRequest({ prompt: 'Trim this clip by two seconds.' });
     expect(trimRoute.allowedOperationKinds).toEqual(['timeline.trimClip']);
@@ -615,6 +663,15 @@ describe('JoyCode Creative Skills Integration (Milestones 1-3)', () => {
     expect(legacyPage.items[0]?.id).toBe('joy-code-caption-styling');
     expect(legacyPage.items[0]?.canonicalId).toBe('typography-visual-design');
     expect(legacyPage.items[0]?.guidance).toContain('joy-rtl-classic');
+
+    // A version suffix must preserve the specialized note even for aliases sharing a body.
+    for (const id of LEGACY_JOY_CODE_GUIDE_IDS) {
+      const readGuide = (query: string) =>
+        readProjectContext.execute(readProjectContext.parseArgs({ domain: 'skills', query }), ctx);
+      const plain = await readGuide(id);
+      expect(await readGuide(`${id}@v1`)).toEqual(plain);
+      expect(await readGuide(`${id}@1`)).toEqual(plain);
+    }
   });
 
   it('produces distinct film-craft brief slugs for distinct Persian briefs without subject-film collision', () => {

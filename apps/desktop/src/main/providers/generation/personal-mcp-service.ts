@@ -17,6 +17,10 @@ import {
   KLING_MCP_URL,
   RUNWAY_DEFAULT_ISSUER,
   RUNWAY_MCP_URL,
+  WANGP_DEFAULT_MCP_URL,
+  evaluateEndpoint,
+  isLoopbackHostname,
+  normalizeWanGpMcpUrl,
 } from '@joy-media/provider-sdk';
 import {
   createPkcePair,
@@ -27,7 +31,12 @@ import {
 import type { LocalDatabase } from '../../../store/local-database.js';
 import type { ElectronSecretStore } from '../../secrets/electron-secret-store.js';
 
-export type PersonalMcpProviderId = 'runway' | 'kling';
+export type PersonalMcpProviderId = 'runway' | 'kling' | 'wangp';
+
+export const WANGP_AGENT_ID_HEADER = 'X-WanGP-Agent-Id' as const;
+export const WANGP_PROJECT_ID_HEADER = 'X-WanGP-Project-Id' as const;
+
+export type StreamableHttpMcpAuthMode = 'none' | 'bearer-token' | 'mcp-oauth';
 
 export interface PersonalMcpProviderConfig {
   readonly providerId: PersonalMcpProviderId;
@@ -61,15 +70,58 @@ export const PERSONAL_MCP_PROVIDERS: Readonly<
     oauthDisclosure: 'Chrome OAuth 2.1 + PKCE · tokens stay encrypted in OS storage.',
     creditDisclosure: 'Uses personal Kling credits only when you approve generation.',
   },
+  wangp: {
+    providerId: 'wangp',
+    displayName: 'WanGP (Local)',
+    mcpUrl: WANGP_DEFAULT_MCP_URL,
+    defaultIssuer: new URL(WANGP_DEFAULT_MCP_URL).origin,
+    defaultScopes: ['mcp'],
+    oauthDisclosure:
+      'Connects to your own local WanGP MCP v2.1 server (None, Bearer token, or OAuth 2.1 PKCE). Tokens stay encrypted in OS storage.',
+    creditDisclosure:
+      'Local GPU (0 credits). External tool by DeepBeepMeep under WanGP Community License 2.0.',
+  },
 });
 
 export const PERSONAL_MCP_PROVIDER_IDS: readonly PersonalMcpProviderId[] = Object.freeze([
   'runway',
   'kling',
+  'wangp',
 ]);
 
 export function isPersonalMcpProviderId(value: unknown): value is PersonalMcpProviderId {
-  return value === 'runway' || value === 'kling';
+  return value === 'runway' || value === 'kling' || value === 'wangp';
+}
+
+export function createWanGpExtraHeaders(
+  agentId: string,
+  projectId?: string,
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const trimmedAgentId = agentId.trim();
+  if (trimmedAgentId.length > 0) {
+    headers[WANGP_AGENT_ID_HEADER] = trimmedAgentId;
+  }
+  const trimmedProjectId = projectId?.trim();
+  if (trimmedProjectId && trimmedProjectId.length > 0) {
+    headers[WANGP_PROJECT_ID_HEADER] = trimmedProjectId;
+  }
+  return headers;
+}
+
+export function isAllowedOAuthEndpointUrl(candidate: string, allowLoopbackHttp = false): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return false;
+  }
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  if (parsed.protocol === 'https:') return true;
+  if (allowLoopbackHttp && parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) {
+    return true;
+  }
+  return false;
 }
 
 export interface PersonalProviderAccountOptionPublic {
@@ -123,6 +175,7 @@ interface EncryptedPersonalTokenPayload {
   readonly issuer: string;
   readonly mcpUrl: string;
   readonly tokenEndpoint: string;
+  readonly registrationEndpoint?: string;
   readonly revocationEndpoint?: string;
   readonly accessToken: string;
   readonly refreshToken?: string;
@@ -204,6 +257,10 @@ export interface PersonalMcpServiceDeps {
     expectedAuthorizationEndpoint: string,
   ) => Promise<void>;
   readonly onCallbackReceived?: () => void;
+  /** Optional dynamic MCP URL resolver (e.g. WanGP configured port `:7866/mcp`). */
+  readonly getProviderMcpUrl?: (providerId: PersonalMcpProviderId) => string | undefined;
+  /** Optional dynamic LAN bridge opt-in resolver for WanGP endpoint validation. */
+  readonly getProviderAllowLan?: (providerId: PersonalMcpProviderId) => boolean | undefined;
   readonly fetch?: FetchLike;
   readonly now?: () => number;
   readonly callbackTimeoutMs?: number;
@@ -278,10 +335,17 @@ function parseJsonOrSsePayload(contentType: string, rawText: string): unknown {
   }
 }
 
+export interface DiscoverMcpOAuthMetadataOptions {
+  /** Allow `http://127.0.0.1[:port]` / `http://localhost[:port]` OAuth endpoints (WanGP local `--mcp-auth`). Non-loopback always requires HTTPS. */
+  readonly allowLoopbackHttp?: boolean | undefined;
+}
+
 export async function discoverMcpOAuthMetadata(
   config: PersonalMcpProviderConfig,
   fetchFn: FetchLike,
+  options: DiscoverMcpOAuthMetadataOptions = {},
 ): Promise<OAuthMetadata> {
+  const allowLoopbackHttp = options.allowLoopbackHttp === true;
   const mcpUrl = new URL(config.mcpUrl);
   let issuer = config.defaultIssuer;
 
@@ -304,7 +368,7 @@ export async function discoverMcpOAuthMetadata(
         if (
           Array.isArray(servers) &&
           typeof servers[0] === 'string' &&
-          servers[0].startsWith('https://')
+          isAllowedOAuthEndpointUrl(servers[0], allowLoopbackHttp)
         ) {
           issuer = servers[0].replace(/\/+$/u, '');
         }
@@ -344,7 +408,10 @@ export async function discoverMcpOAuthMetadata(
       const authorizationEndpoint = asNonEmptyString(body.authorization_endpoint);
       const tokenEndpoint = asNonEmptyString(body.token_endpoint);
       if (!authorizationEndpoint || !tokenEndpoint) continue;
-      if (!authorizationEndpoint.startsWith('https://') || !tokenEndpoint.startsWith('https://')) {
+      if (
+        !isAllowedOAuthEndpointUrl(authorizationEndpoint, allowLoopbackHttp) ||
+        !isAllowedOAuthEndpointUrl(tokenEndpoint, allowLoopbackHttp)
+      ) {
         throw new Error(`Refused non-HTTPS OAuth endpoints from ${config.displayName}`);
       }
       const methods = Array.isArray(body.code_challenge_methods_supported)
@@ -364,10 +431,11 @@ export async function discoverMcpOAuthMetadata(
         issuer: asNonEmptyString(body.issuer) ?? issuer,
         authorizationEndpoint,
         tokenEndpoint,
-        ...(registrationEndpoint && registrationEndpoint.startsWith('https://')
+        ...(registrationEndpoint &&
+        isAllowedOAuthEndpointUrl(registrationEndpoint, allowLoopbackHttp)
           ? { registrationEndpoint }
           : {}),
-        ...(revocationEndpoint && revocationEndpoint.startsWith('https://')
+        ...(revocationEndpoint && isAllowedOAuthEndpointUrl(revocationEndpoint, allowLoopbackHttp)
           ? { revocationEndpoint }
           : {}),
         scopesSupported,
@@ -384,7 +452,7 @@ export async function discoverMcpOAuthMetadata(
   );
 }
 
-async function registerDynamicPublicClient(
+export async function registerDynamicPublicClient(
   registrationEndpoint: string,
   redirectUri: string,
   scopes: readonly string[],
@@ -419,45 +487,89 @@ async function registerDynamicPublicClient(
   return clientId;
 }
 
-class StreamableHttpMcpClient {
-  private sessionId: string | undefined;
-  private nextId = 1;
+export interface McpHttpError extends Error {
+  readonly statusCode: number;
+}
 
-  constructor(
-    private readonly mcpUrl: string,
-    private readonly accessToken: string,
-    private readonly fetchFn: FetchLike,
-  ) {}
+function createMcpHttpError(message: string, statusCode: number): McpHttpError {
+  const err = new Error(message) as McpHttpError;
+  Object.defineProperty(err, 'statusCode', { value: statusCode, enumerable: true });
+  return err;
+}
 
-  private async rpc(
+export interface StreamableHttpMcpClientOptions {
+  readonly mcpUrl: string;
+  readonly getAuthHeaders?:
+    | (() => Promise<Readonly<Record<string, string>>> | Readonly<Record<string, string>>)
+    | undefined;
+  readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
+  readonly fetchFn: FetchLike;
+  /**
+   * Optional HTTP 401 recovery callback (e.g. re-registering a WanGP RFC 7591 DCR client and
+   * refreshing credentials after a server restart). When it returns `true`, the request is retried once.
+   */
+  readonly onUnauthorized?: (() => Promise<boolean> | boolean) | undefined;
+  readonly clientInfo?: { readonly name: string; readonly version: string } | undefined;
+}
+
+export interface StreamableHttpMcpClientHandle {
+  initialize(): Promise<void>;
+  listTools(): Promise<readonly DiscoveredMcpTool[]>;
+  callToolDetailed(
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<{ readonly text: string; readonly parsed: unknown; readonly isError: boolean }>;
+  callTool(name: string, args?: Record<string, unknown>): Promise<string>;
+  getSessionId(): string | undefined;
+}
+
+export function createStreamableHttpMcpClient(
+  options: StreamableHttpMcpClientOptions,
+): StreamableHttpMcpClientHandle {
+  let sessionId: string | undefined;
+  let nextId = 1;
+  const clientInfo = options.clientInfo ?? { name: 'JOY Media Desktop', version: '1.2.3' };
+
+  async function rpc(
     method: string,
     params?: Record<string, unknown>,
     isNotification = false,
+    allowUnauthorizedRetry = true,
   ): Promise<unknown> {
-    const id = isNotification ? undefined : this.nextId++;
+    const id = isNotification ? undefined : nextId++;
+    const authHeaders = options.getAuthHeaders ? await options.getAuthHeaders() : undefined;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${this.accessToken}`,
+      ...(options.extraHeaders ?? {}),
+      ...(authHeaders ?? {}),
     };
-    if (this.sessionId) {
-      headers['Mcp-Session-Id'] = this.sessionId;
+    if (sessionId) {
+      headers['Mcp-Session-Id'] = sessionId;
     }
     const payload = isNotification
       ? { jsonrpc: '2.0', method, ...(params ? { params } : {}) }
       : { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) };
 
-    const res = await this.fetchFn(this.mcpUrl, {
+    const res = await options.fetchFn(options.mcpUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
     });
     const returnedSession = res.headers.get('mcp-session-id');
-    if (returnedSession) this.sessionId = returnedSession;
+    if (returnedSession) sessionId = returnedSession;
     const rawText = await res.text();
+    if (res.status === 401 && allowUnauthorizedRetry && options.onUnauthorized) {
+      const recovered = await options.onUnauthorized();
+      if (recovered) {
+        sessionId = undefined;
+        return rpc(method, params, isNotification, false);
+      }
+    }
     if (!res.ok) {
-      throw new Error(
+      throw createMcpHttpError(
         `MCP ${method} failed (HTTP ${res.status}): ${sanitizePublicText(rawText, 120)}`,
+        res.status,
       );
     }
     if (isNotification) return null;
@@ -469,86 +581,161 @@ class StreamableHttpMcpClient {
     return isRecord(decoded) ? decoded.result : decoded;
   }
 
-  async initialize(): Promise<void> {
-    await this.rpc('initialize', {
-      protocolVersion: '2025-03-26',
-      capabilities: {},
-      clientInfo: { name: 'JOY Media Desktop', version: '1.2.2' },
-    });
-    try {
-      await this.rpc('notifications/initialized', undefined, true);
-    } catch {
-      /* some MCP servers do not require or acknowledge notifications/initialized */
-    }
-  }
-
-  async listTools(): Promise<readonly DiscoveredMcpTool[]> {
-    const tools: DiscoveredMcpTool[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < 8; page += 1) {
-      const result = await this.rpc('tools/list', cursor ? { cursor } : {});
-      if (!isRecord(result) || !Array.isArray(result.tools)) break;
-      for (const item of result.tools) {
-        if (!isRecord(item)) continue;
-        const name = asNonEmptyString(item.name);
-        if (!name) continue;
-        tools.push({
-          name,
-          description: sanitizePublicText(asNonEmptyString(item.description) ?? '', 140),
-          ...(isRecord(item.inputSchema) ? { inputSchema: item.inputSchema } : {}),
-        });
-      }
-      cursor = asNonEmptyString(result.nextCursor);
-      if (!cursor) break;
-    }
-    return tools;
-  }
-
-  async callToolDetailed(
-    name: string,
-    args: Record<string, unknown> = {},
-  ): Promise<{ readonly text: string; readonly parsed: unknown; readonly isError: boolean }> {
-    const result = await this.rpc('tools/call', { name, arguments: args });
-    if (!isRecord(result)) return { text: '', parsed: result, isError: false };
-    const isError = result.isError === true;
-    let text = '';
-    if (Array.isArray(result.content)) {
-      const parts: string[] = [];
-      for (const entry of result.content) {
-        if (isRecord(entry) && typeof entry.text === 'string') {
-          parts.push(entry.text);
-        }
-      }
-      if (parts.length > 0) text = parts.join('\n');
-    }
-    if (!text && result.structuredContent !== undefined) {
-      text = JSON.stringify(result.structuredContent);
-    }
-    if (!text) {
-      text = JSON.stringify(result);
-    }
-    let parsed: unknown = result.structuredContent;
-    if (parsed === undefined) {
+  return {
+    async initialize(): Promise<void> {
+      await rpc('initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo,
+      });
       try {
-        parsed = JSON.parse(text);
+        await rpc('notifications/initialized', undefined, true);
       } catch {
-        const match = text.match(/\{[\s\S]*\}|\[[\s\S]*\]/u);
-        if (match) {
-          try {
-            parsed = JSON.parse(match[0]);
-          } catch {
-            parsed = undefined;
+        /* some MCP servers do not require or acknowledge notifications/initialized */
+      }
+    },
+
+    async listTools(): Promise<readonly DiscoveredMcpTool[]> {
+      const tools: DiscoveredMcpTool[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 8; page += 1) {
+        const result = await rpc('tools/list', cursor ? { cursor } : {});
+        if (!isRecord(result) || !Array.isArray(result.tools)) break;
+        for (const item of result.tools) {
+          if (!isRecord(item)) continue;
+          const name = asNonEmptyString(item.name);
+          if (!name) continue;
+          tools.push({
+            name,
+            description: sanitizePublicText(asNonEmptyString(item.description) ?? '', 140),
+            ...(isRecord(item.inputSchema) ? { inputSchema: item.inputSchema } : {}),
+          });
+        }
+        cursor = asNonEmptyString(result.nextCursor);
+        if (!cursor) break;
+      }
+      return tools;
+    },
+
+    async callToolDetailed(
+      name: string,
+      args: Record<string, unknown> = {},
+    ): Promise<{ readonly text: string; readonly parsed: unknown; readonly isError: boolean }> {
+      const result = await rpc('tools/call', { name, arguments: args });
+      if (!isRecord(result)) return { text: '', parsed: result, isError: false };
+      const isError = result.isError === true;
+      let text = '';
+      if (Array.isArray(result.content)) {
+        const parts: string[] = [];
+        for (const entry of result.content) {
+          if (isRecord(entry) && typeof entry.text === 'string') {
+            parts.push(entry.text);
+          }
+        }
+        if (parts.length > 0) text = parts.join('\n');
+      }
+      if (!text && result.structuredContent !== undefined) {
+        text = JSON.stringify(result.structuredContent);
+      }
+      if (!text) {
+        text = JSON.stringify(result);
+      }
+      let parsed: unknown = result.structuredContent;
+      if (parsed === undefined) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          const match = text.match(/\{[\s\S]*\}|\[[\s\S]*\]/u);
+          if (match) {
+            try {
+              parsed = JSON.parse(match[0]);
+            } catch {
+              parsed = undefined;
+            }
           }
         }
       }
-    }
-    return { text, parsed, isError };
+      return { text, parsed, isError };
+    },
+
+    async callTool(name: string, args: Record<string, unknown> = {}): Promise<string> {
+      const res = await this.callToolDetailed(name, args);
+      return res.text;
+    },
+
+    getSessionId(): string | undefined {
+      return sessionId;
+    },
+  };
+}
+
+class StreamableHttpMcpClient {
+  private readonly inner: StreamableHttpMcpClientHandle;
+
+  constructor(mcpUrl: string, accessToken: string, fetchFn: FetchLike) {
+    this.inner = createStreamableHttpMcpClient({
+      mcpUrl,
+      fetchFn,
+      getAuthHeaders: () => ({ Authorization: `Bearer ${accessToken}` }),
+    });
   }
 
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<string> {
-    const res = await this.callToolDetailed(name, args);
-    return res.text;
+  initialize(): Promise<void> {
+    return this.inner.initialize();
   }
+
+  listTools(): Promise<readonly DiscoveredMcpTool[]> {
+    return this.inner.listTools();
+  }
+
+  callToolDetailed(
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<{ readonly text: string; readonly parsed: unknown; readonly isError: boolean }> {
+    return this.inner.callToolDetailed(name, args);
+  }
+
+  callTool(name: string, args: Record<string, unknown> = {}): Promise<string> {
+    return this.inner.callTool(name, args);
+  }
+}
+
+export interface WanGpMcpClientOptions {
+  readonly mcpUrl: string;
+  readonly authMode: StreamableHttpMcpAuthMode;
+  readonly agentId: string;
+  readonly projectId?: string | undefined;
+  readonly getBearerToken?: (() => Promise<string | undefined> | string | undefined) | undefined;
+  readonly getOAuthAccessToken?:
+    (() => Promise<string | undefined> | string | undefined) | undefined;
+  readonly onUnauthorized?: (() => Promise<boolean> | boolean) | undefined;
+  readonly fetchFn: FetchLike;
+}
+
+/**
+ * Convenience factory constructing a WanGP Streamable HTTP MCP v2.1 client supporting
+ * `none` (keyless loopback), `bearer-token`, and `mcp-oauth` auth modes with
+ * `X-WanGP-Agent-Id` and optional `X-WanGP-Project-Id` isolation headers.
+ */
+export function createWanGpMcpClient(
+  options: WanGpMcpClientOptions,
+): StreamableHttpMcpClientHandle {
+  const extraHeaders = createWanGpExtraHeaders(options.agentId, options.projectId);
+  return createStreamableHttpMcpClient({
+    mcpUrl: options.mcpUrl,
+    extraHeaders,
+    fetchFn: options.fetchFn,
+    onUnauthorized: options.authMode === 'mcp-oauth' ? options.onUnauthorized : undefined,
+    getAuthHeaders: async (): Promise<Record<string, string>> => {
+      if (options.authMode === 'none') return {};
+      if (options.authMode === 'bearer-token') {
+        const token = (await options.getBearerToken?.())?.trim();
+        return token ? { Authorization: `Bearer ${token}` } : {};
+      }
+      const token = (await options.getOAuthAccessToken?.())?.trim();
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    },
+  });
 }
 
 function extractIdentitySummary(
@@ -946,6 +1133,101 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
     };
   }
 
+  function resolveProviderConfig(providerId: PersonalMcpProviderId): PersonalMcpProviderConfig {
+    const base = PERSONAL_MCP_PROVIDERS[providerId];
+    if (providerId !== 'wangp') return base;
+    const rawConfigured = deps.getProviderMcpUrl?.('wangp')?.trim();
+    if (!rawConfigured) return base;
+    const normalized = normalizeWanGpMcpUrl(rawConfigured);
+    const allowLan = deps.getProviderAllowLan?.('wangp') === true;
+    const verdict = evaluateEndpoint('wangp', normalized, {
+      allowExplicitLanBridge: allowLan,
+    });
+    if (!verdict.allowed) {
+      throw new Error(verdict.reason);
+    }
+    return {
+      ...base,
+      mcpUrl: normalized,
+      defaultIssuer: verdict.origin,
+    };
+  }
+
+  async function attemptWanGpDcrRecoveryForPayload(
+    accountRefId: string,
+    tokenPayload: EncryptedPersonalTokenPayload,
+  ): Promise<EncryptedPersonalTokenPayload | undefined> {
+    try {
+      const handle = secretHandleFor('wangp', accountRefId);
+      const regEndpoint =
+        tokenPayload.registrationEndpoint ??
+        (
+          await discoverMcpOAuthMetadata(
+            {
+              ...PERSONAL_MCP_PROVIDERS.wangp,
+              mcpUrl: tokenPayload.mcpUrl,
+              defaultIssuer: tokenPayload.issuer,
+            },
+            fetchFn,
+            { allowLoopbackHttp: true },
+          )
+        ).registrationEndpoint;
+      if (!regEndpoint) return undefined;
+      const nextClientId = await registerDynamicPublicClient(
+        regEndpoint,
+        'http://127.0.0.1/callback',
+        tokenPayload.scopes,
+        fetchFn,
+      );
+      let nextPayload: EncryptedPersonalTokenPayload = {
+        ...tokenPayload,
+        clientId: nextClientId,
+        registrationEndpoint: regEndpoint,
+      };
+      if (tokenPayload.refreshToken) {
+        const refreshBody = new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: tokenPayload.refreshToken,
+          client_id: nextClientId,
+          resource: tokenPayload.mcpUrl,
+        });
+        const refreshRes = await fetchFn(tokenPayload.tokenEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: refreshBody.toString(),
+        });
+        if (!refreshRes.ok) {
+          await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+          return undefined;
+        }
+        const refreshedJson = (await refreshRes.json()) as unknown;
+        if (!isRecord(refreshedJson) || !asNonEmptyString(refreshedJson.access_token)) {
+          await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+          return undefined;
+        }
+        const nextExpiresIn =
+          typeof refreshedJson.expires_in === 'number' ? refreshedJson.expires_in : undefined;
+        nextPayload = {
+          ...nextPayload,
+          accessToken: asNonEmptyString(refreshedJson.access_token)!,
+          ...(asNonEmptyString(refreshedJson.refresh_token)
+            ? { refreshToken: asNonEmptyString(refreshedJson.refresh_token)! }
+            : {}),
+          ...(nextExpiresIn !== undefined ? { expiresAtMs: now() + nextExpiresIn * 1000 } : {}),
+        };
+        await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+        return nextPayload;
+      }
+      await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function runConnectFlow(
     providerId: PersonalMcpProviderId,
   ): Promise<PersonalProviderAccountEntryPublic> {
@@ -955,8 +1237,9 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       );
     }
 
-    const cfg = PERSONAL_MCP_PROVIDERS[providerId];
-    const metadata = await discoverMcpOAuthMetadata(cfg, fetchFn);
+    const cfg = resolveProviderConfig(providerId);
+    const allowLoopbackHttp = providerId === 'wangp';
+    const metadata = await discoverMcpOAuthMetadata(cfg, fetchFn, { allowLoopbackHttp });
     const pkce = createPkcePair();
     const stateToken = randomToken();
 
@@ -1059,6 +1342,9 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
         issuer: metadata.issuer,
         mcpUrl: cfg.mcpUrl,
         tokenEndpoint: metadata.tokenEndpoint,
+        ...(metadata.registrationEndpoint
+          ? { registrationEndpoint: metadata.registrationEndpoint }
+          : {}),
         ...(metadata.revocationEndpoint ? { revocationEndpoint: metadata.revocationEndpoint } : {}),
         accessToken,
         ...(refreshToken ? { refreshToken } : {}),
@@ -1404,12 +1690,21 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
         expectedConnectionGeneration,
       );
       if (!tokenResult.ok) return tokenResult;
+      let activeTokenPayload = tokenResult.payload;
+      const attemptWanGpDcrRecovery = async (): Promise<boolean> => {
+        if (providerId !== 'wangp') return false;
+        const recovered = await attemptWanGpDcrRecoveryForPayload(accountRefId, activeTokenPayload);
+        if (!recovered) return false;
+        activeTokenPayload = recovered;
+        return true;
+      };
       try {
-        const client = new StreamableHttpMcpClient(
-          tokenResult.payload.mcpUrl,
-          tokenResult.payload.accessToken,
+        const client = createStreamableHttpMcpClient({
+          mcpUrl: activeTokenPayload.mcpUrl,
           fetchFn,
-        );
+          getAuthHeaders: () => ({ Authorization: `Bearer ${activeTokenPayload.accessToken}` }),
+          onUnauthorized: providerId === 'wangp' ? attemptWanGpDcrRecovery : undefined,
+        });
         await client.initialize();
         const call = await client.callToolDetailed(toolName, args);
         return { ok: true, text: call.text, parsed: call.parsed, isError: call.isError };
@@ -1437,6 +1732,42 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
           uncertain: isNetwork,
         };
       }
+    },
+
+    async getValidAccessToken(providerId: PersonalMcpProviderId): Promise<string | undefined> {
+      const state = loadState();
+      const targetRef = state.activeByProvider[providerId];
+      const meta = targetRef
+        ? state.accounts.find((a) => a.providerId === providerId && a.accountRefId === targetRef)
+        : state.accounts.find((a) => a.providerId === providerId);
+      if (!meta) return undefined;
+      const tokenResult = await acquireValidTokenPayload(
+        providerId,
+        meta.accountRefId,
+        meta.connectionGeneration,
+      );
+      return tokenResult.ok ? tokenResult.payload.accessToken : undefined;
+    },
+
+    async recoverUnauthorized(providerId: PersonalMcpProviderId): Promise<boolean> {
+      if (providerId !== 'wangp' || !deps.isSecureStorageAvailable()) return false;
+      const state = loadState();
+      const targetRef = state.activeByProvider[providerId];
+      const meta = targetRef
+        ? state.accounts.find((a) => a.providerId === providerId && a.accountRefId === targetRef)
+        : state.accounts.find((a) => a.providerId === providerId);
+      if (!meta) return false;
+      const handle = secretHandleFor(providerId, meta.accountRefId);
+      const acquired = await deps.secretStore.acquireOrReason(handle);
+      if (!acquired.ok) return false;
+      let payload: EncryptedPersonalTokenPayload;
+      try {
+        payload = JSON.parse(acquired.secret) as EncryptedPersonalTokenPayload;
+      } catch {
+        return false;
+      }
+      const recovered = await attemptWanGpDcrRecoveryForPayload(meta.accountRefId, payload);
+      return recovered !== undefined;
     },
 
     async fetchAuthorizedDownload(

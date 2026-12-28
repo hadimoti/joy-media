@@ -92,8 +92,9 @@ export function canPlaceTimelineElement(
 
 /**
  * UI invariant: the first visual row is the top composited layer and all audio
- * rows follow the visual stack. Existing renderer order is bottom-to-top, so
- * visual rows intentionally display in descending `Track.order`.
+ * rows follow the visual stack. Existing renderer order is bottom-to-top for
+ * visual layers (descending `Track.order`: V2 above V1), while audio rows follow
+ * top-to-bottom NLE order (ascending `Track.order`: A1=0 above A2=1).
  */
 export function sortTracksForTimelineDisplay(
   tracks: readonly Track[],
@@ -103,6 +104,9 @@ export function sortTracksForTimelineDisplay(
     const leftFamily = timelineTrackFamily(left, elementKinds);
     const rightFamily = timelineTrackFamily(right, elementKinds);
     if (leftFamily !== rightFamily) return leftFamily === 'visual' ? -1 : 1;
+    if (leftFamily === 'audio') {
+      return left.order - right.order || left.id.localeCompare(right.id);
+    }
     return right.order - left.order || left.id.localeCompare(right.id);
   });
 }
@@ -154,6 +158,33 @@ export function professionalTrackName(
 const REDUNDANT_DEFAULT_TRACK_NAME_RE =
   /^(?:v|a|cc|s|video|visual|audio|caption|captions|script|track)\s*\d+$/i;
 
+function stripConflictingFamilyLanePrefix(
+  name: string,
+  family: ProfessionalTrackFamily,
+  code: string,
+): string {
+  const familyPrefixRe =
+    family === 'audio'
+      ? /^(?:a|audio|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:a|audio|track)\s*\d+\b))/iu
+      : /^(?:v|video|visual|track)\s*\d+(?:\s*[-–—:·|/]\s*|\s+(?=(?:v|video|visual|track)\s*\d+\b))/iu;
+  const exactCodeSpaceRe = new RegExp(`^${code}\\s+`, 'iu');
+  let cleaned = name.trim();
+  for (let pass = 0; pass < 4; pass += 1) {
+    const afterFamily = cleaned.replace(familyPrefixRe, '').trim();
+    if (afterFamily !== cleaned) {
+      cleaned = afterFamily;
+      continue;
+    }
+    const afterExact = cleaned.replace(exactCodeSpaceRe, '').trim();
+    if (afterExact !== cleaned) {
+      cleaned = afterExact;
+      continue;
+    }
+    break;
+  }
+  return cleaned;
+}
+
 export function professionalTrackLabel(
   tracks: readonly Track[],
   trackId: string,
@@ -180,10 +211,10 @@ export function professionalTrackLabel(
     }
     if (track.id !== trackId) continue;
     const code = professionalTrackCode(family, numberInFamily);
-    const name = track.name?.trim();
-    return name !== undefined && name.length > 0 && !REDUNDANT_DEFAULT_TRACK_NAME_RE.test(name)
-      ? name
-      : code;
+    const rawName = track.name?.trim();
+    if (rawName === undefined || rawName.length === 0) return code;
+    const cleaned = stripConflictingFamilyLanePrefix(rawName, family, code);
+    return cleaned.length > 0 && !REDUNDANT_DEFAULT_TRACK_NAME_RE.test(cleaned) ? cleaned : code;
   }
   return undefined;
 }
@@ -220,14 +251,21 @@ export function buildTimelineTrackReorderTransaction(input: {
   const displayed = sortTracksForTimelineDisplay(input.tracks, elementKinds).filter(
     (track) => timelineTrackFamily(track, elementKinds) !== family,
   );
-  const deck =
-    family === 'visual' ? [...reorderedFamily, ...displayed] : [...displayed, ...reorderedFamily];
-  // Track.order remains composition-wide: index 0 is the bottom-most audio row
-  // and the last index is the top-most visual row.
-  const orders = deck.map((track, index) => ({
-    trackId: track.id,
-    newOrder: deck.length - 1 - index,
-  }));
+  const visualDisplay = family === 'visual' ? reorderedFamily : displayed;
+  const audioDisplay = family === 'audio' ? reorderedFamily : displayed;
+  // Track.order remains composition-wide contiguous from 0..N-1:
+  // audio tracks occupy 0..audioCount-1 ascending (A1=0 top, A2=1 below) and
+  // visual tracks occupy audioCount..N-1 descending (top visual = highest order).
+  const orders = [
+    ...visualDisplay.map((track, index) => ({
+      trackId: track.id,
+      newOrder: audioDisplay.length + visualDisplay.length - 1 - index,
+    })),
+    ...audioDisplay.map((track, index) => ({
+      trackId: track.id,
+      newOrder: index,
+    })),
+  ];
   if (
     orders.every(
       (entry) => input.tracks.find((track) => track.id === entry.trackId)?.order === entry.newOrder,

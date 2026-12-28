@@ -12,7 +12,7 @@
 .composition-frame-rate select,
 .composition-frame-rate select option {
   background: #000000;
-  color: #eee;
+  color: var(--joy-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }

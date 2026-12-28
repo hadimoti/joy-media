@@ -1,3 +1,4 @@
+import { buildTimelineCompact, type CompactGroundingBudgetTier } from './compact-grounding.js';
 import {
   collectMicrosecondFields,
   createJoyEditorOperationDescriptor,
@@ -15,8 +16,9 @@ import type { JsonSchema } from './types.js';
 export const JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26'] as const;
 export type JoyMcpProtocolVersion = (typeof JOY_MCP_SUPPORTED_PROTOCOL_VERSIONS)[number];
 export const JOY_MCP_DEFAULT_PROTOCOL_VERSION: JoyMcpProtocolVersion = '2025-03-26';
-export const JOY_MCP_HOST_VERSION = '1.2.2' as const;
+export const JOY_MCP_HOST_VERSION = '1.2.3' as const;
 export const JOY_MCP_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+export const JOY_MCP_MAX_BATCH_OPERATIONS = 32;
 
 export const JOY_MCP_ERROR_CODES = {
   MCP_NOT_INITIALIZED: 'MCP_NOT_INITIALIZED',
@@ -35,6 +37,7 @@ export const JOY_MCP_ERROR_CODES = {
   JOB_NOT_CANCELLABLE: 'JOB_NOT_CANCELLABLE',
   JOB_CANCELED: 'JOB_CANCELED',
   RENDER_FAILED: 'RENDER_FAILED',
+  DATABASE_LOCKED: 'DATABASE_LOCKED',
 } as const;
 
 export type JoyMcpErrorCode = (typeof JOY_MCP_ERROR_CODES)[keyof typeof JOY_MCP_ERROR_CODES];
@@ -50,6 +53,8 @@ type JsonObject = Record<string, unknown>;
 export interface JoyMcpProjectQuery {
   readonly projectId?: string;
   readonly projectPath?: string;
+  readonly compact?: boolean;
+  readonly budgetTier?: CompactGroundingBudgetTier;
 }
 
 export interface JoyMcpProjectSnapshot {
@@ -63,6 +68,8 @@ export interface JoyMcpProjectSnapshot {
     readonly fps: number;
     readonly durationUs: number;
     readonly tracksCount: number;
+    readonly visualTracksCount?: number;
+    readonly audioTracksCount?: number;
     readonly clipsCount: number;
     readonly captionsCount: number;
     readonly scenesCount: number;
@@ -135,11 +142,16 @@ export interface JoyMcpProjectInspection extends JoyMcpProjectSnapshot {
     readonly kind: string;
     readonly startUs: number;
     readonly durationUs: number;
+    readonly visualObjectId?: string;
   }[];
   readonly visualObjects: readonly {
     readonly id: string;
     readonly kind: string;
     readonly text?: string;
+    readonly clipId?: string;
+    readonly trackId?: string;
+    readonly startUs?: number;
+    readonly durationUs?: number;
   }[];
   readonly captions: readonly {
     readonly documentId: string;
@@ -171,6 +183,7 @@ export interface JoyMcpProjectInspection extends JoyMcpProjectSnapshot {
     readonly label: string;
     readonly rtlCapable: boolean;
   }[];
+  readonly compactGrounding?: string;
 }
 
 export interface JoyMcpStockProviderStatus {
@@ -221,11 +234,16 @@ export interface JoyMcpProjectTargetsDiscoveryResult {
     readonly kind: string;
     readonly startUs: number;
     readonly durationUs: number;
+    readonly visualObjectId?: string;
   }[];
   readonly objects: readonly {
     readonly id: string;
     readonly kind: string;
     readonly text?: string;
+    readonly clipId?: string;
+    readonly trackId?: string;
+    readonly startUs?: number;
+    readonly durationUs?: number;
   }[];
   readonly markers: readonly {
     readonly id: string;
@@ -274,6 +292,16 @@ export interface JoyMcpStockTargetsDiscoveryResult {
 export type JoyMcpTargetsDiscoveryResult =
   JoyMcpProjectTargetsDiscoveryResult | JoyMcpStockTargetsDiscoveryResult;
 
+export interface JoyMcpEditBatchItemReceipt {
+  readonly index: number;
+  readonly operationKind: string;
+  readonly assetId?: string;
+  readonly sceneId?: string;
+  readonly clipId?: string;
+  readonly objectId?: string;
+  readonly trackId?: string;
+}
+
 export interface JoyMcpEditReceipt {
   readonly projectId: string;
   readonly previousRevision: string;
@@ -281,6 +309,8 @@ export interface JoyMcpEditReceipt {
   readonly receiptId: string;
   readonly operationKind: string;
   readonly replayed: boolean;
+  readonly appliedCount?: number;
+  readonly results?: readonly JoyMcpEditBatchItemReceipt[];
   readonly assetId?: string;
   readonly sceneId?: string;
   readonly clipId?: string;
@@ -309,6 +339,7 @@ export interface JoyMcpUndoReceipt {
   readonly restoredRevision: string;
   readonly receiptId: string;
   readonly replayed: boolean;
+  readonly remainingUndoDepth?: number;
 }
 
 export interface JoyMcpRenderReceipt {
@@ -382,13 +413,17 @@ export interface JoyMcpSceneWriteHtmlInput {
   readonly durationUs: number;
   readonly trackId?: string;
   readonly transparentBackground?: boolean;
+  readonly placeOnTimeline?: boolean;
 }
 
 export interface JoyMcpSceneWriteHtmlResult {
   readonly sceneId: string;
   readonly clipId: string;
   readonly visualObjectId?: string;
+  readonly trackId?: string;
   readonly revision?: string;
+  readonly contentRevision?: number;
+  readonly replayed?: boolean;
   readonly consoleErrors: readonly string[];
   readonly missingAssets: readonly string[];
   readonly orphanedOverrideSelectors: readonly string[];
@@ -420,6 +455,74 @@ export interface JoyMcpSceneToolHandlers {
   readonly inspectSceneFrame?: (
     input: JoyMcpSceneInspectFrameInput,
   ) => Promise<JoyMcpSceneInspectFrameResult> | JoyMcpSceneInspectFrameResult;
+  readonly bridgesStatus?: (
+    input: JoyMcpBridgeStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationModels?: (
+    input: JoyMcpGenerationModelsInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationSubmit?: (
+    input: JoyMcpGenerationSubmitInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationStatus?: (
+    input: JoyMcpGenerationStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+}
+
+export interface JoyMcpBridgeStatusInput {
+  readonly probe?: boolean;
+}
+
+export interface JoyMcpGenerationModelsInput {
+  readonly providerId?: 'wangp';
+  readonly kind?: 'all' | 'video' | 'image';
+  readonly search?: string;
+  readonly limit?: number;
+}
+
+export interface JoyMcpGenerationSubmitInput {
+  readonly providerId?: 'wangp';
+  readonly kind: 'video' | 'image';
+  readonly prompt: string;
+  readonly modelId?: string;
+  readonly templateId?: string;
+  readonly aspectRatio?: string;
+  readonly resolution?: string;
+  readonly durationSeconds?: number;
+  readonly fps?: number;
+  readonly seed?: number;
+  readonly steps?: number;
+  readonly negativePrompt?: string;
+  readonly startImagePath?: string;
+  readonly outputPath?: string;
+  readonly projectId?: string;
+  readonly projectPath?: string;
+  readonly idempotencyKey?: string;
+  readonly awaitCompletion?: boolean;
+}
+
+export interface JoyMcpGenerationStatusInput {
+  readonly providerId?: 'wangp';
+  readonly jobId?: string;
+  readonly action?: 'get' | 'list' | 'cancel';
+  readonly limit?: number;
+  readonly outputPath?: string;
+  readonly downloadOnComplete?: boolean;
+}
+
+export interface JoyMcpBridgeToolHandlers {
+  readonly bridgesStatus?: (
+    input: JoyMcpBridgeStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationModels?: (
+    input: JoyMcpGenerationModelsInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationSubmit?: (
+    input: JoyMcpGenerationSubmitInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationStatus?: (
+    input: JoyMcpGenerationStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
 export interface JoyMcpServerOptions {
@@ -431,6 +534,13 @@ export interface JoyMcpServerOptions {
    * By default, each scene tool is registered automatically whenever its callback is provided.
    */
   readonly advertiseUnavailableSceneTools?: boolean;
+  /** Decoupled host callbacks for local open-weight bridges & WanGP generation (v1.2.3). */
+  readonly bridgeTools?: JoyMcpBridgeToolHandlers;
+  /**
+   * When true, advertises `joy_bridges_status`, `joy_generation_models`, `joy_generation_submit`,
+   * and `joy_generation_status` even if callbacks are omitted (returning `JOY_HOST_UNAVAILABLE`).
+   */
+  readonly advertiseUnavailableBridgeTools?: boolean;
 }
 
 export interface JoyMcpHostAdapter {
@@ -467,6 +577,12 @@ export interface JoyMcpHostAdapter {
     readonly idempotencyKey: string;
     readonly operation: JoyMcpOperation;
   }) => Promise<JoyMcpEditReceipt>;
+  readonly applyEditBatch?: (input: {
+    readonly projectId: string;
+    readonly expectedRevision: string;
+    readonly idempotencyKey: string;
+    readonly operations: readonly JoyMcpOperation[];
+  }) => Promise<JoyMcpEditReceipt>;
   readonly undoEdit: (input: {
     readonly projectId: string;
     readonly expectedRevision: string;
@@ -474,8 +590,8 @@ export interface JoyMcpHostAdapter {
   }) => Promise<JoyMcpUndoReceipt>;
   readonly renderProject: (input: {
     readonly projectId: string;
-    readonly expectedRevision: string;
-    readonly idempotencyKey: string;
+    readonly expectedRevision?: string;
+    readonly idempotencyKey?: string;
     readonly preset: JoyMcpRenderPreset;
     readonly format: JoyMcpRenderFormat;
     readonly outputPath: string;
@@ -500,6 +616,18 @@ export interface JoyMcpHostAdapter {
   readonly inspectSceneFrame?: (
     input: JoyMcpSceneInspectFrameInput,
   ) => Promise<JoyMcpSceneInspectFrameResult> | JoyMcpSceneInspectFrameResult;
+  readonly bridgesStatus?: (
+    input: JoyMcpBridgeStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationModels?: (
+    input: JoyMcpGenerationModelsInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationSubmit?: (
+    input: JoyMcpGenerationSubmitInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  readonly generationStatus?: (
+    input: JoyMcpGenerationStatusInput,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>;
 }
 
 export interface JoyMcpToolDefinition {
@@ -675,7 +803,19 @@ function assertNoInjectionStrings(value: unknown, allowTextContent = false): voi
   if (isPlainRecord(value)) {
     for (const [k, v] of Object.entries(value)) {
       assertNoInjectionStrings(k, false);
-      const isTextLeaf = k === 'content' || k === 'text' || k === 'scultaInlineSource';
+      if (k === 'html') continue;
+      if (k === 'files' && isPlainRecord(v)) {
+        for (const relKey of Object.keys(v)) {
+          assertNoInjectionStrings(relKey, false);
+        }
+        continue;
+      }
+      const isTextLeaf =
+        k === 'content' ||
+        k === 'text' ||
+        k === 'scultaInlineSource' ||
+        k === 'prompt' ||
+        k === 'negativePrompt';
       assertNoInjectionStrings(v, isTextLeaf);
     }
   }
@@ -761,6 +901,35 @@ export function validateConfinedPathSyntax(
       -32602,
     );
   }
+  const bodyAfterDrive = isWindowsDrivePrefix(rawPath) ? rawPath.slice(2) : rawPath;
+  if (bodyAfterDrive.includes(':')) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      'NTFS alternate data streams are not permitted in filesystem paths.',
+      'protocol',
+      -32602,
+    );
+  }
+  for (const segment of bodyAfterDrive.split(/[\\/]+/u)) {
+    if (!segment || segment === '.') continue;
+    if (/[. ]$/u.test(segment)) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        'Trailing dots or spaces are not permitted in path segments.',
+        'protocol',
+        -32602,
+      );
+    }
+    const baseName = segment.split('.')[0]?.trim() ?? '';
+    if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/iu.test(baseName)) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        'Reserved DOS device names are not permitted in filesystem paths.',
+        'protocol',
+        -32602,
+      );
+    }
+  }
   if (allowedRoots.length === 0) {
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
@@ -808,11 +977,22 @@ function validateAgainstJsonSchema(
       ? null
       : `${path} must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`;
   }
+  if ('anyOf' in schema && Array.isArray(schema.anyOf)) {
+    const branchErrors = schema.anyOf.map((sub) => validateAgainstJsonSchema(value, sub, path));
+    if (branchErrors.every((err) => err !== null)) {
+      return `${path} did not satisfy any valid schema branch (${branchErrors.join(' OR ')})`;
+    }
+  }
   if ('oneOf' in schema && Array.isArray(schema.oneOf)) {
-    const matches = schema.oneOf.filter(
-      (sub) => validateAgainstJsonSchema(value, sub, path) === null,
-    );
-    if (matches.length !== 1) return `${path} must match one valid schema branch`;
+    const branchErrors = schema.oneOf.map((sub) => validateAgainstJsonSchema(value, sub, path));
+    const matches = branchErrors.filter((err) => err === null);
+    if (matches.length !== 1) {
+      if (matches.length > 1) {
+        return `${path} matched multiple mutually exclusive schema branches`;
+      }
+      const uniqueErrors = [...new Set(branchErrors.filter((e): e is string => e !== null))];
+      return `${path} must match one valid schema branch (${uniqueErrors.slice(0, 3).join('; ')})`;
+    }
   }
   if (schema.type === 'string') {
     if (typeof value !== 'string') return `${path} must be a string`;
@@ -907,6 +1087,7 @@ function validateAgainstJsonSchema(
 export function validateJoyMcpOperation(
   rawOperation: unknown,
   defaultOperationId = 'mcp-op',
+  allowedDependencyIds?: ReadonlySet<string>,
 ): JoyMcpOperation {
   assertSafeJsonStructure(rawOperation);
   assertNoInjectionStrings(rawOperation, false);
@@ -918,8 +1099,10 @@ export function validateJoyMcpOperation(
       -32602,
     );
   }
+  const normalizedKind =
+    rawOperation.kind === 'track.create' ? 'timeline.addTrack' : rawOperation.kind;
   const definition: JoyMcpOperationDefinition | undefined = JOY_MCP_OPERATION_DEFINITIONS.find(
-    (entry) => entry.kind === rawOperation.kind,
+    (entry) => entry.kind === normalizedKind,
   );
   if (definition === undefined || definition.evidence.status !== 'verified') {
     throw new JoyMcpError(
@@ -933,12 +1116,88 @@ export function validateJoyMcpOperation(
     ...(Object.hasOwn(rawOperation, 'id') ? {} : { id: defaultOperationId }),
     ...(Object.hasOwn(rawOperation, 'dependsOn') ? {} : { dependsOn: [] }),
     ...rawOperation,
+    kind: normalizedKind,
   };
-  const schemaErr = validateAgainstJsonSchema(candidate, definition.modelInputSchema, 'operation');
-  if (schemaErr !== null) {
+  if (candidate.kind === 'scene.importAndPlace') {
+    const isHtmlSceneInput =
+      candidate.html !== undefined ||
+      candidate.files !== undefined ||
+      candidate.sceneDir !== undefined ||
+      candidate.htmlPath !== undefined ||
+      candidate.filePath !== undefined ||
+      candidate.path !== undefined;
+    if (isHtmlSceneInput) {
+      if (candidate.targetTrack === undefined) {
+        candidate.targetTrack =
+          typeof candidate.trackId === 'string' && candidate.trackId.trim().length > 0
+            ? candidate.trackId.trim()
+            : 'new-visual-track';
+      }
+      if (candidate.startUs === undefined) {
+        candidate.startUs = 0;
+      }
+      if (candidate.durationUs === undefined) {
+        candidate.durationUs = 5_000_000;
+      }
+    }
+  }
+  if (
+    candidate.kind === 'text.insertTemplate' &&
+    candidate.placementPreset === undefined &&
+    (candidate.xPx !== undefined || candidate.yPx !== undefined)
+  ) {
+    candidate.placementPreset = 'center';
+  } else if (candidate.kind === 'text.insertTemplate' && candidate.placementPreset === undefined) {
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
-      schemaErr,
+      'operation.placementPreset is required unless numeric xPx or yPx is provided.',
+      'protocol',
+      -32602,
+    );
+  }
+  // Normalize unambiguous motion binding shorthand `{ objectId, property }` -> canonical binding.
+  if (
+    (candidate.kind === 'motion.setKeyframe' || candidate.kind === 'motion.removeKeyframe') &&
+    isPlainRecord(candidate.binding)
+  ) {
+    const rawBinding = candidate.binding;
+    const hasShorthand =
+      Object.hasOwn(rawBinding, 'objectId') || Object.hasOwn(rawBinding, 'property');
+    const hasCanonicalOwner =
+      Object.hasOwn(rawBinding, 'ownerId') || Object.hasOwn(rawBinding, 'ownerRef');
+    if (hasShorthand && !hasCanonicalOwner && !Object.hasOwn(rawBinding, 'ownerKind')) {
+      const normalizedBinding: JsonObject = {};
+      if (typeof rawBinding.objectId === 'string') {
+        normalizedBinding.ownerKind = 'visual-object';
+        normalizedBinding.ownerId = rawBinding.objectId;
+      }
+      if (typeof rawBinding.propertyId === 'string') {
+        normalizedBinding.propertyId = rawBinding.propertyId;
+      } else if (typeof rawBinding.property === 'string') {
+        normalizedBinding.propertyId = rawBinding.property;
+      }
+      normalizedBinding.timeDomain =
+        typeof rawBinding.timeDomain === 'string' ? rawBinding.timeDomain : 'composition';
+      // Copy any unexpected keys through so strict validation still rejects them.
+      for (const [key, val] of Object.entries(rawBinding)) {
+        if (!['objectId', 'property', 'propertyId', 'timeDomain'].includes(key)) {
+          normalizedBinding[key] = val;
+        }
+      }
+      candidate.binding = normalizedBinding;
+    }
+  }
+  const schemaErr = validateAgainstJsonSchema(candidate, definition.modelInputSchema, 'operation');
+  if (schemaErr !== null) {
+    const hint =
+      candidate.kind === 'motion.setKeyframe'
+        ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg|text.gradientPhase|text.gradientAngleDeg>", timeDomain: "composition" } and key: { kind: "scalar"|"angle"|"hue", timeUs: <int>=0, value: <number>, interpolation: "hold"|"linear"|"eased"|"bezier" }.'
+        : candidate.kind === 'motion.removeKeyframe'
+          ? ' Expected binding: { ownerKind: "visual-object", ownerId: "<id>", propertyId: "<opacity|x|y|scaleX|scaleY|rotationDeg|text.gradientPhase|text.gradientAngleDeg>", timeDomain: "composition" } and timeUs: <int>=0.'
+          : '';
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+      `${schemaErr}${hint}`,
       'protocol',
       -32602,
     );
@@ -951,13 +1210,34 @@ export function validateJoyMcpOperation(
       -32602,
     );
   }
-  if (!Array.isArray(candidate.dependsOn) || candidate.dependsOn.length > 0) {
+  if (!Array.isArray(candidate.dependsOn)) {
     throw new JoyMcpError(
       JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
-      'Single-operation joy_edit requires an empty dependsOn array.',
+      'operation.dependsOn must be an array of operation IDs.',
       'protocol',
       -32602,
     );
+  }
+  if (allowedDependencyIds === undefined) {
+    if (candidate.dependsOn.length > 0) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+        'Single-operation joy_edit requires an empty dependsOn array.',
+        'protocol',
+        -32602,
+      );
+    }
+  } else {
+    for (const dep of candidate.dependsOn) {
+      if (typeof dep !== 'string' || !allowedDependencyIds.has(dep)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+          `dependsOn references unknown or forward operation id "${String(dep)}".`,
+          'protocol',
+          -32602,
+        );
+      }
+    }
   }
   if (
     candidate.kind === 'timeline.trimClip' &&
@@ -1101,16 +1381,28 @@ export function validateJoyMcpOperation(
         candidate.glbPath === undefined &&
         candidate.scultaSource === undefined &&
         candidate.scultaInlineSource === undefined &&
-        candidate.presetFallback === undefined
+        candidate.presetFallback === undefined &&
+        candidate.html === undefined &&
+        candidate.sceneDir === undefined &&
+        candidate.htmlPath === undefined &&
+        candidate.filePath === undefined &&
+        candidate.path === undefined
       ) {
         throw new JoyMcpError(
           JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
-          'scene.importAndPlace requires glbPath, scultaSource, scultaInlineSource, or presetFallback.',
+          'scene.importAndPlace requires glbPath, scultaSource, scultaInlineSource, presetFallback, html, or an HTML scene path (sceneDir, htmlPath, filePath, path).',
           'protocol',
           -32602,
         );
       }
-      for (const pathField of ['glbPath', 'scultaSource'] as const) {
+      for (const pathField of [
+        'glbPath',
+        'scultaSource',
+        'sceneDir',
+        'htmlPath',
+        'filePath',
+        'path',
+      ] as const) {
         const rawPath = candidate[pathField];
         if (typeof rawPath === 'string') {
           if (
@@ -1129,6 +1421,59 @@ export function validateJoyMcpOperation(
               -32602,
             );
           }
+        }
+      }
+      if (candidate.entryPath !== undefined) {
+        validateRelativeScenePath(candidate.entryPath, 'operation.entryPath');
+      }
+      if (typeof candidate.html === 'string' && candidate.html.trim().length === 0) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+          'scene.importAndPlace html must be non-empty when provided.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (candidate.html !== undefined || candidate.files !== undefined) {
+        let totalBytes = typeof candidate.html === 'string' ? utf8ByteLength(candidate.html) : 0;
+        if (candidate.files !== undefined) {
+          if (!isPlainRecord(candidate.files)) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              'scene.importAndPlace files must be an object mapping relative paths to strings.',
+              'protocol',
+              -32602,
+            );
+          }
+          const entries = Object.entries(candidate.files);
+          if (entries.length > SCENE_WRITE_HTML_MAX_FILES) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              `scene.importAndPlace supports at most ${SCENE_WRITE_HTML_MAX_FILES} sidecar files.`,
+              'protocol',
+              -32602,
+            );
+          }
+          for (const [relPath, content] of entries) {
+            validateRelativeScenePath(relPath, `operation.files["${relPath}"]`);
+            if (typeof content !== 'string') {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                `operation.files["${relPath}"] must be a string.`,
+                'protocol',
+                -32602,
+              );
+            }
+            totalBytes += utf8ByteLength(content);
+          }
+        }
+        if (totalBytes > SCENE_WRITE_HTML_MAX_BYTES) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_MESSAGE_TOO_LARGE,
+            'HTML scene payload exceeds 2 MiB limit.',
+            'protocol',
+            -32602,
+          );
         }
       }
       if (typeof candidate.scultaInlineSource === 'string') {
@@ -1274,12 +1619,14 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
   {
     name: 'joy_project_inspect',
     description:
-      'Inspect a saved JOY Media project structure including revision, tracks, clips, visual objects, captions, scenes, and assets.',
+      'Inspect a saved JOY Media project structure including revision, tracks, clips, visual objects, captions, scenes, assets, and optional bounded compact grounding.',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', minLength: 1, maxLength: 256 },
         projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
+        compact: { type: 'boolean' },
+        budgetTier: { enum: ['4k', 'standard'] },
       },
       oneOf: [{ required: ['projectId'] }, { required: ['projectPath'] }],
       additionalProperties: false,
@@ -1338,7 +1685,7 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
   {
     name: 'joy_edit',
     description:
-      'Apply one schema-validated JOY editor operation under CAS expectedRevision and durable idempotencyKey.',
+      'Apply one schema-validated JOY editor operation (`operation`) or an atomic batch of 1-32 operations (`operations`) under one CAS expectedRevision, one SQLite transaction/undo entry, and one durable idempotencyKey.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1350,8 +1697,19 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
           properties: { kind: { type: 'string', minLength: 1, maxLength: 128 } },
           required: ['kind'],
         },
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: JOY_MCP_MAX_BATCH_OPERATIONS,
+          items: {
+            type: 'object',
+            properties: { kind: { type: 'string', minLength: 1, maxLength: 128 } },
+            required: ['kind'],
+          },
+        },
       },
-      required: ['projectId', 'expectedRevision', 'idempotencyKey', 'operation'],
+      required: ['projectId', 'expectedRevision', 'idempotencyKey'],
+      oneOf: [{ required: ['operation'] }, { required: ['operations'] }],
       additionalProperties: false,
     },
     annotations: {
@@ -1420,7 +1778,14 @@ const TOOL_DEFINITIONS: readonly JoyMcpToolDefinition[] = [
         jobId: { type: 'string', minLength: 1, maxLength: 256 },
         maxWaitMs: { type: 'integer', minimum: 1, maximum: 600000 },
       },
-      required: ['projectId', 'expectedRevision', 'idempotencyKey'],
+      anyOf: [
+        { required: ['projectId', 'expectedRevision', 'idempotencyKey'] },
+        {
+          properties: { deliver: { const: true } },
+          required: ['projectId', 'deliver', 'jobId'],
+        },
+      ],
+      required: ['projectId'],
       additionalProperties: false,
     },
     annotations: {
@@ -1518,6 +1883,7 @@ const SCENE_WRITE_HTML_TOOL_DEFINITION: JoyMcpToolDefinition = {
       durationUs: { type: 'integer', minimum: 1 },
       trackId: { type: 'string', minLength: 1, maxLength: 256 },
       transparentBackground: { type: 'boolean' },
+      placeOnTimeline: { type: 'boolean' },
     },
     required: ['projectId', 'expectedRevision', 'idempotencyKey', 'title', 'html', 'durationUs'],
     additionalProperties: false,
@@ -1563,6 +1929,127 @@ export const JOY_MCP_SCENE_TOOL_DEFINITIONS: readonly [JoyMcpToolDefinition, Joy
 export const JOY_MCP_SCENE_TOOL_NAMES = [
   'joy_scene_write_html',
   'joy_scene_inspect_frame',
+] as const;
+
+const BRIDGES_STATUS_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_bridges_status',
+  description:
+    'Read local open-weight bridge configuration (Strata LLM + WanGP visual generation) from ~/.joy-media/local-bridges.json and optionally probe live health.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      probe: { type: 'boolean' },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+const GENERATION_MODELS_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_generation_models',
+  description:
+    'List available local visual generation models and templates from the configured WanGP MCP v2.1 bridge (0 credits).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      providerId: { enum: ['wangp'] },
+      kind: { enum: ['all', 'video', 'image'] },
+      search: { type: 'string', maxLength: 200 },
+      limit: { type: 'integer', minimum: 1, maximum: 200 },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+const GENERATION_SUBMIT_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_generation_submit',
+  description:
+    'Validate and submit a 0-credit local visual generation job via the configured WanGP MCP v2.1 bridge (supports optional Strata VRAM handoff, I2V startImagePath, and SHA-256 verified downloads).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      providerId: { enum: ['wangp'] },
+      kind: { enum: ['video', 'image'] },
+      prompt: { type: 'string', minLength: 1, maxLength: 8000 },
+      modelId: { type: 'string', minLength: 1, maxLength: 256 },
+      templateId: { type: 'string', minLength: 1, maxLength: 256 },
+      aspectRatio: { type: 'string', minLength: 1, maxLength: 32 },
+      resolution: { type: 'string', minLength: 3, maxLength: 32 },
+      durationSeconds: { type: 'number', minimum: 0.5, maximum: 120 },
+      fps: { type: 'number', minimum: 1, maximum: 120 },
+      seed: { type: 'integer', minimum: -1, maximum: 4_294_967_295 },
+      steps: { type: 'integer', minimum: 1, maximum: 200 },
+      negativePrompt: { type: 'string', maxLength: 4000 },
+      startImagePath: { type: 'string', minLength: 1, maxLength: 4096 },
+      outputPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      projectId: { type: 'string', minLength: 1, maxLength: 256 },
+      projectPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      idempotencyKey: { type: 'string', minLength: 1, maxLength: 256 },
+      awaitCompletion: { type: 'boolean' },
+    },
+    required: ['kind', 'prompt'],
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+const GENERATION_STATUS_TOOL_DEFINITION: JoyMcpToolDefinition = {
+  name: 'joy_generation_status',
+  description:
+    'Poll a local WanGP generation job by jobId, list active/recent jobs, or cancel a job by jobId. When status is "done" and downloadOnComplete is not false, downloads and SHA-256 verifies the final output into a confined outputPath.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      providerId: { enum: ['wangp'] },
+      jobId: { type: 'string', minLength: 1, maxLength: 256 },
+      action: { enum: ['get', 'list', 'cancel'] },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      outputPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      downloadOnComplete: { type: 'boolean' },
+    },
+    additionalProperties: false,
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+};
+
+export const JOY_MCP_BRIDGE_TOOL_DEFINITIONS: readonly [
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+  JoyMcpToolDefinition,
+] = [
+  BRIDGES_STATUS_TOOL_DEFINITION,
+  GENERATION_MODELS_TOOL_DEFINITION,
+  GENERATION_SUBMIT_TOOL_DEFINITION,
+  GENERATION_STATUS_TOOL_DEFINITION,
+];
+
+export const JOY_MCP_BRIDGE_TOOL_NAMES = [
+  'joy_bridges_status',
+  'joy_generation_models',
+  'joy_generation_submit',
+  'joy_generation_status',
 ] as const;
 
 export const JOY_MCP_TOOL_NAMES: readonly string[] = TOOL_DEFINITIONS.map((tool) => tool.name);
@@ -1665,6 +2152,15 @@ function buildListOperationsPayload() {
         ...(operation.preparedCli === undefined ? {} : { preparedCli: operation.preparedCli }),
       };
     }),
+    mcpOperations: listModelVisibleJoyMcpOperationDefinitions(
+      JOY_MCP_ONLY_OPERATION_DEFINITIONS,
+    ).map((op) => ({
+      id: op.kind,
+      domain: op.domain,
+      description: op.description,
+      registryEvidenceStatus: op.evidence.status,
+      mcpExecution: 'supported',
+    })),
     nativeOnlyCli: descriptor.nativeOnlyCli.map((route) => ({
       ...route,
       mcpExecution: 'not-supported',
@@ -1690,6 +2186,13 @@ export function createJoyMcpServer(
   const writeHtmlSceneHandler = options?.sceneTools?.writeHtmlScene ?? adapter.writeHtmlScene;
   const inspectSceneFrameHandler =
     options?.sceneTools?.inspectSceneFrame ?? adapter.inspectSceneFrame;
+  const bridgesStatusHandler = options?.bridgeTools?.bridgesStatus ?? adapter.bridgesStatus;
+  const generationModelsHandler =
+    options?.bridgeTools?.generationModels ?? adapter.generationModels;
+  const generationSubmitHandler =
+    options?.bridgeTools?.generationSubmit ?? adapter.generationSubmit;
+  const generationStatusHandler =
+    options?.bridgeTools?.generationStatus ?? adapter.generationStatus;
   const activeTools: readonly JoyMcpToolDefinition[] = [
     ...TOOL_DEFINITIONS,
     ...(writeHtmlSceneHandler !== undefined || options?.advertiseUnavailableSceneTools === true
@@ -1697,6 +2200,18 @@ export function createJoyMcpServer(
       : []),
     ...(inspectSceneFrameHandler !== undefined || options?.advertiseUnavailableSceneTools === true
       ? [SCENE_INSPECT_FRAME_TOOL_DEFINITION]
+      : []),
+    ...(bridgesStatusHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [BRIDGES_STATUS_TOOL_DEFINITION]
+      : []),
+    ...(generationModelsHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [GENERATION_MODELS_TOOL_DEFINITION]
+      : []),
+    ...(generationSubmitHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [GENERATION_SUBMIT_TOOL_DEFINITION]
+      : []),
+    ...(generationStatusHandler !== undefined || options?.advertiseUnavailableBridgeTools === true
+      ? [GENERATION_STATUS_TOOL_DEFINITION]
       : []),
   ];
 
@@ -1818,6 +2333,7 @@ export function createJoyMcpServer(
       const height = normalized.height as number | undefined;
       const fps = normalized.fps as number | undefined;
       const transparentBackground = normalized.transparentBackground as boolean | undefined;
+      const placeOnTimeline = normalized.placeOnTimeline as boolean | undefined;
 
       if (
         !isSafeId(projectId) ||
@@ -1931,13 +2447,19 @@ export function createJoyMcpServer(
         ...(startUs === undefined ? {} : { startUs }),
         ...(trackId === undefined ? {} : { trackId }),
         ...(transparentBackground === undefined ? {} : { transparentBackground }),
+        ...(placeOnTimeline === undefined ? {} : { placeOnTimeline }),
       });
       return {
         ok: true,
         sceneId: result.sceneId,
         clipId: result.clipId,
         ...(result.visualObjectId === undefined ? {} : { visualObjectId: result.visualObjectId }),
+        ...(result.trackId === undefined ? {} : { trackId: result.trackId }),
         ...(result.revision === undefined ? {} : { revision: result.revision }),
+        ...(result.contentRevision === undefined
+          ? {}
+          : { contentRevision: result.contentRevision }),
+        ...(result.replayed === undefined ? {} : { replayed: result.replayed }),
         consoleErrors: result.consoleErrors,
         missingAssets: result.missingAssets,
         orphanedOverrideSelectors: result.orphanedOverrideSelectors,
@@ -1954,7 +2476,11 @@ export function createJoyMcpServer(
       }
       assertSafeJsonStructure(rawArgs);
       for (const key of Object.keys(rawArgs)) {
-        if (!['projectId', 'expectedRevision', 'idempotencyKey', 'operation'].includes(key)) {
+        if (
+          !['projectId', 'expectedRevision', 'idempotencyKey', 'operation', 'operations'].includes(
+            key,
+          )
+        ) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
             `arguments.${key} is not an allowed property`,
@@ -1982,14 +2508,125 @@ export function createJoyMcpServer(
           -32602,
         );
       }
-      const operation = validateJoyMcpOperation(rawArgs.operation, rawArgs.idempotencyKey);
-      const receipt = await adapter.applyEdit({
-        projectId: rawArgs.projectId,
-        expectedRevision: rawArgs.expectedRevision,
-        idempotencyKey: rawArgs.idempotencyKey,
-        operation,
+      const hasSingle = Object.hasOwn(rawArgs, 'operation') && rawArgs.operation !== undefined;
+      const hasBatch = Object.hasOwn(rawArgs, 'operations') && rawArgs.operations !== undefined;
+      if (hasSingle && hasBatch) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_edit accepts either operation or operations, not both.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (!hasSingle && !hasBatch) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_edit requires either operation or operations.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (hasSingle) {
+        const operation = validateJoyMcpOperation(rawArgs.operation, rawArgs.idempotencyKey);
+        const receipt = await adapter.applyEdit({
+          projectId: rawArgs.projectId,
+          expectedRevision: rawArgs.expectedRevision,
+          idempotencyKey: rawArgs.idempotencyKey,
+          operation,
+        });
+        return { ok: true, ...receipt };
+      }
+      if (!Array.isArray(rawArgs.operations)) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          'joy_edit operations must be an array of 1 to 32 operations.',
+          'protocol',
+          -32602,
+        );
+      }
+      if (
+        rawArgs.operations.length < 1 ||
+        rawArgs.operations.length > JOY_MCP_MAX_BATCH_OPERATIONS
+      ) {
+        throw new JoyMcpError(
+          JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          `joy_edit operations must contain between 1 and ${JOY_MCP_MAX_BATCH_OPERATIONS} items (received ${rawArgs.operations.length}).`,
+          'protocol',
+          -32602,
+        );
+      }
+      const safeBatchPrefix =
+        rawArgs.idempotencyKey.replace(/[^A-Za-z0-9._:-]/gu, '-').slice(0, 100) || 'mcp-batch';
+      const seenBatchOperationIds = new Set<string>();
+      const validatedOperations: JoyMcpOperation[] = rawArgs.operations.map((rawOp, index) => {
+        try {
+          const validated = validateJoyMcpOperation(
+            rawOp,
+            `${safeBatchPrefix}-op${index}`,
+            seenBatchOperationIds,
+          );
+          if (seenBatchOperationIds.has(validated.id)) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+              `Duplicate operation id "${validated.id}" in operations[].`,
+              'protocol',
+              -32602,
+            );
+          }
+          seenBatchOperationIds.add(validated.id);
+          return validated;
+        } catch (error) {
+          if (error instanceof JoyMcpError) {
+            throw new JoyMcpError(
+              error.code,
+              `operations[${index}]: ${error.message}`,
+              error.kind,
+              error.rpcCode,
+              { ...(error.details ?? {}), operationIndex: index },
+            );
+          }
+          throw error;
+        }
       });
-      return { ok: true, ...receipt };
+      if (adapter.applyEditBatch !== undefined) {
+        const receipt = await adapter.applyEditBatch({
+          projectId: rawArgs.projectId,
+          expectedRevision: rawArgs.expectedRevision,
+          idempotencyKey: rawArgs.idempotencyKey,
+          operations: validatedOperations,
+        });
+        return { ok: true, ...receipt };
+      }
+      if (validatedOperations.length === 1) {
+        const singleOp = validatedOperations[0]!;
+        const receipt = await adapter.applyEdit({
+          projectId: rawArgs.projectId,
+          expectedRevision: rawArgs.expectedRevision,
+          idempotencyKey: rawArgs.idempotencyKey,
+          operation: singleOp,
+        });
+        const itemReceipt: JoyMcpEditBatchItemReceipt = {
+          index: 0,
+          operationKind: receipt.operationKind,
+          ...(receipt.assetId === undefined ? {} : { assetId: receipt.assetId }),
+          ...(receipt.sceneId === undefined ? {} : { sceneId: receipt.sceneId }),
+          ...(receipt.clipId === undefined ? {} : { clipId: receipt.clipId }),
+          ...(receipt.objectId === undefined ? {} : { objectId: receipt.objectId }),
+          ...(receipt.trackId === undefined ? {} : { trackId: receipt.trackId }),
+        };
+        return {
+          ok: true,
+          ...receipt,
+          appliedCount: 1,
+          results: [itemReceipt],
+        };
+      }
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+        'Batch joy_edit operations are not supported by this host adapter.',
+        'tool',
+        -32001,
+      );
     }
 
     const args = validateStrictArgs(rawArgs, toolDef.inputSchema);
@@ -2057,8 +2694,63 @@ export function createJoyMcpServer(
       }
       case 'joy_project_inspect': {
         const query = await resolveQuery(args);
-        const inspection = await adapter.inspectProject(query);
-        return { ok: true, ...inspection };
+        const compact = args.compact === true;
+        const budgetTier = args.budgetTier as CompactGroundingBudgetTier | undefined;
+        const inspection = await adapter.inspectProject({
+          ...query,
+          ...(compact ? { compact: true } : {}),
+          ...(budgetTier === undefined ? {} : { budgetTier }),
+        });
+        if (!compact || inspection.compactGrounding !== undefined) {
+          return { ok: true, ...inspection };
+        }
+        const clipsByTrack = new Map<
+          string,
+          Array<{
+            readonly id: string;
+            readonly startUs: number;
+            readonly durationUs: number;
+            readonly kind: string;
+            readonly label?: string;
+          }>
+        >();
+        const objectTextById = new Map<string, string>();
+        for (const obj of inspection.visualObjects) {
+          if (typeof obj.text === 'string' && obj.text.trim().length > 0) {
+            objectTextById.set(obj.id, obj.text);
+          }
+        }
+        for (const clip of inspection.clips) {
+          const list = clipsByTrack.get(clip.trackId) ?? [];
+          const label =
+            clip.visualObjectId !== undefined ? objectTextById.get(clip.visualObjectId) : undefined;
+          list.push({
+            id: clip.id,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            kind: clip.kind,
+            ...(label === undefined ? {} : { label }),
+          });
+          clipsByTrack.set(clip.trackId, list);
+        }
+        const compactGrounding = buildTimelineCompact(
+          {
+            projectId: inspection.projectId,
+            revision: inspection.revision,
+            width: inspection.composition.width,
+            height: inspection.composition.height,
+            fps: { num: Math.round(inspection.composition.fps * 1000), den: 1000 },
+            durationUs: inspection.composition.durationUs,
+            tracks: inspection.tracks.map((track) => ({
+              id: track.id,
+              kind: track.family,
+              label: track.name,
+              clips: clipsByTrack.get(track.id) ?? [],
+            })),
+          },
+          { budgetTier: budgetTier ?? 'standard' },
+        );
+        return { ok: true, ...inspection, compactGrounding };
       }
       case 'joy_targets_discover': {
         const kind = (args.kind as JoyMcpTargetKind | undefined) ?? 'all';
@@ -2141,19 +2833,46 @@ export function createJoyMcpServer(
       }
       case 'joy_render': {
         const projectId = args.projectId as string;
-        const expectedRevision = args.expectedRevision as string;
-        const idempotencyKey = args.idempotencyKey as string;
+        const expectedRevision = args.expectedRevision as string | undefined;
+        const idempotencyKey = args.idempotencyKey as string | undefined;
         const rawOutputPath = args.outputPath as string | undefined;
         const deliver = args.deliver === true;
         const jobId = args.jobId as string | undefined;
-        if (
-          !isSafeId(projectId) ||
+        const isDeliverCall = deliver && jobId !== undefined;
+        if (!isSafeId(projectId)) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            'joy_render requires a valid projectId.',
+            'protocol',
+            -32602,
+          );
+        }
+        if (isDeliverCall) {
+          if (expectedRevision !== undefined && expectedRevision.trim().length === 0) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+              'joy_render expectedRevision must be non-empty when provided.',
+              'protocol',
+              -32602,
+            );
+          }
+          if (idempotencyKey !== undefined && idempotencyKey.trim().length === 0) {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+              'joy_render idempotencyKey must be non-empty when provided.',
+              'protocol',
+              -32602,
+            );
+          }
+        } else if (
+          typeof expectedRevision !== 'string' ||
           expectedRevision.trim().length === 0 ||
+          typeof idempotencyKey !== 'string' ||
           idempotencyKey.trim().length === 0
         ) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
-            'joy_render requires valid projectId, expectedRevision, and idempotencyKey.',
+            'joy_render requires valid projectId, expectedRevision, and idempotencyKey unless deliver=true with jobId.',
             'protocol',
             -32602,
           );
@@ -2165,7 +2884,7 @@ export function createJoyMcpServer(
           outputPath = adapter.resolveConfinedPath
             ? await adapter.resolveConfinedPath(rawOutputPath, 'output')
             : rawOutputPath;
-        } else if (!deliver || jobId === undefined) {
+        } else if (!isDeliverCall) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
             'joy_render requires outputPath unless deliver=true with jobId.',
@@ -2186,8 +2905,8 @@ export function createJoyMcpServer(
         const maxWaitMs = args.maxWaitMs as number | undefined;
         const receipt = await adapter.renderProject({
           projectId,
-          expectedRevision,
-          idempotencyKey,
+          ...(expectedRevision === undefined ? {} : { expectedRevision }),
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
           preset,
           format,
           outputPath: outputPath ?? '',
@@ -2271,6 +2990,127 @@ export function createJoyMcpServer(
           consoleErrors: result.consoleErrors,
           orphanedOverrideSelectors: result.orphanedOverrideSelectors,
         };
+      }
+      case 'joy_bridges_status': {
+        if (bridgesStatusHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local bridges status handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        const probe = args.probe === true;
+        return await bridgesStatusHandler({ probe });
+      }
+      case 'joy_generation_models': {
+        if (generationModelsHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local generation model discovery handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        return await generationModelsHandler({
+          ...(args.providerId === 'wangp' ? { providerId: 'wangp' } : {}),
+          ...(args.kind === 'all' || args.kind === 'video' || args.kind === 'image'
+            ? { kind: args.kind }
+            : {}),
+          ...(typeof args.search === 'string' ? { search: args.search } : {}),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        });
+      }
+      case 'joy_generation_submit': {
+        if (generationSubmitHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local generation submission handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        const combinedReadRoots = [...adapter.allowedProjectRoots, ...adapter.allowedOutputRoots];
+        const rawStartImagePath =
+          typeof args.startImagePath === 'string' ? args.startImagePath : undefined;
+        if (rawStartImagePath !== undefined) {
+          validateConfinedPathSyntax(rawStartImagePath, combinedReadRoots, 'project');
+        }
+        const rawProjectPath = typeof args.projectPath === 'string' ? args.projectPath : undefined;
+        if (rawProjectPath !== undefined) {
+          validateConfinedPathSyntax(rawProjectPath, combinedReadRoots, 'project');
+        }
+        const rawOutputPath = typeof args.outputPath === 'string' ? args.outputPath : undefined;
+        if (rawOutputPath !== undefined) {
+          validateConfinedPathSyntax(rawOutputPath, adapter.allowedOutputRoots, 'output');
+        }
+        return await generationSubmitHandler({
+          providerId: 'wangp',
+          kind: args.kind as 'video' | 'image',
+          prompt: args.prompt as string,
+          ...(typeof args.modelId === 'string' ? { modelId: args.modelId } : {}),
+          ...(typeof args.templateId === 'string' ? { templateId: args.templateId } : {}),
+          ...(typeof args.aspectRatio === 'string' ? { aspectRatio: args.aspectRatio } : {}),
+          ...(typeof args.resolution === 'string' ? { resolution: args.resolution } : {}),
+          ...(typeof args.durationSeconds === 'number'
+            ? { durationSeconds: args.durationSeconds }
+            : {}),
+          ...(typeof args.fps === 'number' ? { fps: args.fps } : {}),
+          ...(typeof args.seed === 'number' ? { seed: args.seed } : {}),
+          ...(typeof args.steps === 'number' ? { steps: args.steps } : {}),
+          ...(typeof args.negativePrompt === 'string'
+            ? { negativePrompt: args.negativePrompt }
+            : {}),
+          ...(rawStartImagePath !== undefined ? { startImagePath: rawStartImagePath } : {}),
+          ...(rawOutputPath !== undefined ? { outputPath: rawOutputPath } : {}),
+          ...(typeof args.projectId === 'string' ? { projectId: args.projectId } : {}),
+          ...(rawProjectPath !== undefined ? { projectPath: rawProjectPath } : {}),
+          ...(typeof args.idempotencyKey === 'string'
+            ? { idempotencyKey: args.idempotencyKey }
+            : {}),
+          ...(typeof args.awaitCompletion === 'boolean'
+            ? { awaitCompletion: args.awaitCompletion }
+            : {}),
+        });
+      }
+      case 'joy_generation_status': {
+        if (generationStatusHandler === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.JOY_HOST_UNAVAILABLE,
+            'Local generation status handler is not configured on this host.',
+            'tool',
+            -32002,
+          );
+        }
+        const jobId = typeof args.jobId === 'string' ? args.jobId : undefined;
+        const action =
+          args.action === 'get' || args.action === 'list' || args.action === 'cancel'
+            ? args.action
+            : jobId !== undefined
+              ? 'get'
+              : 'list';
+        if ((action === 'get' || action === 'cancel') && jobId === undefined) {
+          throw new JoyMcpError(
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+            `joy_generation_status requires jobId when action is "${action}".`,
+            'protocol',
+            -32602,
+          );
+        }
+        const rawOutputPath = typeof args.outputPath === 'string' ? args.outputPath : undefined;
+        if (rawOutputPath !== undefined) {
+          validateConfinedPathSyntax(rawOutputPath, adapter.allowedOutputRoots, 'output');
+        }
+        return await generationStatusHandler({
+          providerId: 'wangp',
+          action,
+          ...(jobId === undefined ? {} : { jobId }),
+          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+          ...(rawOutputPath !== undefined ? { outputPath: rawOutputPath } : {}),
+          ...(typeof args.downloadOnComplete === 'boolean'
+            ? { downloadOnComplete: args.downloadOnComplete }
+            : {}),
+        });
       }
       default:
         throw new JoyMcpError(
@@ -2462,9 +3302,40 @@ export function createJoyMcpServer(
     }
 
     if (request.method === 'ping') {
+      const params = request.params;
+      if (params !== undefined) {
+        if (
+          !isPlainRecord(params) ||
+          Object.keys(params).some((key) => key !== '_meta') ||
+          (params._meta !== undefined && !isPlainRecord(params._meta))
+        ) {
+          return rpcError(
+            id,
+            -32602,
+            'Invalid ping parameters',
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          );
+        }
+      }
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (request.method === 'tools/list') {
+      const params = request.params;
+      if (params !== undefined) {
+        if (
+          !isPlainRecord(params) ||
+          Object.keys(params).some((key) => key !== 'cursor' && key !== '_meta') ||
+          (params.cursor !== undefined && typeof params.cursor !== 'string') ||
+          (params._meta !== undefined && !isPlainRecord(params._meta))
+        ) {
+          return rpcError(
+            id,
+            -32602,
+            'Invalid tools/list parameters',
+            JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS,
+          );
+        }
+      }
       return { jsonrpc: '2.0', id, result: { tools: activeTools } };
     }
     if (request.method === 'tools/call') {
@@ -2472,7 +3343,10 @@ export function createJoyMcpServer(
       if (
         !isPlainRecord(params) ||
         typeof params.name !== 'string' ||
-        Object.keys(params).some((key) => key !== 'name' && key !== 'arguments')
+        Object.keys(params).some(
+          (key) => key !== 'name' && key !== 'arguments' && key !== '_meta',
+        ) ||
+        (params._meta !== undefined && !isPlainRecord(params._meta))
       ) {
         return rpcError(
           id,

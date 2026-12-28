@@ -32,9 +32,16 @@ class FakeVideo implements HtmlVideoElementLike {
 
 class FakeContext implements HtmlCanvas2DContextLike {
   drawCalls: Array<{ dw: number; dh: number }> = [];
+  clearCalls: Array<{ dx: number; dy: number; dw: number; dh: number }> = [];
+  operations: string[] = [];
   constructor(public readonly canvas: { width: number; height: number }) {}
+  clearRect(dx: number, dy: number, dw: number, dh: number): void {
+    this.clearCalls.push({ dx, dy, dw, dh });
+    this.operations.push(`clear:${dw}x${dh}`);
+  }
   drawImage(_image: HtmlVideoElementLike, _dx: number, _dy: number, dw: number, dh: number): void {
     this.drawCalls.push({ dw, dh });
+    this.operations.push(`draw:${dw}x${dh}`);
   }
   getImageData(_dx: number, _dy: number, sw: number, sh: number) {
     return {
@@ -179,5 +186,31 @@ describe('HTML media decoder tier', () => {
     listener!();
     const decoded = await pending;
     expect(decoded.sourceTimeUs).toBe(500_000);
+  });
+
+  it('clears the capture canvas before every drawImage to prevent alpha frame compounding', async () => {
+    const video = new FakeVideo();
+    video.videoWidth = 1080;
+    video.videoHeight = 1920;
+    const canvas = new FakeCanvas(0, 0);
+    const decoder = createHtmlMediaDecoder(video, canvas);
+
+    await decoder.decode('captions-alpha.webm', 0, 1);
+    decoder.captureCurrentFrame(2);
+    decoder.captureCurrentFrame(3);
+
+    expect(canvas.context.clearCalls).toEqual([
+      { dx: 0, dy: 0, dw: 1080, dh: 1920 },
+      { dx: 0, dy: 0, dw: 1080, dh: 1920 },
+      { dx: 0, dy: 0, dw: 1080, dh: 1920 },
+    ]);
+    expect(canvas.context.operations).toEqual([
+      'clear:1080x1920',
+      'draw:1080x1920',
+      'clear:1080x1920',
+      'draw:1080x1920',
+      'clear:1080x1920',
+      'draw:1080x1920',
+    ]);
   });
 });

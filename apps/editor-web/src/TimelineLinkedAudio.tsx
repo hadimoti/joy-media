@@ -156,12 +156,22 @@ export function TimelineLinkedAudioStrips({
     () => new Map(inputs.videoClips.map((clip) => [clip.clipId, clip] as const)),
     [inputs.videoClips],
   );
+  const mediaByStripKey = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof linkedStripMedia>>();
+    for (const { strip } of stacked) {
+      const clip = clipsById.get(strip.clipId);
+      if (clip === undefined) continue;
+      map.set(`${strip.clipId}-${strip.startUs}`, linkedStripMedia(clip, strip));
+    }
+    return map;
+  }, [stacked, clipsById]);
 
   return (
     <>
       {stacked.map(({ strip, layer }) => {
         const clip = clipsById.get(strip.clipId);
-        if (clip === undefined) return null;
+        const stripMedia = mediaByStripKey.get(`${strip.clipId}-${strip.startUs}`);
+        if (clip === undefined || stripMedia === undefined) return null;
         const leftPx = timeToPixel(strip.startUs, { ...viewport, originUs: 0 });
         const widthPx = Math.max(
           2,
@@ -192,7 +202,7 @@ export function TimelineLinkedAudioStrips({
               kind="audio"
               widthPx={widthPx}
               pixelsPerSecond={viewport.pixelsPerSecond}
-              media={linkedStripMedia(clip, strip)}
+              media={stripMedia}
               projectWaveform={getProjectWaveformWitness?.(clip.assetId)}
               waveformRenderer="canvas"
               compactRibbon

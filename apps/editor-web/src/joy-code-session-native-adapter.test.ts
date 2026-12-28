@@ -1109,5 +1109,134 @@ describe('native Joy Code session migration adapter', () => {
       currentProjectRevision: 'head-2',
     });
     expect(fencedCommitCalls).toBe(1);
+
+    // Case 7 (BUG-P11-JC-14): Unfenced terminal save retries `stale-project` when concurrent
+    // `joy_edit` commits advance the project head without altering session indexRevision.
+    let unfencedHead = 'head-10';
+    let unfencedAttempts = 0;
+    const hostConcurrentJoyEdit = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: unfencedHead,
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel) {
+          if (channel === 'desktop.joy-code.project.commit') {
+            unfencedAttempts += 1;
+            if (unfencedAttempts < 3) {
+              unfencedHead = `head-${10 + unfencedAttempts}`;
+              return {
+                schemaVersion: 1,
+                status: 'stale-project',
+                currentProjectRevision: unfencedHead,
+              };
+            }
+            return {
+              schemaVersion: 1,
+              status: 'committed',
+              projectRevision: unfencedHead,
+              indexRevision: 'idx-term-7',
+            };
+          }
+          return {
+            schemaVersion: 1,
+            status: 'missing',
+            projectId: 'catalog-id',
+            projectRevision: unfencedHead,
+            receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+          };
+        },
+      },
+    });
+    await expect(
+      commitJoyCodeProjectWithExactRetry({
+        host: hostConcurrentJoyEdit,
+        expectedIndexRevision: null,
+        indexRevision: 'idx-term-7',
+        operationId: 'op-term-7',
+        record: nextRecord,
+      }),
+    ).resolves.toEqual({
+      status: 'committed',
+      indexRevision: 'idx-term-7',
+      recoveredByReadback: false,
+    });
+    expect(unfencedAttempts).toBe(3);
+
+    // Case 8 (S9-ui): Even when resolveNativeHead() stays cached at 'head-1' while concurrent
+    // joy_edit commits advance the server head to 'head-4', unfenced chat session reads & commits
+    // lazily adopt currentProjectRevision while keeping strict expectedIndexRevision CAS.
+    let serverHead = 'head-4';
+    const seenReadRevs: string[] = [];
+    const seenCommitRevs: string[] = [];
+    const decoupledHost = createDesktopJoyCodeProjectSessionNativeHost({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1', // deliberately stale renderer cache
+        mappingVerified: true,
+      }),
+      bridge: {
+        async invoke(channel, payload) {
+          const req = payload as { expectedProjectRevision: string };
+          if (channel === 'desktop.joy-code.project.read') {
+            seenReadRevs.push(req.expectedProjectRevision);
+            if (req.expectedProjectRevision !== serverHead) {
+              return {
+                schemaVersion: 1,
+                status: 'stale-project',
+                currentProjectRevision: serverHead,
+              };
+            }
+            return {
+              schemaVersion: 1,
+              status: 'missing',
+              projectId: 'catalog-id',
+              projectRevision: serverHead,
+              receiptCapacity: { used: 0, limit: 256, remaining: 256 },
+            };
+          }
+          seenCommitRevs.push(req.expectedProjectRevision);
+          if (req.expectedProjectRevision === 'head-4') {
+            serverHead = 'head-5';
+            return {
+              schemaVersion: 1,
+              status: 'stale-project',
+              currentProjectRevision: serverHead,
+            };
+          }
+          return {
+            schemaVersion: 1,
+            status: 'committed',
+            projectRevision: serverHead,
+            indexRevision: 'idx-decoupled-1',
+          };
+        },
+      },
+    });
+    await expect(decoupledHost.readProject()).resolves.toMatchObject({
+      status: 'missing',
+      projectRevision: 'head-4',
+    });
+    expect(seenReadRevs).toEqual(['head-1', 'head-4']);
+    await expect(
+      decoupledHost.commitProject({
+        expectedIndexRevision: null,
+        indexRevision: 'idx-decoupled-1',
+        operationId: 'op-decoupled-1',
+        record: nextRecord,
+      }),
+    ).resolves.toMatchObject({
+      status: 'committed',
+      indexRevision: 'idx-decoupled-1',
+    });
+    // Reused lazily observed 'head-4', then adopted 'head-5' on concurrent joy_edit bump.
+    expect(seenCommitRevs).toEqual(['head-4', 'head-5']);
   });
 });

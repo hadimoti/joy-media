@@ -197,6 +197,47 @@ describe('JOY agent presence reducer', () => {
     );
     expect(listener).toHaveBeenCalledTimes(1);
   });
+
+  it('BUG-P14-JC-09: terminal completion clears active presence even when document revision rolled back via joy_undo or reload', () => {
+    const store = createAgentPresenceStore();
+    store.beginRun('run-acp-undo', 5, 'proj-1');
+    store.dispatch(
+      event({
+        projectId: 'proj-1',
+        runId: 'run-acp-undo',
+        seq: 1,
+        revision: 10,
+        phase: 'planning',
+        stepLabel: 'Working in Google Antigravity',
+        targets: [{ panelId: 'agent', sectionId: 'composer' }],
+      }),
+    );
+    expect(store.getState().status).toBe('active');
+    expect(store.getState().revision).toBe(10);
+
+    // Simulate joy_undo / live-head reload rolling session.historyCursorSequence back to 0.
+    store.dispatch(
+      event({
+        projectId: 'proj-1',
+        runId: 'run-acp-undo',
+        seq: 2,
+        revision: 0,
+        kind: 'completed',
+        phase: 'completed',
+        stepLabel: 'Google Antigravity finished',
+        canStop: false,
+        targets: [{ panelId: 'agent', sectionId: 'composer' }],
+      }),
+    );
+    expect(store.getState().status).toBe('completed');
+    expect(store.getState().phase).toBe('completed');
+    expect(store.getState().canStop).toBe(false);
+    expect(store.getState().revision).toBe(10);
+
+    store.completeHandoff('run-acp-undo');
+    expect(store.getState().status).toBe('idle');
+    expect(store.getState().phase).toBe('idle');
+  });
 });
 
 interface MockPanelRects {

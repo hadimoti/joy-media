@@ -14,18 +14,18 @@
 
 .ccv-tabs button {
   position: relative;
-  border: 1px solid #44454b;
+  border: 1px solid var(--joy-border-strong);
   border-radius: 0.3rem;
   padding: 0.28rem 0.55rem;
-  background: #202125;
-  color: #b8bac3;
+  background: var(--joy-bg-control);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
 
 .ccv-tabs button.is-active {
-  border-color: #dba925;
-  background: #3a321e;
-  color: #f0bd2d;
+  border-color: var(--joy-accent);
+  background: var(--joy-accent-dim);
+  color: var(--joy-accent);
 }
 
 /* A small dot marks a channel whose curve is not straight. */
@@ -37,7 +37,7 @@
   width: 0.28rem;
   height: 0.28rem;
   border-radius: 50%;
-  background: #e4b42e;
+  background: var(--joy-accent);
 }
 
 /* The graph keeps its square shape, small and centred (it used to fill the whole panel width). */
@@ -45,7 +45,7 @@
   width: min(100%, 12rem);
   margin-inline: auto;
   aspect-ratio: 1;
-  border: 1px solid #43444a;
+  border: 1px solid var(--joy-border);
   border-radius: 0.25rem;
   overflow: visible;
 }
@@ -64,7 +64,7 @@
 }
 
 .ccv-graph svg:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1px solid #e4b42e;
+  outline: 1px solid var(--joy-accent);
   outline-offset: 2px;
 }
 
@@ -73,16 +73,16 @@
 }
 
 .ccv-bg {
-  fill: #18191d;
+  fill: var(--joy-bg-panel);
 }
 
 .ccv-grid line {
-  stroke: #2f3036;
+  stroke: var(--joy-border);
   stroke-width: 1;
 }
 
 .ccv-diagonal {
-  stroke: #55565e;
+  stroke: var(--joy-border-hover);
   stroke-width: 1;
   stroke-dasharray: 4 4;
 }
@@ -94,21 +94,21 @@
 }
 
 .ccv-point {
-  fill: #18191d;
-  stroke: #e6e7ea;
+  fill: var(--joy-bg-panel);
+  stroke: var(--joy-text);
   stroke-width: 2;
   cursor: grab;
 }
 
 .ccv-point.is-selected {
-  fill: #e4b42e;
-  stroke: #15161a;
+  fill: var(--joy-accent);
+  stroke: var(--joy-bg-panel);
 }
 
 .ccv-readout {
   display: block;
   min-height: 1rem;
-  color: #b8bac3;
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   font-variant-numeric: tabular-nums;
 }
@@ -120,7 +120,7 @@
 }
 
 .ccv-actions .section-reset:disabled {
-  color: #6b6d75;
+  color: var(--joy-text-disabled);
 }
 
 /* HSL bands (T-K04). */
@@ -145,20 +145,20 @@
 
 .chsl-status {
   margin: 0;
-  color: #c9cbd3;
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
 
 .chsl-band {
   overflow: hidden;
-  border: 1px solid var(--joy-border-soft, #34353b);
+  border: 1px solid var(--joy-border-soft);
   border-radius: var(--radius-sm, 0.3rem);
-  background: var(--joy-bg-surface, #1c1d21);
+  background: var(--joy-bg-surface);
 }
 
 .chsl-band.is-picked {
-  border-color: #e4b42e;
-  box-shadow: 0 0 0 1px #e4b42e inset;
+  border-color: var(--joy-accent);
+  box-shadow: 0 0 0 1px var(--joy-accent) inset;
 }
 
 .chsl-band summary {
@@ -168,7 +168,7 @@
   gap: 0.4rem;
   min-height: 2rem;
   padding: 0.25rem 0.45rem;
-  color: var(--joy-text-secondary, #b8bac3);
+  color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   cursor: pointer;
   list-style: none;
@@ -183,7 +183,7 @@
 }
 
 .chsl-band summary:focus-visible:not([data-joy-pointer-focus]) {
-  outline: 1px solid #e4b42e;
+  outline: 1px solid var(--joy-accent);
   outline-offset: -1px;
 }
 
@@ -195,12 +195,12 @@
 }
 
 .chsl-centre {
-  color: var(--joy-text-faint, #8d8f98);
+  color: var(--joy-text-faint);
   font-variant-numeric: tabular-nums;
 }
 
 .chsl-modified {
-  color: #e4b42e;
+  color: var(--joy-accent);
   font-size: var(--joy-type-xs);
 }
 
@@ -208,7 +208,7 @@
   display: grid;
   gap: 0.4rem;
   padding: 0.45rem;
-  border-top: 1px solid var(--joy-border-soft, #34353b);
+  border-top: 1px solid var(--joy-border-soft);
 }
 
 .chsl-control {
@@ -220,17 +220,17 @@
 
 .chsl-control input[type='range'] {
   width: 100%;
-  accent-color: #e4b42e;
+  accent-color: var(--joy-accent);
 }
 
 .chsl-number {
   width: 100%;
   min-width: 0;
-  border: 1px solid #44454b;
+  border: 1px solid var(--joy-border-input);
   border-radius: 0.25rem;
   padding: 0.12rem 0.25rem;
-  background: #17181c;
-  color: #e6e7ea;
+  background: var(--joy-bg-input, #000000);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs);
   font-variant-numeric: tabular-nums;
 }
@@ -239,11 +239,11 @@
   display: grid;
   gap: 0.35rem;
   padding-top: 0.3rem;
-  border-top: 1px dashed var(--joy-border-soft, #34353b);
+  border-top: 1px dashed var(--joy-border-soft);
 }
 
 .chsl-shape-title {
-  color: var(--joy-text-faint, #8d8f98);
+  color: var(--joy-text-faint);
   font-size: var(--joy-type-2xs);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -251,9 +251,9 @@
 
 /* Hold to compare: lit while held. */
 .chsl-compare[aria-pressed='true'] {
-  border-color: #dba925;
-  background: #3a321e;
-  color: #f0bd2d;
+  border-color: var(--joy-accent);
+  background: var(--joy-accent-dim);
+  color: var(--joy-accent);
 }
 
 /* The eyedropper over the Monitor. */
@@ -272,10 +272,10 @@
   display: grid;
   gap: 0.25rem;
   padding: 0.3rem;
-  border: 1px solid #55565e;
+  border: 1px solid var(--joy-border-strong);
   border-radius: 0.3rem;
-  background: rgba(20, 21, 24, 0.94);
-  color: #e6e7ea;
+  background: rgba(25, 25, 25, 0.94);
+  color: var(--joy-text);
   font-size: var(--joy-type-xs);
   pointer-events: none;
   white-space: nowrap;

@@ -18,6 +18,7 @@ import {
   parseSpeechTranscript,
   runConfiguredSpeechTts,
   runSpeechJob,
+  selectTranscribeRunner,
   speechAvailabilityFromEnvironment,
   SPEECH_TEXT_MAX_BYTES,
   SPEECH_WAV_MAX_BYTES,
@@ -27,13 +28,18 @@ import {
   type SpeechAvailability,
 } from '@joy-media/worker/speech-dispatch';
 import {
+  discoverSpeechPresetsV1,
+  speechPresetsSummaryLines,
   speechStatusFromEnvironment,
   speechStatusSummaryLines,
 } from '@joy-media/worker/speech-status';
 import type { CliFlags } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { logError, logLine, printJson } from '../utils/logger.js';
-import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
+import {
+  hasUnsupportedSpeechPresetsFlags,
+  hasUnsupportedSpeechStatusFlags,
+} from './speech-status-command.js';
 import {
   createSpeechWorkspace,
   readSpeechTextFile,
@@ -60,6 +66,7 @@ import { bindSpeechSource, SpeechSourceError } from './speech-source.js';
 import { runWithSpeechSourceGuards } from './speech-source-guard.js';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
+const CHATTERBOX_PRESET_VOICE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const DEFAULT_DEADLINE_MS = 300_000;
 let activeCancellation:
   { cancel: (signal: NodeJS.Signals) => void; requested: boolean } | undefined;
@@ -174,6 +181,38 @@ export async function handleSpeechCommand(
     return 0;
   }
 
+  if (action === 'presets') {
+    const presetLanguage =
+      flags.language === 'en-US' || flags.language === 'fa-IR' ? flags.language : undefined;
+    if (
+      args.length !== 1 ||
+      hasUnsupportedSpeechPresetsFlags(flags) ||
+      (flags.language !== undefined && presetLanguage === undefined)
+    ) {
+      if (flags.json)
+        printJson({
+          schemaVersion: 1,
+          kind: 'speech-presets-list-error',
+          error: {
+            code: 'USAGE',
+            message: 'Invalid local speech presets invocation.',
+          },
+        });
+      else
+        logError(
+          'Use speech presets [--language en-US|fa-IR] [--json|--format=json|--format=ndjson].',
+        );
+      return 2;
+    }
+    const presets = discoverSpeechPresetsV1(
+      process.env,
+      presetLanguage === undefined ? undefined : { language: presetLanguage },
+    );
+    if (flags.json) printJson(presets);
+    else for (const line of speechPresetsSummaryLines(presets)) logLine(line);
+    return 0;
+  }
+
   let workspace: ReturnType<typeof createSpeechWorkspace> | undefined;
   let heldSource: HeldSpeechSource | undefined;
   const controller = new AbortController();
@@ -222,7 +261,11 @@ export async function handleSpeechCommand(
       args.length !== 1 ||
       !isSupportedAction ||
       Object.entries(flags).some(
-        ([key, value]) => !DISPATCH_FLAGS.has(key) && value !== undefined && value !== false,
+        ([key, value]) =>
+          !DISPATCH_FLAGS.has(key) &&
+          !(key === 'timeoutMs' && flags.machine !== undefined) &&
+          value !== undefined &&
+          value !== false,
       ) ||
       (flags.language !== 'en-US' && flags.language !== 'fa-IR') ||
       (flags.project !== undefined && !ID.test(flags.project)) ||
@@ -290,26 +333,43 @@ export async function handleSpeechCommand(
           : 'faster-whisper-large-v3-turbo');
 
     let consent: SpeechConsentRequest | undefined;
+    let localPresetVoiceId: string | undefined;
     if (synthesis) {
       const purpose = flags.purpose ?? 'general';
-      if (
-        flags.consent !== true ||
-        (purpose !== 'general' && purpose !== 'personal-noncommercial') ||
-        (modelId === 'chatterbox-fa' && purpose !== 'personal-noncommercial')
-      )
+      if (flags.consent !== true || (purpose !== 'general' && purpose !== 'personal-noncommercial'))
         throw new SpeechCommandError(
           'CONSENT_DENIED',
-          'Acknowledge the generation and reference rights with --consent; Persian requires --purpose personal-noncommercial.',
+          'Acknowledge the generation and reference rights with --consent.',
         );
       consent = { acknowledged: true, purpose };
       if (flags.start !== undefined || flags.end !== undefined || flags.textFile === undefined)
         usage('Synthesis requires --text-file and does not accept a source time range.');
       if (modelId === 'kokoro-82m' && flags.asset !== undefined)
         usage('Kokoro uses its built-in voice and does not accept a reference asset.');
-      if (modelId === 'chatterbox-fa' && !hasConfiguredApi && flags.asset === undefined)
+      if (!hasConfiguredApi && flags.name !== undefined) {
+        if (modelId === 'kokoro-82m')
+          usage('Kokoro uses its built-in voice and does not accept a preset voice --name.');
+        if (flags.asset !== undefined)
+          usage('Local synthesis cannot combine a reference --asset with a preset voice --name.');
+        if (
+          (modelId !== 'chatterbox-fa' && modelId !== 'chatterbox-en') ||
+          !CHATTERBOX_PRESET_VOICE_ID.test(flags.name)
+        ) {
+          usage(
+            'Local Chatterbox preset --name must be a lowercase slug matching ^[a-z0-9][a-z0-9-]{0,63}$.',
+          );
+        }
+        localPresetVoiceId = flags.name;
+      }
+      if (
+        modelId === 'chatterbox-fa' &&
+        !hasConfiguredApi &&
+        flags.asset === undefined &&
+        localPresetVoiceId === undefined
+      )
         throw new SpeechCommandError(
           'SOURCE_UNAVAILABLE',
-          'Persian synthesis requires an eligible project reference asset.',
+          'Persian synthesis requires an eligible project reference asset or a valid local preset --name.',
         );
     } else {
       if (
@@ -500,6 +560,7 @@ export async function handleSpeechCommand(
           modelId,
           text: speechText,
           purpose: consent!.purpose,
+          ...(localPresetVoiceId === undefined ? {} : { voiceId: localPresetVoiceId }),
         })
       : parseSpeechTranscribeV1({
           schemaVersion: 1,
@@ -520,7 +581,7 @@ export async function handleSpeechCommand(
     const availability = (services.availability ?? speechAvailabilityFromEnvironment)(process.env);
     const ready =
       payload.modelId === 'faster-whisper-large-v3-turbo'
-        ? availability.transcribe
+        ? selectTranscribeRunner(availability, payload.language)
         : availability.synthesis[payload.modelId];
     if (ready === undefined) {
       throw new SpeechCommandError(
@@ -637,6 +698,7 @@ export async function handleSpeechCommand(
       operation: action,
       route: 'local-process',
       modelId: payload.modelId,
+      ...(localPresetVoiceId === undefined ? {} : { voiceId: localPresetVoiceId }),
       language: payload.language,
       ...projectInfo,
       ...(binding === undefined
@@ -810,7 +872,7 @@ async function handleSpeechCaptions(
       const availability = (services.availability ?? speechAvailabilityFromEnvironment)(
         process.env,
       );
-      const ready = availability.transcribe;
+      const ready = selectTranscribeRunner(availability, language);
       if (ready === undefined) {
         const diag = await buildUnavailableRuntimeDiagnostic({
           language,
@@ -988,7 +1050,7 @@ async function handleSpeechEvaluate(
     });
   } else {
     const availability = (services.availability ?? speechAvailabilityFromEnvironment)(process.env);
-    const ready = availability.transcribe;
+    const ready = selectTranscribeRunner(availability, evalFixture.language);
     if (ready === undefined) {
       const diag = await buildUnavailableRuntimeDiagnostic({
         language: evalFixture.language,

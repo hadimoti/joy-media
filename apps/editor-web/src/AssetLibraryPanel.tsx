@@ -132,7 +132,6 @@ import {
 } from './missing-library-media-cache.js';
 import { ASSET_CATEGORY_ICONS } from './asset-library-icons.js';
 import { renderCategoryRailIcon } from './asset-category-rail-icons.js';
-import { request3dModelThumbnail } from './three-d-thumbnail-renderer.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
@@ -151,7 +150,7 @@ import {
   type UiPreferenceStorage,
 } from './ui-preferences.js';
 
-if (typeof window !== 'undefined') {
+if (import.meta.env.DEV && typeof window !== 'undefined') {
   (
     window as unknown as {
       __joyCreateQualification?: {
@@ -168,11 +167,12 @@ if (typeof window !== 'undefined') {
 
 type AssetLibraryStorage = UiPreferenceStorage & { removeItem(key: string): void };
 
+type ConcreteAssetCategory = Exclude<AssetCategory, 'all'>;
+
 const categories: readonly {
-  readonly id: AssetCategory;
+  readonly id: ConcreteAssetCategory;
   readonly label: string;
 }[] = [
-  { id: 'all', label: 'All' },
   { id: 'image', label: 'Images' },
   { id: 'video', label: 'Video' },
   { id: 'audio', label: 'Audio' },
@@ -182,8 +182,39 @@ const categories: readonly {
 type Library3dModelItem = Desktop3dModelEntry & { readonly libraryRoot?: string };
 const MODELS_3D_PAGE_SIZE = 120;
 
+const GENERIC_3D_PACK_TITLE_RE =
+  /^all\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+(?:models?|vehicles?|assets?|items?|props?|characters?|objects?|pieces?|buildings?|trees?|animations?)$/i;
+
 function format3dCategoryLabel(slug: string): string {
   return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+/** Formats large tab counts compactly so all media tabs fit comfortably in the dock. */
+export function formatCompactTabCount(count: number): string {
+  if (count >= 1_000_000) {
+    const value = count / 1_000_000;
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (count >= 1_000) {
+    const value = count / 1_000;
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, '')}K`;
+  }
+  return String(count);
+}
+
+/** Replaces generic pack-count titles like "All eight models" with a humanized model basename. */
+export function format3dModelDisplayTitle(
+  model: Pick<Desktop3dModelEntry, 'title' | 'relativePath'>,
+): string {
+  const trimmed = model.title.trim();
+  if (trimmed.length > 0 && !GENERIC_3D_PACK_TITLE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const normalizedPath = model.relativePath.replace(/\\/g, '/');
+  const basename = normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1);
+  const stem = basename.replace(/\.(?:glb|gltf)$/i, '').trim();
+  if (stem.length === 0) return trimmed;
+  return format3dCategoryLabel(stem);
 }
 
 interface Preview {
@@ -396,19 +427,24 @@ export function AssetLibraryPanel({
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [models3d, setModels3d] = useState<readonly Library3dModelItem[]>([]);
+  const [models3dTotal, setModels3dTotal] = useState<number>(0);
+  const models3dLoadedRef = useRef(false);
+  const models3dSeqRef = useRef(0);
   const [category3d, setCategory3d] = useState<string>('all');
   const [mediaCollection, setMediaCollection] = useState<AssetCollectionId>('browse');
   const [page3d, setPage3d] = useState<number>(1);
   const [busy3dId, setBusy3dId] = useState<string | undefined>(undefined);
-  const [category, setCategory] = useState<AssetCategory>(() => {
+  const [category, setCategory] = useState<ConcreteAssetCategory>(() => {
     const scopeKind = readAssetScope(initialUiPreferences.current.assetLibrary).mediaKind;
     return scopeKind === 'image' ||
       scopeKind === 'video' ||
       scopeKind === 'audio' ||
       scopeKind === '3d'
       ? scopeKind
-      : 'all';
+      : 'image';
   });
+  const categoryRef = useRef<ConcreteAssetCategory>(category);
+  categoryRef.current = category;
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [sort, setSort] = useState<AssetSort>(
@@ -465,13 +501,7 @@ export function AssetLibraryPanel({
   const assetLibraryContentRef = useRef<HTMLDivElement | null>(null);
   const stockBridgeAvailable = hasDesktopStockBridge();
   const cloudKind: StockSearchKind | undefined =
-    category === 'image'
-      ? 'image'
-      : category === 'video'
-        ? 'video'
-        : category === 'all'
-          ? 'all'
-          : undefined;
+    category === 'image' ? 'image' : category === 'video' ? 'video' : undefined;
   const filterActive = sort !== 'name';
 
   const lastSavedAssetView = useRef({ category, sort, viewMode, cloudOpen });
@@ -530,6 +560,34 @@ export function AssetLibraryPanel({
     };
   }, [cancelCloudSearch, projectId]);
 
+  const load3dIndex = useCallback(async () => {
+    const seq = ++models3dSeqRef.current;
+    if (!isDesktopHost()) {
+      models3dLoadedRef.current = false;
+      setModels3d([]);
+      setModels3dTotal(0);
+      return;
+    }
+    try {
+      const index3d = await getDesktopAssetLibrary3dIndex().catch(() => undefined);
+      if (seq !== models3dSeqRef.current) return;
+      const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
+      const root3d = safeIndex3d.libraryRoot;
+      models3dLoadedRef.current = true;
+      setModels3dTotal(safeIndex3d.models.length);
+      setModels3d(
+        safeIndex3d.models.map((entry) =>
+          root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
+        ),
+      );
+    } catch {
+      if (seq !== models3dSeqRef.current) return;
+      models3dLoadedRef.current = true;
+      setModels3dTotal(0);
+      setModels3d([]);
+    }
+  }, []);
+
   const refresh = useCallback(
     async (retryMedia = false) => {
       libraryAudioAudition.stop(auditionOwner);
@@ -542,27 +600,46 @@ export function AssetLibraryPanel({
       if (!isDesktopHost()) {
         selectionContextRef.current = undefined;
         activeCatalogSnapshotRef.current = undefined;
+        models3dLoadedRef.current = false;
+        models3dSeqRef.current += 1;
         setSelectedAssetKeys(new Set());
         setModels3d([]);
+        setModels3dTotal(0);
         setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus('The asset library needs the JOY Media desktop app.');
         return;
       }
       try {
+        const shouldFetch3d = categoryRef.current === '3d';
+        if (!shouldFetch3d) {
+          models3dLoadedRef.current = false;
+          models3dSeqRef.current += 1;
+        }
         const [catalog, librarySettings, index3d] = await Promise.all([
           getDesktopAssetLibraryCatalog(),
           getDesktopAssetLibrarySettings().catch(() => undefined),
-          getDesktopAssetLibrary3dIndex().catch(() => undefined),
+          shouldFetch3d ? getDesktopAssetLibrary3dIndex().catch(() => undefined) : undefined,
         ]);
         const assets = catalog.assets as readonly BrowserAsset[];
         if (requestId !== refreshSeqRef.current) return;
-        const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
-        const root3d = safeIndex3d.libraryRoot;
-        setModels3d(
-          safeIndex3d.models.map((entry) =>
-            root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
-          ),
-        );
+        if (shouldFetch3d) {
+          const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
+          const root3d = safeIndex3d.libraryRoot;
+          models3dLoadedRef.current = true;
+          models3dSeqRef.current += 1;
+          setModels3dTotal(safeIndex3d.models.length);
+          setModels3d(
+            safeIndex3d.models.map((entry) =>
+              root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
+            ),
+          );
+        } else {
+          setModels3dTotal(
+            typeof catalog.models3dTotal === 'number' && Number.isFinite(catalog.models3dTotal)
+              ? Math.max(0, Math.floor(catalog.models3dTotal))
+              : 0,
+          );
+        }
         const catalogRoot =
           typeof catalog.libraryRoot === 'string' && catalog.libraryRoot.trim().length > 0
             ? catalog.libraryRoot
@@ -697,51 +774,96 @@ export function AssetLibraryPanel({
         // The empty library shows its drop zone, which is the one way in. The
         // import drawer does not open on its own: one empty state, one message.
 
-        void Promise.all(
-          indexedItems.map(async (item) => {
-            const key = assetLibraryItemKey(item);
-            try {
-              return [
-                key,
-                await client.derivatives(item.asset.projectId || projectId, item.asset.id),
-              ] as const;
-            } catch {
-              return [key, [] as readonly BrowserDerivative[]] as const;
-            }
-          }),
-        ).then((derivatives) => {
-          if (requestId !== refreshSeqRef.current) return;
-          const byItemKey = new Map(derivatives);
-          setCatalogView((current) => {
-            if (requestId !== refreshSeqRef.current) return current;
-            const nextItems = current.items.map((item) => ({
-              ...item,
-              derivatives: byItemKey.get(assetLibraryItemKey(item)) ?? item.derivatives,
-            }));
-            if (activeCatalogSnapshotRef.current?.catalogGeneration === requestId) {
-              activeCatalogSnapshotRef.current = buildAssetCatalogSnapshot({
-                projectId,
-                projectGeneration: activeCatalogSnapshotRef.current.projectGeneration,
-                catalogGeneration: requestId,
-                primaryRoot: activeCatalogSnapshotRef.current.primaryRoot,
-                primaryWitness: activeCatalogSnapshotRef.current.primaryWitness,
-                items: nextItems,
+        // Query active derivative jobs once in O(K) instead of fanning out one
+        // promise per catalog asset across 37k+ library entries.
+        if (indexedItems.length > 0) {
+          const projectIds = new Set<string>();
+          for (const item of indexedItems) {
+            projectIds.add(item.asset.projectId || projectId);
+          }
+          void Promise.all([...projectIds].map((pid) => client.jobs(pid).catch(() => []))).then(
+            async (jobLists) => {
+              if (requestId !== refreshSeqRef.current) return;
+              const activeKeys = new Set<string>();
+              for (const list of jobLists) {
+                for (const job of list) {
+                  if (job.state === 'completed' && job.derivative !== undefined && job.assetId) {
+                    activeKeys.add(`${job.projectId}\0${job.assetId}`);
+                  }
+                }
+              }
+              if (activeKeys.size === 0) return;
+              const targets = indexedItems.filter((item) =>
+                activeKeys.has(`${item.asset.projectId || projectId}\0${item.asset.id}`),
+              );
+              if (targets.length === 0) return;
+              const derivatives = await Promise.all(
+                targets.map(async (item) => {
+                  const key = assetLibraryItemKey(item);
+                  try {
+                    return [
+                      key,
+                      await client.derivatives(item.asset.projectId || projectId, item.asset.id),
+                    ] as const;
+                  } catch {
+                    return [key, [] as readonly BrowserDerivative[]] as const;
+                  }
+                }),
+              );
+              if (requestId !== refreshSeqRef.current) return;
+              const byItemKey = new Map(derivatives);
+              setCatalogView((current) => {
+                if (requestId !== refreshSeqRef.current) return current;
+                let changed = false;
+                const nextItems = current.items.map((item) => {
+                  const nextDerivatives = byItemKey.get(assetLibraryItemKey(item));
+                  if (nextDerivatives === undefined) return item;
+                  const prev = item.derivatives;
+                  const same =
+                    prev.length === nextDerivatives.length &&
+                    prev.every((entry, idx) => {
+                      const other = nextDerivatives[idx];
+                      return (
+                        other !== undefined &&
+                        entry.id === other.id &&
+                        entry.availability === other.availability &&
+                        entry.verifiedAt === other.verifiedAt
+                      );
+                    });
+                  if (same) return item;
+                  changed = true;
+                  return { ...item, derivatives: nextDerivatives };
+                });
+                if (!changed) return current;
+                if (activeCatalogSnapshotRef.current?.catalogGeneration === requestId) {
+                  activeCatalogSnapshotRef.current = buildAssetCatalogSnapshot({
+                    projectId,
+                    projectGeneration: activeCatalogSnapshotRef.current.projectGeneration,
+                    catalogGeneration: requestId,
+                    primaryRoot: activeCatalogSnapshotRef.current.primaryRoot,
+                    primaryWitness: activeCatalogSnapshotRef.current.primaryWitness,
+                    items: nextItems,
+                  });
+                }
+                return {
+                  ...current,
+                  items: nextItems,
+                };
               });
-            }
-            return {
-              ...current,
-              items: nextItems,
-            };
-          });
-        });
+            },
+          );
+        }
       } catch (error) {
         if (requestId !== refreshSeqRef.current) return;
         const detail = message(error);
         activeCatalogContextRef.current = undefined;
         activeCatalogSnapshotRef.current = undefined;
         selectionContextRef.current = undefined;
+        models3dLoadedRef.current = false;
+        models3dSeqRef.current += 1;
         setSelectedAssetKeys(new Set());
         setModels3d([]);
+        setModels3dTotal(0);
         setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus({ error: `Failed to load media catalog: ${detail}`, catalogFailed: true });
       }
@@ -752,6 +874,11 @@ export function AssetLibraryPanel({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => {
+    if (category === '3d' && !models3dLoadedRef.current && isDesktopHost()) {
+      void load3dIndex();
+    }
+  }, [category, load3dIndex]);
   // A drop on the timeline adds files to the catalog outside this panel. The editor announces it on
   // the window, so the panel reloads without depending on props (defect 206).
   useEffect(() => {
@@ -1056,7 +1183,7 @@ export function AssetLibraryPanel({
           items: includeOwnedAsset(current.items, new Set(), imported).items,
         }));
         const reveal = importedAssetRevealState(imported);
-        setCategory(reveal.category);
+        setCategory(reveal.category === 'all' ? 'image' : reveal.category);
         setQuery(reveal.query);
         setSort(reveal.sort);
         setImportRevealVersion((version) => version + 1);
@@ -2412,11 +2539,19 @@ export function AssetLibraryPanel({
   const allMatchingSelected =
     matchingSelectableKeys.length > 0 &&
     matchingSelectableKeys.every((key) => selectedAssetKeys.has(key));
-  const selectedCount = visible.filter(
-    (item) =>
-      (item.source?.root === undefined || item.source.root === libraryRoot) &&
-      selectedAssetKeys.has(assetLibraryItemKey(item)),
-  ).length;
+  const selectedCount = useMemo(() => {
+    if (selectedAssetKeys.size === 0) return 0;
+    let count = 0;
+    for (const item of visible) {
+      if (
+        (item.source?.root === undefined || item.source.root === libraryRoot) &&
+        selectedAssetKeys.has(assetLibraryItemKey(item))
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [libraryRoot, selectedAssetKeys, visible]);
   const outsideResultsCount = selectedAssetKeys.size - selectedCount;
 
   const categories3d = useMemo(() => {
@@ -2437,8 +2572,9 @@ export function AssetLibraryPanel({
     const list = models3d.filter((model) => {
       if (category3d !== 'all' && model.category !== category3d) return false;
       if (searchTerms.length === 0) return true;
+      const displayTitle = format3dModelDisplayTitle(model);
       const searchable =
-        `${model.title} ${model.category} ${model.subcategory ?? ''} ${model.pack ?? ''} ${model.source ?? ''} ${(model.tags ?? []).join(' ')}`
+        `${displayTitle} ${model.title} ${model.relativePath} ${model.category} ${model.subcategory ?? ''} ${model.pack ?? ''} ${model.source ?? ''} ${(model.tags ?? []).join(' ')}`
           .normalize('NFC')
           .toLocaleLowerCase();
       return searchTerms.every((term) => searchable.includes(term));
@@ -2446,7 +2582,9 @@ export function AssetLibraryPanel({
     if (sort === 'size') return [...list].sort((a, b) => b.bytes - a.bytes);
     if (sort === 'tags')
       return [...list].sort(
-        (a, b) => a.category.localeCompare(b.category) || a.title.localeCompare(b.title),
+        (a, b) =>
+          a.category.localeCompare(b.category) ||
+          format3dModelDisplayTitle(a).localeCompare(format3dModelDisplayTitle(b)),
       );
     return list;
   }, [category3d, deferredQuery, models3d, sort]);
@@ -2463,7 +2601,9 @@ export function AssetLibraryPanel({
       try {
         await onAdd3dModelToTimeline(model);
       } catch (error) {
-        setStatus({ error: `Failed to add 3D model "${model.title}": ${message(error)}` });
+        setStatus({
+          error: `Failed to add 3D model "${format3dModelDisplayTitle(model)}": ${message(error)}`,
+        });
       } finally {
         if (mountedRef.current) setBusy3dId(undefined);
       }
@@ -2473,22 +2613,29 @@ export function AssetLibraryPanel({
 
   // The top level is intentionally media-specific. Collections below it are
   // driven by category-* tags, so future videos and audio inherit the same UI.
-  const categoryTabs: readonly PanelTabSpec[] = categories.map((entry) => {
-    const count =
-      entry.id === 'all'
-        ? sourceItems.length + models3d.length
-        : entry.id === '3d'
-          ? models3d.length
-          : sourceItems.filter(({ asset }) => asset.kind === entry.id).length;
-    return {
-      id: entry.id,
-      label: entry.label,
-      count,
-      icon: ASSET_CATEGORY_ICONS[entry.id],
-      ariaLabel: `${entry.label}, ${count} ${count === 1 ? 'asset' : 'assets'}`,
-      tooltip: `${entry.label}: ${count} ${count === 1 ? 'asset' : 'assets'}`,
+  const categoryTabs: readonly PanelTabSpec[] = useMemo(() => {
+    const counts: Record<ConcreteAssetCategory, number> = {
+      image: 0,
+      video: 0,
+      audio: 0,
+      '3d': models3dLoadedRef.current ? models3d.length : models3dTotal,
     };
-  });
+    for (const { asset } of sourceItems) {
+      counts[asset.kind] += 1;
+    }
+    return categories.map((entry) => {
+      const count = counts[entry.id];
+      return {
+        id: entry.id,
+        label: entry.label,
+        count,
+        countLabel: formatCompactTabCount(count),
+        icon: ASSET_CATEGORY_ICONS[entry.id],
+        ariaLabel: `${entry.label}, ${count} ${count === 1 ? 'asset' : 'assets'}`,
+        tooltip: `${entry.label}: ${count} ${count === 1 ? 'asset' : 'assets'}`,
+      };
+    });
+  }, [models3d.length, models3dTotal, sourceItems]);
 
   return (
     <PanelShell
@@ -2498,10 +2645,10 @@ export function AssetLibraryPanel({
       tabs={categoryTabs}
       activeTab={category}
       onTabChange={(id) => {
-        if ((id as AssetCategory) !== category) {
+        if (id !== category) {
           invalidateCloudResults();
         }
-        const nextCategory = id as AssetCategory;
+        const nextCategory = id as ConcreteAssetCategory;
         setCategory(nextCategory);
         setMediaCollection('browse');
       }}
@@ -2802,8 +2949,7 @@ export function AssetLibraryPanel({
               </div>
               {cloudKind === undefined && (
                 <p className="asset-cloud-stock-hint">
-                  Cloud stock supports Images &amp; Video. Switch to All, Images, or Video to
-                  search.
+                  Cloud stock supports Images &amp; Video. Switch to Images or Video to search.
                 </p>
               )}
               {cloudSearchError && (
@@ -2986,7 +3132,7 @@ export function AssetLibraryPanel({
               <div className="asset-cloud-stock-empty">
                 <p>
                   {cloudKind === undefined
-                    ? 'Switch to All, Images, or Video to search cloud stock.'
+                    ? 'Switch to Images or Video to search cloud stock.'
                     : cloudProvider === 'unsplash' && cloudKind === 'video'
                       ? 'Unsplash provides images only. Switch to Images or choose another provider.'
                       : cloudProvider === 'coverr' && cloudKind === 'image'
@@ -3810,9 +3956,12 @@ function Asset3dModelCard({
     const trigger = () => {
       if (requested || cancelled) return;
       requested = true;
-      void request3dModelThumbnail(model).then((url) => {
-        if (!cancelled && url !== null) setThumbUrl(url);
-      });
+      void import('./three-d-thumbnail-renderer.js')
+        .then(({ request3dModelThumbnail }) => request3dModelThumbnail(model))
+        .then((url) => {
+          if (!cancelled && url !== null) setThumbUrl(url);
+        })
+        .catch(() => undefined);
     };
 
     if (typeof IntersectionObserver === 'undefined') {
@@ -3838,14 +3987,16 @@ function Asset3dModelCard({
     };
   }, [model]);
 
+  const displayTitle = format3dModelDisplayTitle(model);
+
   return (
     <li ref={cardRef} className="asset-3d-card">
       <button
         type="button"
         className="asset-3d-card-btn"
         disabled={disabled}
-        aria-label={`Add 3D model ${model.title} to timeline`}
-        title={`${model.title} (${model.pack || model.category}) · ${formatBytes(model.bytes)} · ${model.license}`}
+        aria-label={`Add 3D model ${displayTitle} to timeline`}
+        title={`${displayTitle} (${model.pack || model.category}) · ${formatBytes(model.bytes)} · ${model.license}`}
         onClick={onSelect}
       >
         <div className="asset-3d-thumb">
@@ -3857,7 +4008,7 @@ function Asset3dModelCard({
           <span className="asset-3d-badge">{busy ? 'Adding…' : 'GLB'}</span>
         </div>
         <strong className="asset-3d-title" dir="auto">
-          {model.title}
+          {displayTitle}
         </strong>
         <span className="asset-3d-meta">
           <span>{format3dCategoryLabel(model.subcategory || model.category)}</span>

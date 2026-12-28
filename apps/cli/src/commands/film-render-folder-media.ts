@@ -18,7 +18,12 @@ import {
   type AssetRecordV1,
   type VideoClip,
 } from '@joy-media/project-schema';
-import type { DecodedMediaAsset, PlannedFilmProgram } from './film-render-compositor.js';
+import {
+  decodeAudioFileWithFfmpeg,
+  FILM_AUDIO_SAMPLE_RATE,
+  type DecodedMediaAsset,
+  type PlannedFilmProgram,
+} from './film-render-compositor.js';
 
 const probe = promisify(execFile);
 const localInput = [
@@ -558,6 +563,74 @@ export class FolderFilmMedia {
       this.stills.set(asset.id, frame);
     }
     return frame;
+  }
+
+  async decodeAudioAssets(): Promise<Map<string, readonly [Float32Array, Float32Array]>> {
+    assertFilmRoots(this.bundle);
+    const decoded = new Map<string, readonly [Float32Array, Float32Array]>();
+    const { visual, timeline } = this.bundle;
+    const rootVisual = visual.compositions[visual.rootCompositionId];
+    const rootTl =
+      timeline.compositions[timeline.rootCompositionId] ??
+      timeline.compositions[visual.rootCompositionId];
+    const projectAudioClips = visual.audio?.clips ?? {};
+    const needed = new Set<string>();
+    for (const track of [...(rootVisual?.tracks ?? []), ...(rootTl?.tracks ?? [])]) {
+      if (!track.enabled) continue;
+      const trackIsAudio = 'family' in track && track.family === 'audio';
+      for (const clip of track.clips) {
+        if (clip.kind !== 'video') continue;
+        const cfg = projectAudioClips[clip.id];
+        const sourceId = cfg?.sourceAssetId ?? clip.assetId;
+        const asset = visual.assets[sourceId];
+        if (asset === undefined) continue;
+        if (asset.kind === 'audio' || trackIsAudio || cfg !== undefined) {
+          needed.add(sourceId);
+        }
+      }
+    }
+    for (const assetId of needed) {
+      this.signal.throwIfAborted();
+      const asset = visual.assets[assetId];
+      if (asset === undefined) continue;
+      if (asset.kind !== 'audio' && asset.kind !== 'video') continue;
+      if (asset.sha256 === undefined && asset.bytes === undefined) continue;
+      const materialized = await materializeProjectFolderAsset(
+        this.folder,
+        {
+          id: asset.id,
+          kind: asset.kind,
+          ...(asset.sha256 === undefined ? {} : { sha256: asset.sha256 }),
+          ...(asset.bytes === undefined ? {} : { bytes: asset.bytes }),
+        },
+        this.stageDir,
+        this.signal,
+        this.scratchOptions,
+      );
+      if (!materialized.ok) {
+        if (asset.kind === 'audio') {
+          throw new Error('MEDIA_ORIGINAL_UNAVAILABLE: ' + materialized.code);
+        }
+        continue;
+      }
+      try {
+        const pcm = await decodeAudioFileWithFfmpeg(
+          materialized.value.path,
+          FILM_AUDIO_SAMPLE_RATE,
+          this.signal,
+        );
+        if (pcm === undefined) {
+          if (asset.kind === 'audio') {
+            throw new Error(`MEDIA_AUDIO_DECODE_FAILED: ${asset.id}`);
+          }
+          continue;
+        }
+        decoded.set(asset.id, pcm);
+      } finally {
+        await materialized.value.dispose();
+      }
+    }
+    return decoded;
   }
 
   async frame(index: number): Promise<FolderFrameSet> {

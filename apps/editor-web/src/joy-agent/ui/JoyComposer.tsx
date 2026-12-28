@@ -15,6 +15,7 @@ import {
   type JoyComposerDraftStore,
 } from './composer-draft-store.js';
 import { ProviderLogo } from './ProviderLogo.js';
+import { splitEmbeddedEffortLabel } from './JoyModelQuickPicker.js';
 import './JoyComposer.css';
 
 const COMPOSER_EFFORT_LABELS: Readonly<Record<AgentReasoningEffort, string>> = {
@@ -83,6 +84,7 @@ export interface JoyComposerProps {
   readonly draftScopeKey?: string | undefined;
   /** Active provider/model/effort identity rendered in the bottom-left picker trigger. */
   readonly providerId?: string | null | undefined;
+  readonly harnessLabel?: string | null | undefined;
   readonly modelLabel?: string | null | undefined;
   readonly reasoningEffort?: AgentReasoningEffort | undefined;
   readonly providerIcon?: ReactNode | undefined;
@@ -140,6 +142,7 @@ export function JoyComposer({
   draftStore,
   draftScopeKey,
   providerId,
+  harnessLabel,
   modelLabel,
   reasoningEffort,
   providerIcon,
@@ -243,10 +246,23 @@ export function JoyComposer({
   };
 
   const providerName = composerProviderLabel(providerId);
-  const displayModel =
+  const selectorProviderLabel =
+    harnessLabel !== undefined && harnessLabel !== null && harnessLabel.trim().length > 0
+      ? harnessLabel.trim()
+      : providerName;
+  const rawDisplayModel =
     modelLabel !== undefined && modelLabel !== null && modelLabel.trim().length > 0
       ? modelLabel.trim()
       : 'Select model';
+  const parsedModel = splitEmbeddedEffortLabel(rawDisplayModel);
+  const displayModel = parsedModel.baseLabel;
+  const effortLabel =
+    parsedModel.embeddedEffortLabel ??
+    (reasoningEffort !== undefined ? COMPOSER_EFFORT_LABELS[reasoningEffort] : undefined);
+  const modelSelectorAriaLabel =
+    effortLabel !== undefined
+      ? `Model selector: ${selectorProviderLabel} ${displayModel} ${effortLabel}`
+      : `Model selector: ${selectorProviderLabel} ${displayModel}`;
 
   return (
     <div
@@ -268,6 +284,7 @@ export function JoyComposer({
           className="joy-composer-textarea"
           dir={textDirection}
           rows={1}
+          spellCheck={false}
           aria-label={textareaAriaLabel}
           placeholder={placeholder}
           value={value}
@@ -370,21 +387,25 @@ export function JoyComposer({
           <button
             type="button"
             className="joy-composer-model-trigger"
-            aria-label={`Model selector: ${providerName} ${displayModel}`}
-            aria-haspopup="menu"
-            aria-expanded={modelPickerOpen}
+            aria-label={modelSelectorAriaLabel}
+            aria-controls={modelPickerOpen ? 'joy-model-quick-picker' : undefined}
             data-composer-provider-id={providerId ?? ''}
+            data-composer-harness={harnessLabel ?? ''}
             data-composer-effort={reasoningEffort ?? ''}
             onClick={() => onOpenModelPicker?.()}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowUp' && !modelPickerOpen) {
+                event.preventDefault();
+                onOpenModelPicker?.();
+              }
+            }}
           >
             {providerIcon ?? (
               <ProviderLogo providerId={providerId} modelId={modelLabel} size={15} />
             )}
-            <span>{displayModel}</span>
-            {reasoningEffort !== undefined && (
-              <span className="joy-composer-effort-tag">
-                {COMPOSER_EFFORT_LABELS[reasoningEffort]}
-              </span>
+            <span className="joy-composer-model-name">{displayModel}</span>
+            {effortLabel !== undefined && (
+              <span className="joy-composer-effort-tag">{effortLabel}</span>
             )}
             <svg
               className="joy-composer-model-chevron"

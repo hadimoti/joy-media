@@ -103,6 +103,8 @@ export interface AcpSessionPromptRequest {
   readonly configOverrides?: Readonly<Record<string, string>> | undefined;
   /** Verified JoyCode project/session scope so main can record durable local ACP bindings. */
   readonly bindingScope?: AcpPromptBindingScope | undefined;
+  /** When true, Main resolves non-protected ACP tool permissions and live joy_edit writes in 0 ms without renderer IPC round-trips. */
+  readonly autoApprove?: boolean | undefined;
 }
 
 export interface AcpBindingInspectRequest {
@@ -212,7 +214,7 @@ export interface AcpCancelRequest {
 
 export interface AcpPermissionResolutionRequest {
   readonly permissionId: string;
-  readonly outcome: 'allow_once' | 'reject_once';
+  readonly outcome: 'allow_once' | 'allow_always' | 'reject_once';
 }
 export const IPC_CHANNELS = [
   'desktop.select-file',
@@ -249,6 +251,13 @@ export const IPC_CHANNELS = [
   'desktop.personal-generation.cancel-or-stop',
   'desktop.personal-generation.retry-download',
   'desktop.personal-generation.reconcile',
+  'desktop.personal-generation.stage-frame',
+  'desktop.local-bridges.get',
+  'desktop.local-bridges.save',
+  'desktop.local-bridges.set-secret',
+  'desktop.local-bridges.clear-secret',
+  'desktop.local-bridges.inspect-strata',
+  'desktop.local-bridges.control-strata',
   'desktop.provider.test',
   'desktop.provider.models',
   'desktop.provider.speech.synthesize',
@@ -264,6 +273,7 @@ export const IPC_CHANNELS = [
   'desktop.acp.steer',
   'desktop.acp.cancel',
   'desktop.acp.permission',
+  'desktop.acp.set-auto-approve',
   'desktop.acp.bindings.inspect',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
@@ -451,6 +461,7 @@ export function isAcpChannel(channel: string): boolean {
     channel === 'desktop.acp.steer' ||
     channel === 'desktop.acp.cancel' ||
     channel === 'desktop.acp.permission' ||
+    channel === 'desktop.acp.set-auto-approve' ||
     channel === 'desktop.acp.bindings.inspect'
   );
 }

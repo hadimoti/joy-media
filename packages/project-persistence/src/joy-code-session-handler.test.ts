@@ -98,7 +98,7 @@ describe('Joy Code shared session validation', () => {
       valid: true,
     });
 
-    sessionB.draft = 'x'.repeat(8_001);
+    sessionB.draft = 'x'.repeat(64_001);
     expect(validateJoyCodeProjectSessionRecord(value, 'project-a', 'session-a')).toMatchObject({
       valid: false,
     });
@@ -164,7 +164,7 @@ describe('Joy Code shared session validation', () => {
     (tooLarge.sessions[0]!.conversation.messages as unknown[]).push({
       id: 'message-big',
       role: 'user',
-      body: 'x'.repeat(9_000),
+      body: 'x'.repeat(64_001),
       createdAt: '2026-11-24T10:00:00.000Z',
     });
     expect(validateJoyCodeProjectSessionRecord(tooLarge, 'project-a', 'session-a')).toMatchObject({
@@ -794,7 +794,7 @@ describe('Joy Code native session handlers', () => {
         if (damage === 'oversized')
           database
             .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
-            .run('x'.repeat(512 * 1024 + 1), 'project-a');
+            .run('x'.repeat(2 * 1024 * 1024 + 1), 'project-a');
         else
           database.exec(
             "UPDATE joy_code_session_project_records SET schema_version = 9223372036854775807 WHERE project_id = 'project-a'",

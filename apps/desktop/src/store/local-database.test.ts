@@ -311,6 +311,8 @@ describe('LocalDatabase provider profiles', () => {
       );
       first.setSecretCiphertext('joy.pa.oauth.v1:kling:pa_kling_test1', 'ZW5jcnlwdGVkLWtsaW5n');
       first.setSecretCiphertext('joy.telegram.bot.default', 'ZW5jcnlwdGVkLXRlbGVncmFt');
+      first.setSecretCiphertext('local-bridge:strata:api-key', 'ZW5jcnlwdGVkLXN0cmF0YQ==');
+      first.setSecretCiphertext('local-bridge:wangp:bearer-token', 'ZW5jcnlwdGVkLXdhbmdw');
       first.setSecretCiphertext('orphaned-byok-handle', 'b3JwaGFuZWQ=');
       first.close();
 
@@ -323,6 +325,12 @@ describe('LocalDatabase provider profiles', () => {
       );
       expect(reopened.getSecretCiphertext('joy.telegram.bot.default')).toBe(
         'ZW5jcnlwdGVkLXRlbGVncmFt',
+      );
+      expect(reopened.getSecretCiphertext('local-bridge:strata:api-key')).toBe(
+        'ZW5jcnlwdGVkLXN0cmF0YQ==',
+      );
+      expect(reopened.getSecretCiphertext('local-bridge:wangp:bearer-token')).toBe(
+        'ZW5jcnlwdGVkLXdhbmdw',
       );
       expect(reopened.getSecretCiphertext('orphaned-byok-handle')).toBeUndefined();
       reopened.close();

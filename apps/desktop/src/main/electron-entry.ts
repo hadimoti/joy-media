@@ -29,11 +29,14 @@ import path, { dirname, extname, join } from 'node:path';
 import {
   createReadStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   statSync,
 } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { isSafeLocalPathSyntax } from '../file-boundary.js';
 import {
   isManagedProfileArgument,
   selectManagedDesktopProfile,
@@ -47,6 +50,7 @@ import { buildContextMenuDescriptors } from './context-menu-builder.js';
 import { createHostHealth, createWorkerSupervisor } from './worker-supervisor.js';
 import { resolveWorkerEntry } from './worker-entry.js';
 import { HEADLESS_RENDER_ARGUMENT, startHeadlessRender } from './headless-render.js';
+import { executeNativeLiveHeadlessRender } from './live-headless-render.js';
 import { installGpuEncodeFallback } from './gpu-encode-fallback.js';
 import { localMediaResponse } from './local-media-response.js';
 import { createIpcHandlers, dispatchIpcRequest } from './ipc-handlers.js';
@@ -92,12 +96,20 @@ import {
   isElectronObjectDestroyedError,
 } from './trusted-window-delivery.js';
 import { createJoyAcpBridge } from './acp/joy-acp-bridge.js';
+import { createAcpDailiesBroker, handleAcpPeekProtocolRequest } from './acp/acp-dailies-broker.js';
+import {
+  createVerifiedExportRegistry,
+  type VerifiedExportRecord,
+} from './acp/verified-export-registry.js';
 import {
   attachDesktopSkillWindowLifecycle,
   createLiveProjectHeadRpcExecutor,
+  matchesActiveProjectAlias,
+  stageLiveMcpFolderAsset,
   startJoyLiveMcpBridge,
   type DesktopSkillWindowLifecycle,
   type JoyLiveMcpBridge,
+  type LiveHeadlessRenderInput,
   type LiveProjectHeadLike,
 } from './acp/joy-live-mcp-bridge.js';
 import { createDesktopSkillCoordinator } from './agent-skill-session.js';
@@ -155,7 +167,10 @@ import { openChatGptInChrome, openPersonalProviderInChrome } from './oauth/chrom
 import { createPersonalMcpService } from './providers/generation/personal-mcp-service.js';
 import { createRunwayPersonalAdapter } from './providers/generation/runway-adapter.js';
 import { createKlingPersonalAdapter } from './providers/generation/kling-adapter.js';
+import { createWanGpPersonalAdapter } from './providers/generation/wangp-adapter.js';
 import { createPersonalGenerationOrchestrator } from './providers/generation/personal-generation-orchestrator.js';
+import { createLocalBridgesStore } from './store/local-bridges-store.js';
+import { createStrataGpuHandoffCoordinator } from './providers/strata-bridge.js';
 import { createSignInAttempts } from './oauth/sign-in-attempts.js';
 import { CALLBACK_TIMEOUT_MS } from '@joy-media/provider-oauth';
 import { revokeChatGptRefreshToken } from './oauth/chatgpt.js';
@@ -177,6 +192,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const isDev = !app.isPackaged && process.env['NODE_ENV'] !== 'production';
 const DROP_FILES_ENDPOINT = 'joy-desktop-drop-files';
 const DROPPED_IMPORT_PROGRESS_CHANNEL = 'joy-desktop-dropped-import-progress';
+const ACP_REVEAL_EXPORT_CHANNEL = 'joy-desktop-acp-reveal-export';
 
 /**
  * The JOY brand mark for the loading pages (undefined when no copy is found, so the page shows the wordmark alone).
@@ -335,6 +351,16 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
+  {
+    scheme: 'joy-acp-peek',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
 ]);
 
 const renderArgument = process.argv.find((arg) => arg.startsWith(HEADLESS_RENDER_ARGUMENT));
@@ -417,7 +443,78 @@ if (invalidManagedProfile) {
     forbiddenRoots: [app.getAppPath(), process.resourcesPath, process.cwd()],
   });
   const acpBridgeHolder: { current?: ReturnType<typeof createJoyAcpBridge> } = {};
+  const verifiedExportRegistry = createVerifiedExportRegistry();
+  const dailiesBroker = createAcpDailiesBroker({
+    appHomes: [app.getPath('userData'), join(app.getPath('home'), '.joy-media')],
+    assetLibraryDirs: () => localDatabase.getAssetLibraryDirectories(),
+  });
+  const verifiedRenderHolder: {
+    current?: (
+      input: LiveHeadlessRenderInput,
+      options?: {
+        readonly skipAutoTelegramDelivery?: boolean;
+        readonly catalogProjectId?: string;
+        readonly timelineProjectId?: string;
+      },
+    ) => Promise<{
+      readonly result: Awaited<ReturnType<typeof executeNativeLiveHeadlessRender>>;
+      readonly record: VerifiedExportRecord;
+    }>;
+  } = {};
+  const telegramExportHooks = {
+    runHeadlessExport: async (input: {
+      readonly profileId: string;
+      readonly catalogProjectId: string;
+      readonly projectId: string;
+      readonly sessionId: string;
+      readonly profile: 'encode' | 'draft' | 'master';
+      readonly suggestedFileName: string;
+      readonly signal?: AbortSignal | undefined;
+    }): Promise<VerifiedExportRecord> => {
+      if (!verifiedRenderHolder.current) {
+        throw new Error('Desktop export runner is not ready yet.');
+      }
+      const targetProjectId = input.catalogProjectId || input.projectId;
+      const folderRoot =
+        resolveBoundProjectFolderRoot(input.catalogProjectId) ??
+        resolveBoundProjectFolderRoot(input.projectId);
+      if (!folderRoot) {
+        throw new Error('No bound project folder is available for export.');
+      }
+      const rawName = path
+        .basename(input.suggestedFileName || 'joy-export.mp4')
+        .replace(/[^A-Za-z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const baseName = rawName.length > 0 ? rawName : `joy-export-${Date.now()}`;
+      const safeFileName = baseName.toLowerCase().endsWith('.mp4') ? baseName : `${baseName}.mp4`;
+      const outputPath = join(dirname(folderRoot), 'exports', safeFileName);
+      const { record } = await verifiedRenderHolder.current(
+        {
+          projectId: targetProjectId,
+          folderRoot,
+          outputPath,
+          profile: input.profile,
+          signal: input.signal ?? new AbortController().signal,
+        },
+        {
+          skipAutoTelegramDelivery: true,
+          catalogProjectId: input.catalogProjectId,
+          timelineProjectId: input.projectId,
+        },
+      );
+      return record;
+    },
+    listVerifiedExports: (scope?: {
+      readonly catalogProjectId?: string | undefined;
+      readonly projectId?: string | undefined;
+    }) =>
+      verifiedExportRegistry.listRecentRecords(16, scope).map((record) => ({
+        canonicalOutputPath: record.canonicalOutputPath,
+        fileName: record.fileName,
+      })),
+  };
   const telegramGateway = createTelegramGateway({
+    ...telegramExportHooks,
     profileId: telegramProfileId,
     stateStore: localDatabase.telegramState,
     secretStore,
@@ -593,11 +690,36 @@ if (invalidManagedProfile) {
       return { status: 'unavailable' as const };
     },
   });
+  const localBridgesStore = createLocalBridgesStore({
+    db: localDatabase,
+    secrets: secretStore,
+  });
+  const strataGpuHandoff = createStrataGpuHandoffCoordinator({
+    getConfig: () => localBridgesStore.getConfig().strata,
+    getApiKey: () => localBridgesStore.getStrataApiKey(),
+  });
   // Public custom endpoints are reached only at the addresses vetted before each request (S8 item 4).
   const publicHostPins = new Map<string, readonly string[]>();
+  const isLocalOnlyMode = (): boolean =>
+    telegramGateway.getStatus().localOnly === true ||
+    localDatabase.telegramState.getBotConfig(telegramProfileId)?.localOnly === true;
   const providerBroker = createProviderBroker({
     store: {
-      getProfile: (id) => localDatabase.getProviderProfile(id),
+      getProfile: (id) => {
+        const profile = localDatabase.getProviderProfile(id);
+        if (profile === undefined || profile.provider !== 'strata') return profile;
+        const strata = localBridgesStore.getConfig().strata;
+        return {
+          ...profile,
+          allowExplicitLanBridge: strata.allowLan,
+          ...(strata.detectedMeta?.maxOutputTokens !== undefined
+            ? { maxOutputTokens: strata.detectedMeta.maxOutputTokens }
+            : {}),
+          ...(strata.reasoningBudgetTokens !== undefined
+            ? { reasoningBudgetTokens: strata.reasoningBudgetTokens }
+            : {}),
+        };
+      },
       isDisabledLegacy: (id) =>
         localDatabase
           .listProfileStates()
@@ -608,6 +730,8 @@ if (invalidManagedProfile) {
         localDatabase.rebindProfileSecret(profileId, version),
     },
     secrets: secretStore,
+    getStrataApiKeyFallback: () => localBridgesStore.getStrataApiKey(),
+    isLocalOnly: isLocalOnlyMode,
     fetch: pinnedFetch(publicHostPins, (url, init) => fetch(url, init)),
     pinPublicHost: (hostname, addresses) => {
       publicHostPins.set(hostname, addresses);
@@ -642,14 +766,283 @@ if (invalidManagedProfile) {
         win.setAlwaysOnTop(false);
       }
     },
+    getProviderMcpUrl: (providerId) =>
+      providerId === 'wangp' ? localBridgesStore.getConfig().wangp.mcpUrl : undefined,
+    getProviderAllowLan: (providerId) =>
+      providerId === 'wangp' ? localBridgesStore.getConfig().wangp.allowLan : undefined,
     fetch: (url, init) => fetch(url, init),
   });
+  const wangpInstallId = loadOrCreateInstallId(localDatabase);
+  const defaultPersonalGenLibraryRoot = (): string =>
+    localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated');
+  const assetLibraryWitnesses = createAssetLibraryCatalogWitnesses(() =>
+    localDatabase.getAssetLibraryDirectories(),
+  );
+  const assetLibrary = createAssetLibrary({
+    directory: () => localDatabase.getAssetLibraryDirectory(),
+    registrations: localDatabase.localAssets,
+    catalogWitnesses: assetLibraryWitnesses,
+  });
+  let readBoundProjectFolderRoots: () => readonly string[] = () => [];
+  const localAssetInputPathCache = new Map<string, string>();
+  const isPathInsideApprovedRoots = (candidatePath: string): boolean => {
+    const projectAssetRoots = readBoundProjectFolderRoots().map((root) => join(root, 'assets'));
+    const roots = [
+      ...localDatabase.getAssetLibraryDirectories(),
+      join(paths.mediaRoot, 'originals'),
+      join(app.getPath('userData'), 'generated'),
+      ...projectAssetRoots,
+    ];
+    let canonicalCandidate: string;
+    try {
+      canonicalCandidate = realpathSync(path.resolve(candidatePath));
+    } catch {
+      return false;
+    }
+    for (const root of roots) {
+      try {
+        const canonicalRoot = realpathSync(path.resolve(root));
+        const rel = path.relative(canonicalRoot, canonicalCandidate);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+          return true;
+        }
+      } catch {
+        /* skip missing root */
+      }
+    }
+    return false;
+  };
+  const cacheOpaqueLocalPath = (refId: string, canonicalPath: string): void => {
+    if (localAssetInputPathCache.size >= 128) {
+      const oldest = localAssetInputPathCache.keys().next().value;
+      if (oldest !== undefined) localAssetInputPathCache.delete(oldest);
+    }
+    localAssetInputPathCache.set(refId, canonicalPath);
+  };
+  const guardProjectAssetCandidate = (
+    projectRoot: string,
+    relativeOrFile: string,
+    options?: { readonly requireAssetsPrefix?: boolean },
+  ): string | undefined => {
+    if (!relativeOrFile || relativeOrFile.includes('\0') || path.isAbsolute(relativeOrFile)) {
+      return undefined;
+    }
+    const requireAssetsPrefix = options?.requireAssetsPrefix !== false;
+    const normalizedRel = relativeOrFile.replaceAll('\\', '/');
+    if (
+      normalizedRel.startsWith('/') ||
+      (requireAssetsPrefix && !normalizedRel.startsWith('assets/')) ||
+      normalizedRel
+        .split('/')
+        .some((seg) => seg === '..' || seg === '.' || seg.length === 0 || seg.includes(':'))
+    ) {
+      return undefined;
+    }
+    const relSegments = normalizedRel.split('/');
+    const candidatePath = path.join(projectRoot, ...relSegments);
+    if (!isSafeLocalPathSyntax(candidatePath)) return undefined;
+    let cursor = path.resolve(projectRoot);
+    try {
+      const rootStat = lstatSync(cursor);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return undefined;
+      for (const seg of relSegments) {
+        cursor = path.join(cursor, seg);
+        const entry = lstatSync(cursor);
+        if (entry.isSymbolicLink()) return undefined;
+      }
+      if (!lstatSync(cursor).isFile()) return undefined;
+      const canonical = realpathSync(cursor);
+      return isPathInsideApprovedRoots(canonical) ? canonical : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const resolveBoundProjectImageAsset = (
+    refId: string,
+  ): { readonly path: string; readonly displayName: string } | undefined => {
+    const trimmed = refId.trim();
+    if (!trimmed || trimmed.includes('\0')) return undefined;
+    const shaMatch = /^(?:assets[\\/])?([a-f0-9]{64})(\.[a-z0-9]+)?$/i.exec(trimmed);
+    const shaOnly = shaMatch?.[1]?.toLowerCase();
+    for (const projectRoot of readBoundProjectFolderRoots()) {
+      if (!projectRoot || !isSafeLocalPathSyntax(projectRoot)) continue;
+      const sqlitePath = path.join(projectRoot, 'project.sqlite');
+      try {
+        if (existsSync(sqlitePath) && !lstatSync(sqlitePath).isSymbolicLink()) {
+          const db = new DatabaseSync(sqlitePath, { readOnly: true });
+          try {
+            const table = db
+              .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'joy_folder_assets'",
+              )
+              .get() as { name?: string } | undefined;
+            if (table?.name === 'joy_folder_assets') {
+              const byId = db
+                .prepare(
+                  "SELECT display_name, relative_path FROM joy_folder_assets WHERE asset_id = ? AND kind = 'image' LIMIT 1",
+                )
+                .get(trimmed) as { display_name?: string; relative_path?: string } | undefined;
+              const row =
+                byId ??
+                (shaOnly
+                  ? (db
+                      .prepare(
+                        "SELECT display_name, relative_path FROM joy_folder_assets WHERE sha256 = ? AND kind = 'image' LIMIT 1",
+                      )
+                      .get(shaOnly) as
+                      { display_name?: string; relative_path?: string } | undefined)
+                  : undefined);
+              if (row && typeof row.relative_path === 'string') {
+                const guarded = guardProjectAssetCandidate(projectRoot, row.relative_path);
+                if (guarded) {
+                  return {
+                    path: guarded,
+                    displayName:
+                      typeof row.display_name === 'string' && row.display_name.trim().length > 0
+                        ? row.display_name.trim()
+                        : path.basename(guarded),
+                  };
+                }
+              }
+            }
+          } finally {
+            db.close();
+          }
+        }
+      } catch {
+        /* ignore unreadable project sqlite */
+      }
+      if (shaMatch) {
+        const directRel = `assets/${shaMatch[1]}${shaMatch[2] ?? ''}`;
+        const guarded = guardProjectAssetCandidate(projectRoot, directRel);
+        if (guarded) {
+          return { path: guarded, displayName: path.basename(guarded) };
+        }
+      }
+    }
+    return undefined;
+  };
+  const resolveCatalogImageAsset = (
+    refId: string,
+  ): { readonly path: string; readonly displayName: string } | undefined => {
+    const trimmed = refId.trim();
+    if (!/^joylib-[a-f0-9]{64}$/i.test(trimmed)) return undefined;
+    const normalizedId = trimmed.toLowerCase();
+    const roots = localDatabase.getAssetLibraryDirectories();
+    for (const rootDir of roots) {
+      if (!rootDir || !isSafeLocalPathSyntax(rootDir)) continue;
+      const catalogPath = path.join(rootDir, 'catalog.json');
+      try {
+        if (existsSync(catalogPath) && !lstatSync(catalogPath).isSymbolicLink()) {
+          const parsed = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
+            readonly assets?: readonly Record<string, unknown>[];
+          };
+          if (Array.isArray(parsed.assets)) {
+            const match = parsed.assets.find(
+              (entry) =>
+                typeof entry['id'] === 'string' &&
+                entry['id'].toLowerCase() === normalizedId &&
+                entry['kind'] === 'image' &&
+                entry['internal'] !== true,
+            );
+            if (match) {
+              const rel =
+                typeof match['relativePath'] === 'string' && match['relativePath'].trim().length > 0
+                  ? match['relativePath'].trim()
+                  : `images/${normalizedId}`;
+              const guarded = guardProjectAssetCandidate(rootDir, rel, {
+                requireAssetsPrefix: false,
+              });
+              if (guarded) {
+                return {
+                  path: guarded,
+                  displayName:
+                    typeof match['displayName'] === 'string' &&
+                    match['displayName'].trim().length > 0
+                      ? match['displayName'].trim()
+                      : path.basename(guarded),
+                };
+              }
+            }
+          }
+        }
+      } catch {
+        /* ignore unreadable catalog.json */
+      }
+      const fallbackGuarded = guardProjectAssetCandidate(rootDir, `images/${normalizedId}`, {
+        requireAssetsPrefix: false,
+      });
+      if (fallbackGuarded) {
+        return { path: fallbackGuarded, displayName: path.basename(fallbackGuarded) };
+      }
+    }
+    return undefined;
+  };
   const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
     database: localDatabase,
     mcpService: personalMcpService,
+    localGpuHandoff: strataGpuHandoff,
+    isLocalOnly: isLocalOnlyMode,
+    getWanGpEndpoint: () => {
+      const cfg = localBridgesStore.getConfig().wangp;
+      return { mcpUrl: cfg.mcpUrl, allowLan: cfg.allowLan };
+    },
     adapters: {
       runway: createRunwayPersonalAdapter({ mcpService: personalMcpService }),
       kling: createKlingPersonalAdapter({ mcpService: personalMcpService }),
+      wangp: createWanGpPersonalAdapter({
+        agentId: wangpInstallId,
+        getConfig: () => localBridgesStore.getConfig().wangp,
+        getBearerToken: () => localBridgesStore.getWanGpBearerToken(),
+        getOAuthAccessToken: () => personalMcpService.getValidAccessToken('wangp'),
+        onOAuthUnauthorized: () => personalMcpService.recoverUnauthorized('wangp'),
+        fileRegistry: {
+          resolvePath: (ref) => {
+            try {
+              return fileRegistry.resolvePath(ref);
+            } catch {
+              const cached = localAssetInputPathCache.get(ref.id);
+              if (cached && isPathInsideApprovedRoots(cached)) {
+                return cached;
+              }
+              throw new Error('Unknown or unapproved local file reference');
+            }
+          },
+        },
+        resolveOpaqueRef: (refId) => {
+          const registered = fileRegistry.resolve(refId);
+          if (registered) return registered;
+          const asset = localDatabase.localAssets.get(refId);
+          if (asset?.storedPath && isPathInsideApprovedRoots(asset.storedPath)) {
+            cacheOpaqueLocalPath(refId, asset.storedPath);
+            return {
+              id: refId,
+              kind: 'local-file',
+              displayName: asset.displayName,
+            };
+          }
+          const projectAsset = resolveBoundProjectImageAsset(refId);
+          if (projectAsset) {
+            cacheOpaqueLocalPath(refId, projectAsset.path);
+            return {
+              id: refId,
+              kind: 'local-file',
+              displayName: projectAsset.displayName,
+            };
+          }
+          const catalogAsset = resolveCatalogImageAsset(refId);
+          if (catalogAsset) {
+            cacheOpaqueLocalPath(refId, catalogAsset.path);
+            return {
+              id: refId,
+              kind: 'local-file',
+              displayName: catalogAsset.displayName,
+            };
+          }
+          return undefined;
+        },
+        fetch: (url, init) => fetch(url, init),
+      }),
     },
     probeMedia: async (filePath, expectedKind) => {
       try {
@@ -668,11 +1061,27 @@ if (invalidManagedProfile) {
         };
       }
     },
-    defaultLibraryRoot: () =>
-      localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated'),
+    defaultLibraryRoot: defaultPersonalGenLibraryRoot,
     registerImportedAsset: async (input) => {
-      const libraryAssetId = `pa_lib_${input.providerId}_${input.sha256.slice(0, 16)}`;
+      const libraryAssetId = `joylib-${input.sha256}`;
       const sizeBytes = existsSync(input.filePath) ? statSync(input.filePath).size : 0;
+      const ext = path.extname(input.filePath).toLowerCase();
+      const mimeType =
+        input.mediaKind === 'video'
+          ? ext === '.webm'
+            ? 'video/webm'
+            : ext === '.mov'
+              ? 'video/quicktime'
+              : ext === '.mkv'
+                ? 'video/x-matroska'
+                : 'video/mp4'
+          : ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : ext === '.gif'
+                ? 'image/gif'
+                : 'image/png';
       localDatabase.localAssets.registerStored(
         {
           id: libraryAssetId,
@@ -681,6 +1090,7 @@ if (invalidManagedProfile) {
           sha256: input.sha256,
           bytes: sizeBytes,
           descriptor: {
+            mimeType,
             source: 'personal-ai-generation',
             providerId: input.providerId,
             modelId: input.modelId,
@@ -690,23 +1100,29 @@ if (invalidManagedProfile) {
         },
         input.filePath,
       );
+      const published = await assetLibrary.addAsset(libraryAssetId);
+      if (!published.ok) {
+        throw new Error(`Failed to publish generated asset to Media Library: ${published.error}`);
+      }
       return { libraryAssetId };
     },
   });
   // The provider calls in progress. A reload of the page ends them, since nothing will read their replies.
   const agentRequests = new AgentRequestRegistry();
+  const ipcCancelHandlers: Array<() => void> = [];
+  const abortTransientIpcRequests = (): void => {
+    for (const cancel of ipcCancelHandlers) {
+      try {
+        cancel();
+      } catch {
+        /* ignore cleanup errors during teardown */
+      }
+    }
+  };
   let agentStreamPage = {};
   const originals = createLocalOriginalWriter({
     directory: join(paths.mediaRoot, 'originals'),
     assets: localDatabase.localAssets,
-  });
-  const assetLibraryWitnesses = createAssetLibraryCatalogWitnesses(() =>
-    localDatabase.getAssetLibraryDirectories(),
-  );
-  const assetLibrary = createAssetLibrary({
-    directory: () => localDatabase.getAssetLibraryDirectory(),
-    registrations: localDatabase.localAssets,
-    catalogWitnesses: assetLibraryWitnesses,
   });
   const droppedMediaImports = createDroppedMediaImportService({
     fileRegistry,
@@ -895,7 +1311,61 @@ if (invalidManagedProfile) {
     localDatabase.projectHeads,
     localDatabase.projectDocuments,
   );
-  const folderControl = createProjectFolderControl(folderWorker);
+  // S7: Cache bound folder roots & project dirs in memory instead of opening/closing SQLite on every call.
+  const boundFolderRootCache = new Map<string, string>();
+  let cachedProjectDirs: string[] | null = null;
+  const invalidateFolderCatalogCache = (projectId?: string): void => {
+    cachedProjectDirs = null;
+    if (projectId !== undefined) {
+      boundFolderRootCache.delete(projectId);
+    } else {
+      boundFolderRootCache.clear();
+    }
+  };
+  const rawFolderControl = createProjectFolderControl(folderWorker);
+  const folderControl: typeof rawFolderControl = {
+    ...rawFolderControl,
+    create: async (...args) => {
+      const res = await rawFolderControl.create(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    duplicate: async (...args) => {
+      const res = await rawFolderControl.duplicate(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    registerSelected: async (...args) => {
+      const res = await rawFolderControl.registerSelected(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    softTrashFolder: async (...args) => {
+      const res = await rawFolderControl.softTrashFolder(...args);
+      invalidateFolderCatalogCache(args[0]);
+      return res;
+    },
+    restoreTrashedFolder: async (...args) => {
+      const res = await rawFolderControl.restoreTrashedFolder(...args);
+      invalidateFolderCatalogCache(args[0]);
+      return res;
+    },
+    permanentlyDeleteTrashedFolder: async (...args) => {
+      const res = await rawFolderControl.permanentlyDeleteTrashedFolder(...args);
+      invalidateFolderCatalogCache(args[0]);
+      return res;
+    },
+    rebuildLibraryIndex: async () => {
+      const res = await rawFolderControl.rebuildLibraryIndex();
+      invalidateFolderCatalogCache();
+      return res;
+    },
+    close: async (projectId) => {
+      const res = await rawFolderControl.close(projectId);
+      invalidateFolderCatalogCache(projectId);
+      return res;
+    },
+  };
   const waveformPeaks = createWaveformPeakIpc({
     cache: new WaveformPeakCache(
       join(paths.mediaRoot, 'waveform-peaks'),
@@ -919,11 +1389,31 @@ if (invalidManagedProfile) {
     },
     register: (folder) => folderControl.registerSelected(folder),
   });
-  const folderPackageWorker = startProjectFolderPackageWorker({
-    catalogPath: paths.databaseFile,
-    projectsRoot,
-  });
-  const folderPackageImport = createNativeFolderPackageImport({
+  let folderPackageWorkerInstance: ReturnType<typeof startProjectFolderPackageWorker> | undefined;
+  let folderPackageWorkerStopped = false;
+  const getFolderPackageWorker = () => {
+    if (folderPackageWorkerStopped) {
+      throw new Error('Project folder package worker is shut down.');
+    }
+    if (folderPackageWorkerInstance === undefined) {
+      folderPackageWorkerInstance = startProjectFolderPackageWorker({
+        catalogPath: paths.databaseFile,
+        projectsRoot,
+      });
+    }
+    return folderPackageWorkerInstance;
+  };
+  const folderPackageWorker = {
+    request: (...args: Parameters<ReturnType<typeof startProjectFolderPackageWorker>['request']>) =>
+      getFolderPackageWorker().request(...args),
+    shutdown: async () => {
+      folderPackageWorkerStopped = true;
+      if (folderPackageWorkerInstance !== undefined) {
+        await folderPackageWorkerInstance.shutdown();
+      }
+    },
+  };
+  const rawFolderPackageImport = createNativeFolderPackageImport({
     worker: folderPackageWorker,
     choosePackage: async () => {
       const win = mainWindow;
@@ -935,22 +1425,63 @@ if (invalidManagedProfile) {
       return !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : undefined;
     },
   });
+  const folderPackageImport: typeof rawFolderPackageImport = {
+    ...rawFolderPackageImport,
+    invoke: async (...args) => {
+      const res = await rawFolderPackageImport.invoke(...args);
+      invalidateFolderCatalogCache();
+      return res;
+    },
+  };
   const acpSkillCoordinator = createDesktopSkillCoordinator();
   let lastExportDirectory: string | undefined;
-  const readActiveBoundProjectFolderRoot = (): string | undefined => {
-    const activeProjectId = acpSkillCoordinator.getActiveWindowBinding()?.projectId;
-    if (!activeProjectId) return undefined;
+  const resolveBoundProjectFolderRoot = (targetProjectId: string): string | undefined => {
+    const cached = boundFolderRootCache.get(targetProjectId);
+    if (cached !== undefined) return cached;
     try {
       const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
       try {
-        const disposition = catalog.projectDisposition(activeProjectId);
-        return disposition.kind === 'bound' ? disposition.record.root : undefined;
+        const disposition = catalog.projectDisposition(targetProjectId);
+        if (disposition.kind === 'bound') {
+          boundFolderRootCache.set(targetProjectId, disposition.record.root);
+          return disposition.record.root;
+        }
+        return undefined;
       } finally {
         catalog.close();
       }
     } catch {
       return undefined;
     }
+  };
+  const readActiveBoundProjectFolderRoot = (): string | undefined => {
+    const activeProjectId = acpSkillCoordinator.getActiveWindowBinding()?.projectId;
+    return activeProjectId ? resolveBoundProjectFolderRoot(activeProjectId) : undefined;
+  };
+  readBoundProjectFolderRoots = (): readonly string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const activeRoot = readActiveBoundProjectFolderRoot();
+    if (activeRoot) {
+      seen.add(activeRoot);
+      out.push(activeRoot);
+    }
+    try {
+      const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
+      try {
+        for (const rec of catalog.list()) {
+          if (rec.root && !seen.has(rec.root)) {
+            seen.add(rec.root);
+            out.push(rec.root);
+          }
+        }
+      } finally {
+        catalog.close();
+      }
+    } catch {
+      /* ignore catalog read errors */
+    }
+    return out;
   };
   const mediaChannel = createMediaChannelHandlers({
     nativeRestoreDatabasePath: paths.databaseFile,
@@ -983,9 +1514,10 @@ if (invalidManagedProfile) {
         configuredProjectsRoot,
         downloadsDirectory: app.getPath('downloads'),
       });
+      const safeFilename = path.basename(filename).trim() || 'joy-media-export.mp4';
       const result = await dialog.showSaveDialog(mainWindow, {
         title: 'Export MP4',
-        defaultPath: join(defaultDir, filename),
+        defaultPath: join(defaultDir, safeFilename),
         filters: [{ name: 'MP4', extensions: ['mp4'] }],
       });
       if (result.canceled || !result.filePath) return undefined;
@@ -1014,31 +1546,125 @@ if (invalidManagedProfile) {
   });
   let skillWindowLifecycle: DesktopSkillWindowLifecycle | undefined;
   let liveMcpBridge: JoyLiveMcpBridge | undefined;
+  verifiedRenderHolder.current = async (input, renderOpts) => {
+    const result = await executeNativeLiveHeadlessRender(input, {
+      databasePath: paths.databaseFile,
+      readHead: async (targetProjectId) => {
+        const head = (await folderPorts.heads.readHead(targetProjectId)) as unknown as
+          LiveProjectHeadLike | undefined;
+        return head && head.bundle
+          ? { projectId: targetProjectId, revision: head.revision, bundle: head.bundle }
+          : undefined;
+      },
+      resolveElectronLaunch: () => ({
+        command: process.execPath,
+        prefixArgs: app.isPackaged
+          ? []
+          : [path.resolve(dirname(fileURLToPath(import.meta.url)), '../..')],
+      }),
+      tempRoot: app.getPath('temp'),
+    });
+    const activeTurnScope = acpBridgeHolder.current?.getActiveTurnScope?.(input.projectId);
+    const catalogProjectId =
+      renderOpts?.catalogProjectId ?? activeTurnScope?.catalogProjectId ?? input.projectId;
+    const timelineProjectId =
+      renderOpts?.timelineProjectId ?? activeTurnScope?.timelineProjectId ?? input.projectId;
+    const { record, receipt } = verifiedExportRegistry.registerVerifiedExport({
+      outputPath: result.outputPath,
+      bytes: result.bytes,
+      durationSec: result.durationSec,
+      width: result.width,
+      height: result.height,
+      fps: result.fps,
+      catalogProjectId,
+      timelineProjectId,
+    });
+    acpBridgeHolder.current?.emitExportCompleted?.(receipt, { projectId: input.projectId });
+    if (renderOpts?.skipAutoTelegramDelivery !== true) {
+      const deliverableGateway = telegramGateway as typeof telegramGateway & {
+        deliverVerifiedExport?: (deliveryInput: {
+          readonly profileId?: string | undefined;
+          readonly catalogProjectId?: string | undefined;
+          readonly projectId: string;
+          readonly sessionId?: string | undefined;
+          readonly record: VerifiedExportRecord;
+        }) => Promise<unknown>;
+      };
+      if (typeof deliverableGateway.deliverVerifiedExport === 'function') {
+        void deliverableGateway
+          .deliverVerifiedExport({
+            profileId: telegramProfileId,
+            catalogProjectId,
+            projectId: timelineProjectId,
+            ...(activeTurnScope?.sessionId ? { sessionId: activeTurnScope.sessionId } : {}),
+            record,
+          })
+          .catch(() => undefined);
+      }
+    }
+    return { result, record };
+  };
   const liveRpc = createLiveProjectHeadRpcExecutor({
     coordinator: acpSkillCoordinator,
     projectsRoot: configuredProjectsRoot ?? null,
+    blockedRoots: [userData],
     heads: {
       readHead: async (projectId) =>
         (await folderPorts.heads.readHead(projectId)) as unknown as LiveProjectHeadLike | undefined,
       commit: async (request) =>
         folderPorts.heads.commit(request as Parameters<typeof folderPorts.heads.commit>[0]),
     },
-    resolveProjectFolderRoot: (projectId) => {
-      try {
-        const disp = folderCatalog.projectDisposition(projectId);
-        return disp.kind === 'bound' ? disp.record.root : undefined;
-      } catch {
-        return undefined;
+    resolveProjectFolderRoot: (projectId) => resolveBoundProjectFolderRoot(projectId),
+    importLocalFile: async (input) => {
+      const res = (await folderControl.importLocalFile(input.projectId, {
+        filePath: input.filePath,
+        assetId: input.assetId,
+        expectedRevision: input.expectedRevision,
+        mediaKind: input.kind,
+        displayName: input.displayName,
+        mimeType: input.mimeType,
+      })) as Record<string, unknown> | undefined;
+      if (
+        res &&
+        res['kind'] === 'imported' &&
+        typeof res['sha256'] === 'string' &&
+        typeof res['bytes'] === 'number'
+      ) {
+        return {
+          ok: true,
+          assetId: typeof res['assetId'] === 'string' ? res['assetId'] : input.assetId,
+          sha256: res['sha256'],
+          bytes: res['bytes'],
+          stagedPath:
+            typeof res['stagedPath'] === 'string'
+              ? res['stagedPath']
+              : join(input.folderRoot, 'assets', `${res['sha256']}.bin`),
+        };
       }
+      return {
+        ok: false,
+        error: `Worker local file import failed (${String(res?.['kind'] ?? 'unavailable')}).`,
+      };
+    },
+    stageFolderAsset: (input) =>
+      stageLiveMcpFolderAsset({
+        ...input,
+        restoreStream: (targetProjectId, request, mode) =>
+          folderControl.restoreStream(targetProjectId, request, mode),
+      }),
+    runHeadlessRender: async (input) => {
+      const { result } = await verifiedRenderHolder.current!(input);
+      return result;
     },
     registerLocalAsset: (asset, filePath) => {
       localDatabase.localAssets.registerStored(asset as never, filePath);
     },
-    onHeadCommitted: ({ projectId, revision }) => {
+    onHeadCommitted: ({ projectId, revision, mediaImported }) => {
       mainWindowDelivery.sendToCurrentMainFrame(ACP_STREAM_EVENT_CHANNEL, {
         kind: 'live-project-head-updated',
         projectId,
         revision,
+        ...(mediaImported ? { mediaImported: true } : {}),
       });
     },
   });
@@ -1048,7 +1674,9 @@ if (invalidManagedProfile) {
     appHomes: [app.getPath('userData')],
     acpBindings: localDatabase.acpBindings,
     profileId: () => telegramProfileId,
+    dailiesBroker,
     projectDirs: () => {
+      if (cachedProjectDirs !== null) return cachedProjectDirs;
       const dirs = configuredProjectsRoot ? [configuredProjectsRoot] : [];
       try {
         const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
@@ -1062,6 +1690,7 @@ if (invalidManagedProfile) {
       } catch {
         /* fallback to configuredProjectsRoot */
       }
+      cachedProjectDirs = dirs;
       return dirs;
     },
     liveMcpBridge: () => liveMcpBridge,
@@ -1074,7 +1703,239 @@ if (invalidManagedProfile) {
       acpBridge.requestLiveProposalApproval(proposal, signal),
     // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
     isSpendDigestApproved: () => false,
-    rpc: liveRpc,
+    defaultApprovedRootId: defaultPersonalGenLibraryRoot,
+    resolveActiveProjectAlias: (requestedProjectId, activeProjectId) => {
+      const folderRoot = resolveBoundProjectFolderRoot(activeProjectId);
+      return folderRoot
+        ? matchesActiveProjectAlias(requestedProjectId, [path.basename(folderRoot)])
+        : false;
+    },
+    rpc: {
+      ...liveRpc,
+      quotePersonalGeneration: async (args) => {
+        const providerId =
+          args['providerId'] === 'wangp' ||
+          args['providerId'] === 'runway' ||
+          args['providerId'] === 'kling'
+            ? args['providerId']
+            : undefined;
+        const projectId = typeof args['projectId'] === 'string' ? args['projectId'] : '';
+        const modelId = typeof args['modelId'] === 'string' ? args['modelId'] : '';
+        const mediaKind =
+          args['mediaKind'] === 'image' || args['mediaKind'] === 'video'
+            ? args['mediaKind']
+            : undefined;
+        const prompt = typeof args['prompt'] === 'string' ? args['prompt'] : '';
+        if (!providerId || !projectId || !modelId || !mediaKind || !prompt) {
+          throw new Error('Invalid personal generation quote arguments.');
+        }
+        const refIds = Array.isArray(args['referenceAssetIds'])
+          ? args['referenceAssetIds'].filter(
+              (v): v is string => typeof v === 'string' && v.trim().length > 0,
+            )
+          : undefined;
+        const quoted = await personalGenerationOrchestrator.quote({
+          projectId,
+          ...(typeof args['approvedRootId'] === 'string' && args['approvedRootId'].trim().length > 0
+            ? { approvedRootId: args['approvedRootId'].trim() }
+            : {}),
+          providerId,
+          modelId,
+          mediaKind,
+          prompt,
+          ...(typeof args['durationSeconds'] === 'number'
+            ? { durationSeconds: args['durationSeconds'] }
+            : {}),
+          ...(typeof args['aspectRatio'] === 'string' ? { aspectRatio: args['aspectRatio'] } : {}),
+          ...(typeof args['resolution'] === 'string' ? { resolution: args['resolution'] } : {}),
+          ...(typeof args['fps'] === 'number' ? { fps: args['fps'] } : {}),
+          ...(typeof args['seed'] === 'number' && Number.isInteger(args['seed'])
+            ? { seed: args['seed'] }
+            : {}),
+          ...(typeof args['templateId'] === 'string' ? { templateId: args['templateId'] } : {}),
+          ...(typeof args['steps'] === 'number' && Number.isInteger(args['steps'])
+            ? { steps: args['steps'] }
+            : {}),
+          ...(typeof args['negativePrompt'] === 'string'
+            ? { negativePrompt: args['negativePrompt'] }
+            : {}),
+          ...(typeof args['loraPreset'] === 'string' && args['loraPreset'].trim().length > 0
+            ? { loraPreset: args['loraPreset'].trim() }
+            : {}),
+          ...(typeof args['startAssetId'] === 'string'
+            ? { startImageRef: args['startAssetId'] }
+            : {}),
+          ...(refIds && refIds.length > 0 ? { referenceAssetRefs: refIds } : {}),
+        });
+        return {
+          durableJobId: quoted.durableJobId,
+          approvedRootId: quoted.approvedRootId,
+          accountRefId: quoted.accountRefId,
+          connectionGeneration: quoted.connectionGeneration,
+          quote: quoted.quote,
+          approvalDigest: quoted.approvalDigest,
+        };
+      },
+      submitApprovedPersonalGeneration: async (req, signal) => {
+        let submitPayload: Parameters<typeof personalGenerationOrchestrator.submitApproved>[0];
+        if (req.providerId === 'wangp' && !req.approvalDigest) {
+          const quoted = await personalGenerationOrchestrator.quote({
+            projectId: req.projectId,
+            ...(req.approvedRootId ? { approvedRootId: req.approvedRootId } : {}),
+            providerId: 'wangp',
+            modelId: req.modelId,
+            mediaKind: req.mediaKind,
+            prompt: req.prompt,
+            ...(req.durationSeconds === undefined ? {} : { durationSeconds: req.durationSeconds }),
+            ...(req.aspectRatio === undefined ? {} : { aspectRatio: req.aspectRatio }),
+            ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
+            ...(req.fps === undefined ? {} : { fps: req.fps }),
+            ...(req.seed === undefined ? {} : { seed: req.seed }),
+            ...(req.templateId === undefined ? {} : { templateId: req.templateId }),
+            ...(req.steps === undefined ? {} : { steps: req.steps }),
+            ...(req.negativePrompt === undefined ? {} : { negativePrompt: req.negativePrompt }),
+            ...(req.loraPreset === undefined ? {} : { loraPreset: req.loraPreset }),
+            ...(req.startAssetId === undefined ? {} : { startImageRef: req.startAssetId }),
+            ...(req.referenceAssetIds && req.referenceAssetIds.length > 0
+              ? { referenceAssetRefs: req.referenceAssetIds }
+              : {}),
+          });
+          submitPayload = {
+            durableJobId: quoted.durableJobId,
+            projectId: req.projectId,
+            approvedRootId: quoted.approvedRootId,
+            providerId: 'wangp',
+            accountRefId: quoted.accountRefId,
+            connectionGeneration: quoted.connectionGeneration,
+            modelId: quoted.modelId,
+            mediaKind: quoted.mediaKind,
+            prompt: quoted.prompt,
+            ...(quoted.durationSeconds === undefined
+              ? {}
+              : { durationSeconds: quoted.durationSeconds }),
+            ...(quoted.aspectRatio === undefined ? {} : { aspectRatio: quoted.aspectRatio }),
+            ...(quoted.resolution === undefined ? {} : { resolution: quoted.resolution }),
+            ...(quoted.fps === undefined ? {} : { fps: quoted.fps }),
+            ...(quoted.seed === undefined ? {} : { seed: quoted.seed }),
+            ...(quoted.templateId === undefined ? {} : { templateId: quoted.templateId }),
+            ...(quoted.steps === undefined ? {} : { steps: quoted.steps }),
+            ...(quoted.negativePrompt === undefined
+              ? {}
+              : { negativePrompt: quoted.negativePrompt }),
+            ...(quoted.loraPreset === undefined ? {} : { loraPreset: quoted.loraPreset }),
+            ...(quoted.startImageRef === undefined ? {} : { startImageRef: quoted.startImageRef }),
+            ...(quoted.referenceAssetRefs && quoted.referenceAssetRefs.length > 0
+              ? { referenceAssetRefs: quoted.referenceAssetRefs }
+              : {}),
+            ...(quoted.quote.known === true && quoted.quote.quoteId !== undefined
+              ? { quoteId: quoted.quote.quoteId }
+              : {}),
+            ...(quoted.quote.known === true && quoted.quote.estimatedCredits !== undefined
+              ? { estimatedCredits: quoted.quote.estimatedCredits }
+              : {}),
+            ...(quoted.quote.known === true && quoted.quote.pricingSource !== undefined
+              ? { pricingSource: quoted.quote.pricingSource }
+              : {}),
+            blocksCharge: quoted.quote.blocksCharge,
+            approvalDigest: quoted.approvalDigest,
+          };
+        } else {
+          submitPayload = {
+            durableJobId: req.durableJobId,
+            projectId: req.projectId,
+            approvedRootId: req.approvedRootId ?? defaultPersonalGenLibraryRoot(),
+            providerId: req.providerId,
+            accountRefId: req.accountRefId,
+            connectionGeneration: req.connectionGeneration,
+            modelId: req.modelId,
+            mediaKind: req.mediaKind,
+            prompt: req.prompt,
+            ...(req.durationSeconds === undefined ? {} : { durationSeconds: req.durationSeconds }),
+            ...(req.aspectRatio === undefined ? {} : { aspectRatio: req.aspectRatio }),
+            ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
+            ...(req.fps === undefined ? {} : { fps: req.fps }),
+            ...(req.seed === undefined ? {} : { seed: req.seed }),
+            ...(req.templateId === undefined ? {} : { templateId: req.templateId }),
+            ...(req.steps === undefined ? {} : { steps: req.steps }),
+            ...(req.negativePrompt === undefined ? {} : { negativePrompt: req.negativePrompt }),
+            ...(req.loraPreset === undefined ? {} : { loraPreset: req.loraPreset }),
+            ...(req.startAssetId === undefined ? {} : { startImageRef: req.startAssetId }),
+            ...(req.referenceAssetIds && req.referenceAssetIds.length > 0
+              ? { referenceAssetRefs: req.referenceAssetIds }
+              : {}),
+            ...(req.quote?.known === true && req.quote.quoteId !== undefined
+              ? { quoteId: req.quote.quoteId }
+              : {}),
+            ...(req.quote?.known === true && req.quote.estimatedCredits !== undefined
+              ? { estimatedCredits: req.quote.estimatedCredits }
+              : {}),
+            ...(req.quote?.known === true && req.quote.pricingSource !== undefined
+              ? { pricingSource: req.quote.pricingSource }
+              : {}),
+            ...(req.quote?.blocksCharge === undefined
+              ? {}
+              : { blocksCharge: req.quote.blocksCharge }),
+            approvalDigest: req.approvalDigest ?? '',
+          };
+        }
+        const job = await personalGenerationOrchestrator.submitApproved(submitPayload);
+        if (req.awaitCompletion === true) {
+          const deadline = Date.now() + 120_000;
+          while (!signal.aborted && Date.now() < deadline) {
+            const latest = personalGenerationOrchestrator
+              .listJobs()
+              .find((item) => item.durableJobId === job.durableJobId);
+            if (
+              latest &&
+              (latest.phase === 'completed' ||
+                latest.phase === 'failed' ||
+                latest.phase === 'cancelled' ||
+                latest.lifecycle.cancellationState === 'stop-tracking')
+            ) {
+              return {
+                job: latest,
+                libraryAssetIds: latest.importedOutputs.map((out) => out.libraryAssetId),
+              };
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1_500));
+          }
+        }
+        return {
+          job,
+          libraryAssetIds: job.importedOutputs.map((out) => out.libraryAssetId),
+        };
+      },
+      getPersonalGenerationStatus: async (args) => {
+        const action =
+          args['action'] === 'cancel' || args['action'] === 'get' ? args['action'] : 'list';
+        const jobId = typeof args['jobId'] === 'string' ? args['jobId'] : undefined;
+        if (action === 'cancel' && jobId) {
+          const job = await personalGenerationOrchestrator.cancelOrStop(jobId, 'cancel');
+          return {
+            action: 'cancel',
+            job,
+            libraryAssetIds: job.importedOutputs.map((out) => out.libraryAssetId),
+          };
+        }
+        const jobs = personalGenerationOrchestrator.listJobs();
+        if (action === 'get' && jobId) {
+          const found = jobs.find((item) => item.durableJobId === jobId);
+          if (!found) {
+            throw new Error(`Generation job "${jobId}" was not found.`);
+          }
+          return {
+            action: 'get',
+            job: found,
+            libraryAssetIds: found.importedOutputs.map((out) => out.libraryAssetId),
+          };
+        }
+        const limit = typeof args['limit'] === 'number' ? args['limit'] : 25;
+        return {
+          action: 'list',
+          jobs: jobs.slice(0, limit),
+        };
+      },
+    },
   })
     .then((bridge) => {
       liveMcpBridge = bridge;
@@ -1090,6 +1951,9 @@ if (invalidManagedProfile) {
     profileId: telegramProfileId,
     waveformPeaks,
     agentRequests,
+    onRegisterCancelHandler: (cancel) => {
+      ipcCancelHandlers.push(cancel);
+    },
     folderWorker,
     fileRegistry,
     workerSupervisor,
@@ -1128,6 +1992,9 @@ if (invalidManagedProfile) {
     providerBroker,
     personalMcpService,
     personalGenerationOrchestrator,
+    stagedFramesDirectory: join(app.getPath('userData'), 'generated', 'frames'),
+    localBridgesStore,
+    isLocalOnly: isLocalOnlyMode,
     providerSignIn: (provider, context, call) => signInRunner(provider, context, call),
     openExternal: (url) => shell.openExternal(url),
     signInAttempts,
@@ -1190,6 +2057,25 @@ if (invalidManagedProfile) {
       isProfileSettingsMainFrame(event, mainWindow) &&
       writeSupportReport(report, clipboard),
   }));
+
+  ipcMain.handle(ACP_REVEAL_EXPORT_CHANNEL, (event, exportId: unknown) => {
+    if (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)) {
+      return { ok: false, error: 'Blocked IPC request.' };
+    }
+    const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
+    if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin, !isDev)) {
+      return { ok: false, error: 'Blocked IPC request.' };
+    }
+    if (typeof exportId !== 'string') {
+      return { ok: false, error: 'Invalid export reference.' };
+    }
+    const verified = verifiedExportRegistry.resolveVerifiedPath(exportId);
+    if (!verified.ok) {
+      return { ok: false, error: verified.error };
+    }
+    shell.showItemInFolder(verified.canonicalOutputPath);
+    return { ok: true };
+  });
 
   // The preload consumes a trusted recorder click before sending begin. Main binds
   // the resulting one-shot grant to the actual packaged editor frame and window.
@@ -1561,6 +2447,8 @@ if (invalidManagedProfile) {
       skillWindowLifecycle?.dispose();
       skillWindowLifecycle = undefined;
       acpBridge.dispose();
+      dailiesBroker.dispose();
+      verifiedExportRegistry.clear();
       if (liveMcpBridge) {
         const bridgeToClose = liveMcpBridge;
         liveMcpBridge = undefined;
@@ -1645,9 +2533,7 @@ if (invalidManagedProfile) {
     }
     // The drive-type question (a Windows query that can take seconds) is asked once now, in the background, so the
     // Asset Library Storage dialog finds the answer cached and opens with the folder shown at once.
-    void classifyDriveOfDirectory(localDatabase.getAssetLibraryInfo().directory).catch(
-      () => undefined,
-    );
+    void classifyDriveOfDirectory(localDatabase.getAssetLibraryDirectory()).catch(() => undefined);
     try {
       localJobApiStart = startLocalJobApi({
         orchestrator: jobOrchestrator,
@@ -1679,23 +2565,59 @@ if (invalidManagedProfile) {
     }
 
     if (!isDev) {
+      const rendererRoot = join(__dirname, '..', '..', 'renderer');
+      const normalizeForCompare = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const isConfinedUnderRendererRoot = (rootDir: string, candidate: string): boolean => {
+        const rel = path.relative(normalizeForCompare(rootDir), normalizeForCompare(candidate));
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+      };
       protocol.handle(PACKAGED_RENDERER_SCHEME, (request) => {
-        const url = new URL(request.url);
+        let url: URL;
+        try {
+          url = new URL(request.url);
+        } catch {
+          return new Response('Bad Request', { status: 400 });
+        }
+        if (url.hostname !== 'renderer') {
+          return new Response('Forbidden', { status: 403 });
+        }
         if (url.pathname.startsWith('/_joy-folder-preview/'))
           return folderControl.servePreview(request);
         if (url.pathname.startsWith('/_joy-prores-preview/'))
           return folderControl.serveProresPreview(request);
         if (url.pathname.startsWith('/_joy-saved-folder-original/'))
           return folderControl.serveSavedOriginal(request);
-        const rendererRoot = join(__dirname, '..', '..', 'renderer');
-        const filePath = join(rendererRoot, url.pathname === '/' ? 'index.html' : url.pathname);
-        if (
-          url.hostname === 'renderer' &&
-          /^\/media\/reference\/[\w-]+\.(mp4|m4a)$/u.test(url.pathname)
-        ) {
+        let decodedPathname: string;
+        try {
+          decodedPathname = decodeURIComponent(url.pathname);
+        } catch {
+          return new Response('Bad Request', { status: 400 });
+        }
+        if (decodedPathname.includes('\0') || decodedPathname.includes('\\')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const relPath =
+          decodedPathname === '/' ? 'index.html' : decodedPathname.replace(/^\/+/, '');
+        const filePath = path.resolve(rendererRoot, relPath);
+        if (!isConfinedUnderRendererRoot(rendererRoot, filePath)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        try {
+          const realRoot = realpathSync(rendererRoot);
+          const realTarget = realpathSync(filePath);
+          if (!isConfinedUnderRendererRoot(realRoot, realTarget)) {
+            return new Response('Forbidden', { status: 403 });
+          }
+        } catch {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (/^\/media\/reference\/[\w-]+\.(mp4|m4a)$/u.test(decodedPathname)) {
           return localMediaResponse(
             filePath,
-            url.pathname.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4',
+            decodedPathname.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4',
             request.method,
             request.headers.get('range'),
           );
@@ -1881,6 +2803,10 @@ if (invalidManagedProfile) {
       }
     });
 
+    protocol.handle('joy-acp-peek', (request) =>
+      handleAcpPeekProtocolRequest(request, dailiesBroker, { isDev }),
+    );
+
     // Media checks always deny; only an explicit, one-shot audio request can consume
     // a voiceover grant. Other permissions retain the existing fullscreen policy.
     installVoiceoverPermission(session.defaultSession, voiceoverPermission);
@@ -1925,7 +2851,8 @@ if (invalidManagedProfile) {
     win.webContents.on('render-process-gone', (event, details) => {
       for (const handler of rendererGoneHandlers) handler(event, details);
     });
-    win.webContents.on('did-start-loading', () => {
+    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
       for (const handler of didStartLoadingHandlers) handler();
     });
     win.on('closed', () => {
@@ -1962,7 +2889,10 @@ if (invalidManagedProfile) {
     const revokeVoiceover = () => {
       if (mainWindow === win) voiceoverPermission.revoke();
     };
-    win.webContents.on('did-start-navigation', revokeVoiceover);
+    win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (!isMainFrame || isInPlace) return;
+      revokeVoiceover();
+    });
     didStartLoadingHandlers.push(revokeVoiceover);
     rendererGoneHandlers.push(revokeVoiceover);
     win.on('close', revokeVoiceover);
@@ -2003,10 +2933,21 @@ if (invalidManagedProfile) {
       agentStreamPage = {};
       waveformPeaks.revoke(waveformPage);
       waveformPage = {};
+      acpBridge.cancelAllActiveTurns();
+      abortTransientIpcRequests();
     };
-    didStartLoadingHandlers.push(replaceAgentStreamPage);
-    rendererGoneHandlers.push(replaceAgentStreamPage);
-    windowClosedHandlers.push(replaceAgentStreamPage);
+    didStartLoadingHandlers.push(() => {
+      invalidateFolderCatalogCache();
+      replaceAgentStreamPage();
+    });
+    rendererGoneHandlers.push(() => {
+      invalidateFolderCatalogCache();
+      replaceAgentStreamPage();
+    });
+    windowClosedHandlers.push(() => {
+      invalidateFolderCatalogCache();
+      replaceAgentStreamPage();
+    });
     const cancelPairedTitle = () => {
       if (mainWindow === win) pairedTitle.cancel();
     };
@@ -2015,7 +2956,18 @@ if (invalidManagedProfile) {
       pairedTitle.forgetWindow(pairedTitleWindowKey);
     };
     attachTelegramEditorWindowLifecycle({
-      win,
+      win: {
+        on: (event, listener) => win.on(event as never, listener),
+        webContents: {
+          on: (event, listener) => {
+            // Subframe/in-place navigations (e.g. `<iframe srcdoc>` mounts) emit raw
+            // `did-start-loading`; `attachTelegramEditorWindowLifecycle` already listens to
+            // `did-start-navigation` with `isMainFrame === true && isInPlace !== true`.
+            if (event === 'did-start-loading') return win.webContents;
+            return win.webContents.on(event as never, listener);
+          },
+        },
+      },
       handle: mainWindowHandle,
       delivery: mainWindowDelivery,
       gateway: telegramGateway,

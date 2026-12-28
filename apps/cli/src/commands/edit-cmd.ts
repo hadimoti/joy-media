@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,13 +141,18 @@ import type { CommandEnvelope, SpikeCommand } from '@joy-media/commands';
 import type {
   AnimationCurveV1,
   AssetRecordV1,
+  BezierHandlesV1,
   ClipV1,
   ColorGradeV2,
   EffectInstanceV1,
   JsonValue,
+  KeyframeV1,
   Track,
   TrackV1,
   PropertyBindingV2,
+  TextFillV1,
+  TextHighlightSpanV1,
+  TextShadowV1,
   VisualObjectV1,
   WorkflowEdgeV2,
 } from '@joy-media/project-schema';
@@ -279,6 +285,8 @@ interface MotionSetKeyframeOperation {
   readonly propertyId: string;
   readonly timeUs: number;
   readonly value: number;
+  readonly interpolation?: KeyframeV1['interpolation'];
+  readonly bezier?: BezierHandlesV1;
   readonly transformAuthority?: VisualTransformAnimationAuthority;
 }
 
@@ -329,6 +337,216 @@ interface TextStyleOperation {
   readonly objectId: string;
   readonly fontSizePx?: number;
   readonly color?: string;
+  readonly fill?: TextFillV1;
+  readonly fontFamily?: string;
+  readonly fontWeight?: number;
+  readonly italic?: boolean;
+  readonly maxWidthPx?: number;
+  readonly shadow?: TextShadowV1 | null;
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
+  readonly xPx?: number;
+  readonly yPx?: number;
+  readonly anchorY?: 'center' | 'top';
+}
+
+type TextGradientAnimationProperty = 'text.gradientPhase' | 'text.gradientAngleDeg';
+
+function isTextGradientAnimationProperty(value: unknown): value is TextGradientAnimationProperty {
+  return value === 'text.gradientPhase' || value === 'text.gradientAngleDeg';
+}
+
+function isValidTextFillRecord(value: unknown): value is TextFillV1 {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (rec.kind === 'solid') {
+    const keys = Object.keys(rec);
+    return (
+      keys.every((k) => k === 'kind' || k === 'color') &&
+      typeof rec.color === 'string' &&
+      /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(rec.color)
+    );
+  }
+  if (rec.kind !== 'linear-gradient') return false;
+  const keys = Object.keys(rec);
+  if (keys.some((k) => !['kind', 'angleDeg', 'stops', 'start', 'end'].includes(k))) return false;
+  if (
+    typeof rec.angleDeg !== 'number' ||
+    !Number.isFinite(rec.angleDeg) ||
+    Math.abs(rec.angleDeg) > 3600
+  )
+    return false;
+  if (!Array.isArray(rec.stops) || rec.stops.length < 2 || rec.stops.length > 8) return false;
+  for (const stop of rec.stops) {
+    if (typeof stop !== 'object' || stop === null || Array.isArray(stop)) return false;
+    const s = stop as Record<string, unknown>;
+    if (
+      Object.keys(s).some((k) => k !== 'offset' && k !== 'color') ||
+      typeof s.offset !== 'number' ||
+      !Number.isFinite(s.offset) ||
+      s.offset < 0 ||
+      s.offset > 1 ||
+      typeof s.color !== 'string' ||
+      !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(s.color)
+    ) {
+      return false;
+    }
+  }
+  for (const ptKey of ['start', 'end'] as const) {
+    const pt = rec[ptKey];
+    if (pt === undefined) continue;
+    if (typeof pt !== 'object' || pt === null || Array.isArray(pt)) return false;
+    const p = pt as Record<string, unknown>;
+    if (
+      Object.keys(p).some((k) => k !== 'x' && k !== 'y') ||
+      typeof p.x !== 'number' ||
+      !Number.isFinite(p.x) ||
+      p.x < -1 ||
+      p.x > 2 ||
+      typeof p.y !== 'number' ||
+      !Number.isFinite(p.y) ||
+      p.y < -1 ||
+      p.y > 2
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidTextShadowRecord(value: unknown): value is TextShadowV1 {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec);
+  if (
+    keys.some((k) => !['color', 'offsetX', 'offsetY', 'blurPx', 'opacity'].includes(k)) ||
+    typeof rec.color !== 'string' ||
+    !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(rec.color) ||
+    typeof rec.offsetX !== 'number' ||
+    !Number.isFinite(rec.offsetX) ||
+    Math.abs(rec.offsetX) > 512 ||
+    typeof rec.offsetY !== 'number' ||
+    !Number.isFinite(rec.offsetY) ||
+    Math.abs(rec.offsetY) > 512 ||
+    typeof rec.blurPx !== 'number' ||
+    !Number.isFinite(rec.blurPx) ||
+    rec.blurPx < 0 ||
+    rec.blurPx > 512 ||
+    typeof rec.opacity !== 'number' ||
+    !Number.isFinite(rec.opacity) ||
+    rec.opacity < 0 ||
+    rec.opacity > 1
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidHighlightSpansArray(value: unknown): value is readonly TextHighlightSpanV1[] {
+  if (!Array.isArray(value) || value.length > 64) return false;
+  const optionalStyleKeys = new Set(['fontFamily', 'italic', 'fontWeight', 'fontSizePx', 'fill']);
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.color !== 'string' || !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(rec.color)) {
+      return false;
+    }
+    if (
+      rec.fontFamily !== undefined &&
+      (typeof rec.fontFamily !== 'string' ||
+        rec.fontFamily.length === 0 ||
+        rec.fontFamily.length > 128)
+    ) {
+      return false;
+    }
+    if (rec.italic !== undefined && typeof rec.italic !== 'boolean') return false;
+    if (
+      rec.fontWeight !== undefined &&
+      (typeof rec.fontWeight !== 'number' ||
+        !Number.isInteger(rec.fontWeight) ||
+        rec.fontWeight < 100 ||
+        rec.fontWeight > 900)
+    ) {
+      return false;
+    }
+    if (
+      rec.fontSizePx !== undefined &&
+      (typeof rec.fontSizePx !== 'number' ||
+        !Number.isInteger(rec.fontSizePx) ||
+        rec.fontSizePx < 8 ||
+        rec.fontSizePx > 512)
+    ) {
+      return false;
+    }
+    if (rec.fill !== undefined && !isValidTextFillRecord(rec.fill)) return false;
+    const coreKeys = Object.keys(rec).filter((k) => !optionalStyleKeys.has(k));
+    if (
+      coreKeys.length === 2 &&
+      typeof rec.word === 'string' &&
+      rec.word.length > 0 &&
+      rec.word.length <= 200
+    ) {
+      continue;
+    }
+    if (
+      coreKeys.length === 3 &&
+      typeof rec.start === 'number' &&
+      Number.isInteger(rec.start) &&
+      rec.start >= 0 &&
+      typeof rec.end === 'number' &&
+      Number.isInteger(rec.end) &&
+      rec.end > rec.start
+    ) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function parseTextShadowFlag(raw: string | undefined): TextShadowV1 | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw.trim().toLowerCase() === 'none') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw usageFailure(
+      '--text-shadow must be valid JSON ({ color, offsetX, offsetY, blurPx, opacity }) or "none".',
+    );
+  }
+  if (!isValidTextShadowRecord(parsed)) {
+    throw usageFailure(
+      '--text-shadow must be { color: "#RGB|#RRGGBB", offsetX: -512..512, offsetY: -512..512, blurPx: 0..512, opacity: 0..1 } or "none".',
+    );
+  }
+  return parsed;
+}
+
+function parseHighlightSpansFlag(
+  raw: string | undefined,
+): readonly TextHighlightSpanV1[] | undefined {
+  if (raw === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw usageFailure(
+      '--highlight-spans must be a JSON array of { word, color } or { start, end, color }.',
+    );
+  }
+  if (!isValidHighlightSpansArray(parsed)) {
+    throw usageFailure(
+      '--highlight-spans entries require { word, color } or { start, end, color } with #RGB/#RRGGBB hex colors.',
+    );
+  }
+  return parsed;
 }
 
 interface TimelineSplitOperation {
@@ -346,6 +564,11 @@ interface TimelineRemoveOperation {
   readonly trackId: string;
   readonly clipId: string;
   readonly ripple: boolean;
+}
+
+interface VisualObjectRemoveOperation {
+  readonly kind: 'visualObject.remove';
+  readonly objectId: string;
 }
 
 interface TimelineTrimOperation {
@@ -559,6 +782,7 @@ type EditOperation =
   | TextInsertTemplateOperation
   | TimelineSplitOperation
   | TimelineRemoveOperation
+  | VisualObjectRemoveOperation
   | TimelineTrimOperation
   | TimelineMoveOperation
   | TimelineInsertAssetOperation
@@ -1562,7 +1786,46 @@ export function compileMcpEditorOperation(
       if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
       return { ...head.bundle, visual: result.document };
     }
-    case 'text.insertTemplate':
+    case 'text.setStyle': {
+      const resolvedShadow = operation.shadow ?? operation.textShadow;
+      return compileEdit(
+        head,
+        {
+          kind: 'text.setStyle',
+          objectId: operation.objectId,
+          ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
+          ...(operation.color === undefined ? {} : { color: operation.color }),
+          ...(operation.fill === undefined ? {} : { fill: operation.fill }),
+          ...(operation.fontFamily === undefined ? {} : { fontFamily: operation.fontFamily }),
+          ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
+          ...(operation.italic === undefined ? {} : { italic: operation.italic }),
+          ...(operation.maxWidthPx === undefined ? {} : { maxWidthPx: operation.maxWidthPx }),
+          ...(resolvedShadow === undefined ? {} : { shadow: resolvedShadow }),
+          ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
+          ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
+          ...(operation.accentFontFamily === undefined
+            ? {}
+            : { accentFontFamily: operation.accentFontFamily }),
+          ...(operation.accentItalic === undefined ? {} : { accentItalic: operation.accentItalic }),
+          ...(operation.accentFontWeight === undefined
+            ? {}
+            : { accentFontWeight: operation.accentFontWeight }),
+          ...(operation.accentFontSizePx === undefined
+            ? {}
+            : { accentFontSizePx: operation.accentFontSizePx }),
+          ...(operation.accentFill === undefined ? {} : { accentFill: operation.accentFill }),
+          ...(operation.highlightSpans === undefined
+            ? {}
+            : { highlightSpans: operation.highlightSpans }),
+          ...(operation.xPx === undefined ? {} : { xPx: operation.xPx }),
+          ...(operation.yPx === undefined ? {} : { yPx: operation.yPx }),
+          ...(operation.anchorY === undefined ? {} : { anchorY: operation.anchorY }),
+        },
+        requestKey,
+      );
+    }
+    case 'text.insertTemplate': {
+      const resolvedShadow = operation.shadow ?? operation.textShadow;
       return compileEdit(
         head,
         {
@@ -1572,9 +1835,37 @@ export function compileMcpEditorOperation(
           startUs: operation.startUs,
           durationUs: operation.durationUs,
           placementPreset: operation.placementPreset,
+          ...(operation.fontFamily === undefined ? {} : { fontFamily: operation.fontFamily }),
+          ...(operation.fontWeight === undefined ? {} : { fontWeight: operation.fontWeight }),
+          ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
+          ...(operation.italic === undefined ? {} : { italic: operation.italic }),
+          ...(operation.color === undefined ? {} : { color: operation.color }),
+          ...(operation.fill === undefined ? {} : { fill: operation.fill }),
+          ...(operation.maxWidthPx === undefined ? {} : { maxWidthPx: operation.maxWidthPx }),
+          ...(resolvedShadow === undefined ? {} : { shadow: resolvedShadow }),
+          ...(operation.accentWord === undefined ? {} : { accentWord: operation.accentWord }),
+          ...(operation.accentColor === undefined ? {} : { accentColor: operation.accentColor }),
+          ...(operation.accentFontFamily === undefined
+            ? {}
+            : { accentFontFamily: operation.accentFontFamily }),
+          ...(operation.accentItalic === undefined ? {} : { accentItalic: operation.accentItalic }),
+          ...(operation.accentFontWeight === undefined
+            ? {}
+            : { accentFontWeight: operation.accentFontWeight }),
+          ...(operation.accentFontSizePx === undefined
+            ? {}
+            : { accentFontSizePx: operation.accentFontSizePx }),
+          ...(operation.accentFill === undefined ? {} : { accentFill: operation.accentFill }),
+          ...(operation.highlightSpans === undefined
+            ? {}
+            : { highlightSpans: operation.highlightSpans }),
+          ...(operation.xPx === undefined ? {} : { xPx: operation.xPx }),
+          ...(operation.yPx === undefined ? {} : { yPx: operation.yPx }),
+          ...(operation.anchorY === undefined ? {} : { anchorY: operation.anchorY }),
         },
         requestKey,
       );
+    }
     case 'caption.setBurnIn':
       return compileEdit(
         head,
@@ -1717,6 +2008,60 @@ export function compileMcpEditorOperation(
         },
         requestKey,
       );
+    case 'visualObject.remove':
+      return compileEdit(
+        head,
+        {
+          kind: 'visualObject.remove',
+          objectId: operation.objectId,
+        },
+        requestKey,
+      );
+    case 'timeline.addTrack': {
+      const compositionId = operation.compositionId ?? head.bundle.timeline.rootCompositionId;
+      if (!isSafeIdentifier(compositionId)) {
+        throw new CommandFailure(
+          'EDIT_OPERATION_REJECTED',
+          `Invalid compositionId "${compositionId}".`,
+          2,
+        );
+      }
+      const trackId =
+        operation.trackId !== undefined && operation.trackId.trim().length > 0
+          ? operation.trackId.trim()
+          : `track-${operation.family}-${requestKey.replace(/[^A-Za-z0-9._:-]/gu, '-').slice(-24)}`;
+      if (!isSafeIdentifier(trackId)) {
+        throw new CommandFailure(
+          'EDIT_OPERATION_REJECTED',
+          `Invalid trackId "${trackId}". Track IDs must start with an alphanumeric character and use only letters, digits, ":", ".", "_", or "-".`,
+          2,
+        );
+      }
+      const name =
+        operation.name !== undefined && operation.name.trim().length > 0
+          ? operation.name.trim()
+          : operation.family === 'audio'
+            ? 'Audio'
+            : 'Visual';
+      if (!isTrackName(name)) {
+        throw new CommandFailure(
+          'EDIT_OPERATION_REJECTED',
+          'Track name must be 1 to 255 characters without control characters.',
+          2,
+        );
+      }
+      return compileEdit(
+        head,
+        {
+          kind: 'timeline.addTrack',
+          compositionId,
+          trackId,
+          family: operation.family,
+          name,
+        },
+        requestKey,
+      );
+    }
     case 'timeline.insertExistingAsset':
       return compileEdit(
         head,
@@ -1781,17 +2126,64 @@ export function compileMcpEditorOperation(
           2,
         );
       }
+      const rawTimeDomain = operation.binding.timeDomain;
+      const rawTimeUs =
+        operation.kind === 'motion.setKeyframe' ? operation.key.timeUs : operation.timeUs;
+      let resolvedTimeUs = rawTimeUs;
+      if (rawTimeDomain === 'clip' || rawTimeDomain === 'clip-local') {
+        const utMatch = (head.bundle.visual.universalTimeline?.items ?? []).find(
+          (item) => item.source.kind === 'object' && item.source.id === objectId,
+        );
+        let clipStartUs: number | undefined = utMatch?.startUs;
+        if (clipStartUs === undefined) {
+          const clipObjectsRaw = head.bundle.visual.pluginData?.['joy.clipObjects'];
+          const boundClipIds = new Set<string>();
+          if (
+            clipObjectsRaw &&
+            typeof clipObjectsRaw === 'object' &&
+            !Array.isArray(clipObjectsRaw)
+          ) {
+            for (const [cid, oid] of Object.entries(clipObjectsRaw as Record<string, unknown>)) {
+              if (oid === objectId) boundClipIds.add(cid);
+            }
+          }
+          if (objectId.startsWith('media-controller-')) {
+            boundClipIds.add(objectId.slice('media-controller-'.length));
+          }
+          const rootComp =
+            head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
+          for (const tr of rootComp?.tracks ?? []) {
+            for (const c of tr.clips) {
+              if (boundClipIds.has(c.id) || c.id === objectId) {
+                clipStartUs = c.startUs;
+                break;
+              }
+            }
+            if (clipStartUs !== undefined) break;
+          }
+        }
+        if (clipStartUs === undefined) {
+          throw new CommandFailure(
+            'EDIT_MOTION_TARGET_MISSING',
+            `Motion keyframe with timeDomain "${rawTimeDomain}" could not find a bound timeline clip for "${objectId}".`,
+            2,
+          );
+        }
+        resolvedTimeUs = clipStartUs + rawTimeUs;
+      }
       const propId = operation.binding.propertyId;
-      if (propId === 'opacity') {
+      if (propId === 'opacity' || isTextGradientAnimationProperty(propId)) {
         return operation.kind === 'motion.setKeyframe'
           ? compileEdit(
               head,
               {
                 kind: 'motion.setKeyframe',
                 objectId,
-                propertyId: 'opacity',
-                timeUs: operation.key.timeUs,
+                propertyId: propId,
+                timeUs: resolvedTimeUs,
                 value: operation.key.value,
+                interpolation: operation.key.interpolation,
+                ...(operation.key.bezier === undefined ? {} : { bezier: operation.key.bezier }),
               },
               requestKey,
             )
@@ -1800,8 +2192,8 @@ export function compileMcpEditorOperation(
               {
                 kind: 'motion.removeKeyframe',
                 objectId,
-                propertyId: 'opacity',
-                timeUs: operation.timeUs,
+                propertyId: propId,
+                timeUs: resolvedTimeUs,
               },
               requestKey,
             );
@@ -1809,8 +2201,14 @@ export function compileMcpEditorOperation(
       if (isVisualTransformAnimationProperty(propId)) {
         const keySpec =
           operation.kind === 'motion.setKeyframe'
-            ? { kind: 'set' as const, timeUs: operation.key.timeUs, value: operation.key.value }
-            : { kind: 'remove' as const, timeUs: operation.timeUs };
+            ? {
+                kind: 'set' as const,
+                timeUs: resolvedTimeUs,
+                value: operation.key.value,
+                interpolation: operation.key.interpolation,
+                ...(operation.key.bezier === undefined ? {} : { bezier: operation.key.bezier }),
+              }
+            : { kind: 'remove' as const, timeUs: resolvedTimeUs };
         const compiled = withTransformAnimationErrors(() =>
           compileVisualTransformAnimationEdit(head.bundle.visual, objectId, propId, keySpec),
         );
@@ -1820,15 +2218,17 @@ export function compileMcpEditorOperation(
                 kind: 'motion.setKeyframe',
                 objectId,
                 propertyId: propId,
-                timeUs: operation.key.timeUs,
+                timeUs: resolvedTimeUs,
                 value: operation.key.value,
+                interpolation: operation.key.interpolation,
+                ...(operation.key.bezier === undefined ? {} : { bezier: operation.key.bezier }),
                 transformAuthority: compiled.authority,
               }
             : {
                 kind: 'motion.removeKeyframe',
                 objectId,
                 propertyId: propId,
-                timeUs: operation.timeUs,
+                timeUs: resolvedTimeUs,
                 transformAuthority: compiled.authority,
               };
         return compileEdit(head, editOp, requestKey, TRANSFORM_KEYFRAME_POLICY);
@@ -2446,6 +2846,11 @@ function compileEditOperation(
         'Transform authority does not match this motion operation.',
         2,
       );
+    if (isTextGradientAnimationProperty(operation.propertyId)) {
+      return operation.kind === 'motion.setKeyframe'
+        ? compileTextGradientKeyframe(head, operation)
+        : compileTextGradientKeyframeRemoval(head, operation);
+    }
     return operation.kind === 'motion.setKeyframe'
       ? compileOpacityKeyframe(head, operation)
       : compileOpacityKeyframeRemoval(head, operation, policyDigest);
@@ -2645,6 +3050,10 @@ function compileEditOperation(
     return compileTimelineRemove(head, operation);
   }
 
+  if (operation.kind === 'visualObject.remove') {
+    return compileVisualObjectRemove(head, operation);
+  }
+
   if (operation.kind === 'timeline.setClipRate') return compileTimelineRate(head, operation);
   if (operation.kind === 'timeline.toggleClipReverse')
     return compileTimelineReverse(head, operation);
@@ -2738,13 +3147,37 @@ function compileEditOperation(
         'The saved root timeline is unavailable.',
         2,
       );
-    const deck = (visual.timelineTrackDeck?.rows ?? [])
-      .filter(({ compositionId }) => compositionId === operation.compositionId)
-      .map(({ trackId: id, order }) => ({ id, order }));
+    const deckRows = (visual.timelineTrackDeck?.rows ?? []).filter(
+      ({ compositionId }) => compositionId === operation.compositionId,
+    );
+    const deck = deckRows.map(({ trackId: id, order, family }) => ({ id, order, family }));
     const existing = [...composition.tracks, ...creative.tracks, ...deck];
     if (existing.some(({ id }) => id === operation.trackId))
       throw new CommandFailure('EDIT_TRACK_ID_COLLISION', 'Choose an unused track ID.', 2);
-    const order = existing.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+    const knownAudioIds = new Set<string>();
+    for (const track of composition.tracks) {
+      if (track.family === 'audio' || (track.kind as string) === 'audio')
+        knownAudioIds.add(track.id);
+    }
+    for (const track of creative.tracks) {
+      if (track.family === 'audio' || (track.kind as string) === 'audio')
+        knownAudioIds.add(track.id);
+    }
+    for (const row of deckRows) {
+      if (row.family === 'audio') knownAudioIds.add(row.trackId);
+    }
+    const isAudioEntry = (entry: {
+      readonly id: string;
+      readonly family?: string;
+      readonly kind?: string;
+    }): boolean =>
+      entry.family === 'audio' || entry.kind === 'audio' || knownAudioIds.has(entry.id);
+    const order =
+      existing.reduce((highest, track) => {
+        const entryIsAudio = isAudioEntry(track);
+        if (operation.family === 'audio' ? !entryIsAudio : entryIsAudio) return highest;
+        return Math.max(highest, track.order);
+      }, -1) + 1;
     if (!Number.isSafeInteger(order))
       throw new CommandFailure(
         'EDIT_TRACK_DECK_MISMATCH',
@@ -3521,7 +3954,15 @@ function compileTransformKeyframe(
       operation.objectId,
       property,
       operation.kind === 'motion.setKeyframe'
-        ? { kind: 'set', timeUs: operation.timeUs, value: operation.value }
+        ? {
+            kind: 'set',
+            timeUs: operation.timeUs,
+            value: operation.value,
+            ...(operation.interpolation === undefined
+              ? {}
+              : { interpolation: operation.interpolation }),
+            ...(operation.bezier === undefined ? {} : { bezier: operation.bezier }),
+          }
         : { kind: 'remove', timeUs: operation.timeUs },
     );
     if (
@@ -3590,11 +4031,18 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
   const existingKey = currentCurve?.keyframes.find(
     (keyframe) => keyframe.timeUs === operation.timeUs,
   );
+  const resolvedInterpolation =
+    operation.interpolation ?? existingKey?.interpolation ?? ('linear' as const);
+  const resolvedBezier =
+    operation.bezier ??
+    (operation.interpolation === undefined || operation.interpolation === existingKey?.interpolation
+      ? existingKey?.bezier
+      : undefined);
   const keyframe = {
     timeUs: operation.timeUs,
     value: operation.value,
-    interpolation: existingKey?.interpolation ?? ('linear' as const),
-    ...(existingKey?.bezier === undefined ? {} : { bezier: existingKey.bezier }),
+    interpolation: resolvedInterpolation,
+    ...(resolvedBezier === undefined ? {} : { bezier: resolvedBezier }),
   };
   const hasExistingAnimation = current !== undefined || legacy !== undefined;
   const command = !hasExistingAnimation
@@ -3720,6 +4168,189 @@ function compileOpacityKeyframeRemoval(
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
       error instanceof Error ? error.message : 'The opacity keyframe could not be removed safely.',
+      2,
+    );
+  }
+}
+
+function compileTextGradientKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
+  const visual = head.bundle.visual;
+  const object = keyframeTargetObject(head, operation.objectId);
+  if (object.kind !== 'text') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `Property "${operation.propertyId}" is only supported on text visual objects.`,
+      2,
+    );
+  }
+  const propId = operation.propertyId;
+  if (!isTextGradientAnimationProperty(propId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `Unsupported text gradient property "${propId}".`,
+      2,
+    );
+  }
+  const maxAbs = propId === 'text.gradientAngleDeg' ? 3600 : 1000;
+  if (
+    !Number.isInteger(operation.timeUs) ||
+    operation.timeUs < 0 ||
+    operation.timeUs > 86_400_000_000 ||
+    !Number.isFinite(operation.value) ||
+    Math.abs(operation.value) > maxAbs
+  ) {
+    throw new CommandFailure(
+      'EDIT_MOTION_RANGE_INVALID',
+      `${propId} keyframes require a time from 0 to 86400 seconds and a value within [-${maxAbs}, ${maxAbs}].`,
+      2,
+    );
+  }
+  const binding: PropertyBindingV2 = {
+    ownerKind: 'visual-object',
+    ownerId: operation.objectId,
+    propertyId: propId,
+    timeDomain: 'composition',
+  };
+  const normalized = normalizePropertyAnimations(visual.propertyAnimations);
+  if (normalized.diagnostics.length > 0) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The project contains malformed property animation data that this edit cannot safely rewrite.',
+      2,
+    );
+  }
+  const key = canonicalBindingKey(binding);
+  const current = normalized.animations[key];
+  const valueKind: 'scalar' | 'angle' =
+    current?.value.kind === 'angle'
+      ? 'angle'
+      : current?.value.kind === 'scalar'
+        ? 'scalar'
+        : propId === 'text.gradientAngleDeg'
+          ? 'angle'
+          : 'scalar';
+  if (current !== undefined && current.value.kind !== 'scalar' && current.value.kind !== 'angle') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `The existing ${propId} animation is not a numeric curve.`,
+      2,
+    );
+  }
+  const existingKey =
+    current !== undefined && (current.value.kind === 'scalar' || current.value.kind === 'angle')
+      ? current.value.curve.keyframes.find((keyframe) => keyframe.timeUs === operation.timeUs)
+      : undefined;
+  const resolvedInterpolation =
+    operation.interpolation ?? existingKey?.interpolation ?? ('linear' as const);
+  const resolvedBezier =
+    operation.bezier ??
+    (operation.interpolation === undefined || operation.interpolation === existingKey?.interpolation
+      ? existingKey?.bezier
+      : undefined);
+  const keyframe = {
+    timeUs: operation.timeUs,
+    value: operation.value,
+    interpolation: resolvedInterpolation,
+    ...(resolvedBezier === undefined ? {} : { bezier: resolvedBezier }),
+  };
+  const command =
+    current === undefined
+      ? {
+          type: 'propertyAnimation.replace' as const,
+          payload: {
+            binding,
+            value: {
+              kind: valueKind,
+              curve: { keyframes: [keyframe] },
+            },
+          },
+        }
+      : {
+          type: 'propertyAnimation.setKey' as const,
+          payload: {
+            binding,
+            key: {
+              kind: valueKind,
+              keyframe,
+            },
+          },
+        };
+  try {
+    const result = applyPropertyAnimationCommand(visual, command);
+    return { ...head.bundle, visual: result.project };
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error
+        ? error.message
+        : `The ${propId} animation could not be updated safely.`,
+      2,
+    );
+  }
+}
+
+function compileTextGradientKeyframeRemoval(
+  head: ProjectHead,
+  operation: MotionRemoveKeyframeOperation,
+) {
+  const propId = operation.propertyId;
+  if (!isTextGradientAnimationProperty(propId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      `Unsupported text gradient property "${propId}".`,
+      2,
+    );
+  }
+  if (
+    !Number.isInteger(operation.timeUs) ||
+    operation.timeUs < 0 ||
+    operation.timeUs > 86_400_000_000
+  ) {
+    throw new CommandFailure(
+      'EDIT_MOTION_RANGE_INVALID',
+      `${propId} keyframes require a time from 0 to 86400 seconds.`,
+      2,
+    );
+  }
+  const visual = head.bundle.visual;
+  const binding: PropertyBindingV2 = {
+    ownerKind: 'visual-object',
+    ownerId: operation.objectId,
+    propertyId: propId,
+    timeDomain: 'composition',
+  };
+  const normalized = normalizePropertyAnimations(visual.propertyAnimations);
+  if (normalized.diagnostics.length > 0) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The project contains malformed property animation data that this edit cannot safely rewrite.',
+      2,
+    );
+  }
+  const current = normalized.animations[canonicalBindingKey(binding)];
+  const curve =
+    current !== undefined && (current.value.kind === 'scalar' || current.value.kind === 'angle')
+      ? current.value.curve
+      : undefined;
+  if (!curve?.keyframes.some((keyframe) => keyframe.timeUs === operation.timeUs)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_KEYFRAME_NOT_FOUND',
+      `No ${propId} keyframe exists at the requested exact time.`,
+      2,
+    );
+  }
+  try {
+    const result = applyPropertyAnimationCommand(visual, {
+      type: 'propertyAnimation.removeKey',
+      payload: { binding, timeUs: operation.timeUs },
+    });
+    return { ...head.bundle, visual: result.project };
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error
+        ? error.message
+        : `The ${propId} keyframe could not be removed safely.`,
       2,
     );
   }
@@ -4965,13 +5596,32 @@ export function compileTimelineRemove(
   if (source.kind !== 'video' || (visualSource !== undefined && visualSource.kind !== 'video'))
     throw new CommandFailure(
       'EDIT_REMOVE_UNSUPPORTED',
-      'Only ordinary asset clips can be removed by this CLI operation.',
+      'Only ordinary asset, text, scene3d, or html-scene clips can be removed by this CLI operation.',
       2,
     );
-  const asset = head.bundle.visual.assets[source.assetId];
+  const visual = head.bundle.visual;
+  const originalClipObjects = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
+  const clipObjects = stringRecord(originalClipObjects);
+  const elementKinds = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']) ?? {};
+  const attachedObjectId = clipObjects[operation.clipId];
+  const attachedObject =
+    attachedObjectId !== undefined ? visual.visualObjects[attachedObjectId] : undefined;
+  const asset = visual.assets[source.assetId];
+  const clipElementKind = elementKinds[operation.clipId];
+  const isScene3dClip =
+    clipElementKind === 'scene3d' || Object.hasOwn(visual.sceneClips ?? {}, operation.clipId);
+  const isTextClip =
+    clipElementKind === 'text' || (asset === undefined && attachedObject?.kind === 'text');
+  const isHtmlSceneClip =
+    clipElementKind === 'html-scene' ||
+    ((asset === undefined || asset.kind === 'other') && attachedObject?.kind === 'html-scene');
+  const isObjectBackedClip = isScene3dClip || isTextClip || isHtmlSceneClip;
   if (
-    asset === undefined ||
-    (timelineFamily === 'audio' ? asset.kind !== 'audio' : !['video', 'image'].includes(asset.kind))
+    !isObjectBackedClip &&
+    (asset === undefined ||
+      (timelineFamily === 'audio'
+        ? asset.kind !== 'audio'
+        : !['video', 'image'].includes(asset.kind)))
   )
     throw new CommandFailure(
       'EDIT_REMOVE_MEDIA_MISMATCH',
@@ -5007,16 +5657,10 @@ export function compileTimelineRemove(
   );
   const sharedClipId = timelineMatches.length > 1 || visualMatches.length > 1;
 
-  const visual = head.bundle.visual;
-  const originalClipObjects = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
-  const clipObjects = stringRecord(originalClipObjects);
-  const elementKinds = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']) ?? {};
-  const isScene3dClip =
-    elementKinds[operation.clipId] === 'scene3d' &&
-    Object.hasOwn(visual.sceneClips ?? {}, operation.clipId);
   const sourceItems = normalized.items.filter((item) => item.id === operation.clipId);
   const item = sourceItems[0];
   const validStandardBinding =
+    !isObjectBackedClip &&
     item !== undefined &&
     (item.elementKind === (timelineFamily === 'audio' ? 'audio' : 'video') ||
       (timelineFamily !== 'audio' &&
@@ -5029,48 +5673,70 @@ export function compileTimelineRemove(
     item !== undefined &&
     item.elementKind === 'scene3d' &&
     item.source.kind === 'object' &&
-    item.source.id === clipObjects[operation.clipId];
+    item.source.id === attachedObjectId;
+  const validTextOrHtmlBinding =
+    (isTextClip || isHtmlSceneClip) &&
+    item !== undefined &&
+    (item.elementKind === 'text' || item.elementKind === 'html-scene') &&
+    ((item.source.kind === 'object' && item.source.id === attachedObjectId) ||
+      (item.source.kind === 'asset' && item.source.id === source.assetId));
   if (
-    sourceItems.length !== 1 ||
-    item?.compositionId !== operation.compositionId ||
-    item.trackId !== operation.trackId ||
-    item.startUs !== source.startUs ||
-    item.durationUs !== source.durationUs ||
-    (!validStandardBinding && !validScene3dBinding) ||
-    item.sourceInUs !== source.sourceInUs
+    !isObjectBackedClip &&
+    (sourceItems.length !== 1 ||
+      item?.compositionId !== operation.compositionId ||
+      item.trackId !== operation.trackId ||
+      item.startUs !== source.startUs ||
+      item.durationUs !== source.durationUs ||
+      !validStandardBinding ||
+      item.sourceInUs !== source.sourceInUs)
   )
     throw new CommandFailure(
       'EDIT_REMOVE_SCOPE_MISMATCH',
       'The target clip does not have one exact render-project timeline binding.',
       2,
     );
-  const generatedControllerId = isScene3dClip
-    ? (clipObjects[operation.clipId] ?? `media-controller-${operation.clipId}`)
+  if (
+    isObjectBackedClip &&
+    sourceItems.length > 0 &&
+    (sourceItems.length !== 1 ||
+      item?.compositionId !== operation.compositionId ||
+      item.trackId !== operation.trackId ||
+      item.startUs !== source.startUs ||
+      item.durationUs !== source.durationUs ||
+      (!validScene3dBinding && !validTextOrHtmlBinding))
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_SCOPE_MISMATCH',
+      'The target clip does not have one exact render-project timeline binding.',
+      2,
+    );
+  const generatedControllerId = isObjectBackedClip
+    ? (attachedObjectId ?? `media-controller-${operation.clipId}`)
     : `media-controller-${operation.clipId}`;
-  const attachedObjectId = clipObjects[operation.clipId];
   const generatedController = visual.visualObjects[generatedControllerId];
   const controllerKeys = generatedController === undefined ? [] : Object.keys(generatedController);
   const transformKeys =
     generatedController === undefined ? [] : Object.keys(generatedController.transform);
-  const isGeneratedController =
-    attachedObjectId === generatedControllerId &&
-    generatedController?.id === generatedControllerId &&
-    generatedController.assetId === source.assetId &&
-    generatedController.kind === (isScene3dClip || asset.kind === 'image' ? 'image' : 'null') &&
-    controllerKeys.every((key) => ['id', 'kind', 'assetId', 'transform'].includes(key)) &&
-    transformKeys.every((key) =>
-      [
-        'x',
-        'y',
-        'scaleX',
-        'scaleY',
-        'rotationDeg',
-        'opacity',
-        'crop',
-        'anchorX',
-        'anchorY',
-      ].includes(key),
-    );
+  const isGeneratedController = isObjectBackedClip
+    ? attachedObjectId !== undefined && generatedController !== undefined
+    : attachedObjectId === generatedControllerId &&
+      generatedController?.id === generatedControllerId &&
+      generatedController.assetId === source.assetId &&
+      generatedController.kind === (asset?.kind === 'image' ? 'image' : 'null') &&
+      controllerKeys.every((key) => ['id', 'kind', 'assetId', 'transform'].includes(key)) &&
+      transformKeys.every((key) =>
+        [
+          'x',
+          'y',
+          'scaleX',
+          'scaleY',
+          'rotationDeg',
+          'opacity',
+          'crop',
+          'anchorX',
+          'anchorY',
+        ].includes(key),
+      );
   const hasControllerReference =
     Object.values(visual.visualObjects).some(
       (object) => object.id !== generatedControllerId && object.parentId === generatedControllerId,
@@ -5081,6 +5747,7 @@ export function compileTimelineRemove(
     normalized.items.some(
       (entry) =>
         entry.id !== operation.clipId &&
+        !entry.id.startsWith(`${operation.clipId}:object:`) &&
         (entry.source.kind === 'object' || entry.source.kind === 'controller') &&
         entry.source.id === generatedControllerId,
     ) ||
@@ -5102,11 +5769,13 @@ export function compileTimelineRemove(
       Object.values(look.entityBindings).some((id) => removedEntities.has(id)) ||
       look.createdEntityIds.some((id) => removedEntities.has(id)),
   );
-  const hasAnimation = Object.values(visual.propertyAnimations ?? {}).some(
-    (animation) =>
-      animation.binding.ownerId === operation.clipId ||
-      (isGeneratedController && animation.binding.ownerId === generatedControllerId),
-  );
+  const hasAnimation =
+    !isObjectBackedClip &&
+    Object.values(visual.propertyAnimations ?? {}).some(
+      (animation) =>
+        animation.binding.ownerId === operation.clipId ||
+        (isGeneratedController && animation.binding.ownerId === generatedControllerId),
+    );
   const hasTransition = (visual.transitions ?? []).some(
     (transition) =>
       transition.trackId === operation.trackId &&
@@ -5119,12 +5788,14 @@ export function compileTimelineRemove(
     stringRecord(visual.pluginData['joy.effectLayerTargets']),
   ).includes(operation.clipId);
   const hasAttachedObject = Object.hasOwn(clipObjects, operation.clipId);
-  const hasAuxiliaryBinding = normalized.items.some(
-    (binding) =>
-      binding.compositionId === operation.compositionId &&
-      binding.trackId === operation.trackId &&
-      binding.id.startsWith(`${operation.clipId}:object:`),
-  );
+  const hasAuxiliaryBinding =
+    !isObjectBackedClip &&
+    normalized.items.some(
+      (binding) =>
+        binding.compositionId === operation.compositionId &&
+        binding.trackId === operation.trackId &&
+        binding.id.startsWith(`${operation.clipId}:object:`),
+    );
   const hasSharedMetadata =
     Object.hasOwn(visual.audio?.clips ?? {}, operation.clipId) ||
     Object.hasOwn(visual.clipColorGrades ?? {}, operation.clipId) ||
@@ -5136,7 +5807,7 @@ export function compileTimelineRemove(
     hasAudioEffect ||
     hasEffectLayer ||
     hasLookReference ||
-    (hasAttachedObject && !isGeneratedController) ||
+    (hasAttachedObject && !isGeneratedController && !isObjectBackedClip) ||
     (isGeneratedController && hasControllerReference) ||
     hasAuxiliaryBinding ||
     (sharedClipId && hasSharedMetadata)
@@ -5265,7 +5936,18 @@ export function compileTimelineRemove(
     ]),
   );
   const itemsWithoutTarget = normalized.items
-    .filter((binding) => binding.id !== operation.clipId)
+    .filter((binding) => {
+      if (binding.id === operation.clipId) return false;
+      if (isObjectBackedClip && binding.id.startsWith(`${operation.clipId}:object:`)) return false;
+      if (
+        isGeneratedController &&
+        (binding.source.kind === 'object' || binding.source.kind === 'controller') &&
+        binding.source.id === generatedControllerId
+      ) {
+        return false;
+      }
+      return true;
+    })
     .map((binding) => {
       const startUs =
         binding.compositionId === operation.compositionId && binding.trackId === operation.trackId
@@ -5288,7 +5970,7 @@ export function compileTimelineRemove(
   const pluginData = { ...visual.pluginData };
   if (Object.hasOwn(elementKinds, operation.clipId))
     pluginData['joy.timelineElementKinds'] = remainingElementKinds;
-  if (isGeneratedController && originalClipObjects !== undefined) {
+  if ((isGeneratedController || isObjectBackedClip) && originalClipObjects !== undefined) {
     const { [operation.clipId]: _removedClipObject, ...remainingClipObjects } = originalClipObjects;
     pluginData['joy.clipObjects'] = remainingClipObjects;
   }
@@ -5297,6 +5979,14 @@ export function compileTimelineRemove(
         Object.entries(visual.visualObjects).filter(([id]) => id !== generatedControllerId),
       )
     : visual.visualObjects;
+  const remainingPropertyAnimations =
+    visual.propertyAnimations === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(visual.propertyAnimations).filter(
+            ([, animation]) => !removedEntities.has(animation.binding.ownerId),
+          ),
+        );
   const audio =
     visual.audio === undefined
       ? undefined
@@ -5328,8 +6018,167 @@ export function compileTimelineRemove(
       visualObjects,
       universalTimeline: { ...normalized, items },
       pluginData,
+      ...(remainingPropertyAnimations === undefined
+        ? {}
+        : { propertyAnimations: remainingPropertyAnimations }),
       ...(audio === undefined ? {} : { audio }),
       ...(remainingColorGrades === undefined ? {} : { clipColorGrades: remainingColorGrades }),
+      ...(remainingSceneClips === undefined ? {} : { sceneClips: remainingSceneClips }),
+    },
+  };
+}
+
+export function compileVisualObjectRemove(
+  head: ProjectHead,
+  operation: VisualObjectRemoveOperation,
+): ProjectDocumentBundle {
+  const visual = head.bundle.visual;
+  const targetObject = visual.visualObjects[operation.objectId];
+  if (targetObject === undefined) {
+    throw new CommandFailure(
+      'EDIT_OBJECT_NOT_FOUND',
+      `Visual object "${operation.objectId}" was not found.`,
+      2,
+    );
+  }
+  const originalClipObjects = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
+  const clipObjects = stringRecord(originalClipObjects);
+  const elementKinds = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']) ?? {};
+
+  const detachedClipIds: string[] = [];
+  const objectBackedClipIdsToRemove = new Set<string>();
+  for (const [cid, oid] of Object.entries(clipObjects)) {
+    if (oid === operation.objectId) {
+      detachedClipIds.push(cid);
+      const kind = elementKinds[cid];
+      if (
+        kind === 'html-scene' ||
+        kind === 'text' ||
+        kind === 'scene3d' ||
+        targetObject.kind === 'html-scene' ||
+        targetObject.kind === 'text'
+      ) {
+        objectBackedClipIdsToRemove.add(cid);
+      }
+    }
+  }
+
+  // Verify no clip being removed sits on a locked track.
+  const timelineCommands: SpikeCommand[] = [];
+  for (const comp of Object.values(head.bundle.timeline.compositions)) {
+    const visualComp = visual.compositions[comp.id];
+    for (const track of comp.tracks) {
+      const hasRemovedClip = track.clips.some((clip) => objectBackedClipIdsToRemove.has(clip.id));
+      if (!hasRemovedClip) continue;
+      const visualTrack = visualComp?.tracks.find((candidate) => candidate.id === track.id);
+      const deckLocked = (visual.timelineTrackDeck?.rows ?? []).some(
+        (row) => row.compositionId === comp.id && row.trackId === track.id && row.locked === true,
+      );
+      if (track.locked === true || visualTrack?.locked === true || deckLocked) {
+        throw new CommandFailure(
+          'EDIT_TRACK_LOCKED',
+          `Unlock track "${track.id}" before removing visual object "${operation.objectId}".`,
+          2,
+        );
+      }
+      for (const clip of track.clips) {
+        if (objectBackedClipIdsToRemove.has(clip.id)) {
+          timelineCommands.push({
+            type: 'timeline.removeClip',
+            payload: {
+              compositionId: comp.id,
+              trackId: track.id,
+              clipId: clip.id,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  const timeline =
+    timelineCommands.length > 0
+      ? applyEditTransaction(head, `Remove visual object ${operation.objectId}`, timelineCommands)
+      : head.bundle.timeline;
+
+  const compositions =
+    objectBackedClipIdsToRemove.size > 0
+      ? Object.fromEntries(
+          Object.entries(visual.compositions).map(([compositionId, composition]) => [
+            compositionId,
+            {
+              ...composition,
+              tracks: composition.tracks.map((track) => ({
+                ...track,
+                clips: track.clips.filter((clip) => !objectBackedClipIdsToRemove.has(clip.id)),
+              })),
+            },
+          ]),
+        )
+      : visual.compositions;
+
+  const visualObjects = Object.fromEntries(
+    Object.entries(visual.visualObjects).filter(([id]) => id !== operation.objectId),
+  );
+
+  const pluginData = { ...visual.pluginData };
+  if (originalClipObjects !== undefined && detachedClipIds.length > 0) {
+    const remainingClipObjects = Object.fromEntries(
+      Object.entries(originalClipObjects).filter(([cid]) => !detachedClipIds.includes(cid)),
+    );
+    pluginData['joy.clipObjects'] = remainingClipObjects;
+  }
+  if (objectBackedClipIdsToRemove.size > 0 && Object.keys(elementKinds).length > 0) {
+    const remainingElementKinds = Object.fromEntries(
+      Object.entries(elementKinds).filter(([cid]) => !objectBackedClipIdsToRemove.has(cid)),
+    );
+    pluginData['joy.timelineElementKinds'] = remainingElementKinds;
+  }
+
+  const normalized = normalizeUniversalTimeline(visual).document;
+  const keptItems = normalized.items.filter((item) => {
+    const matchesObject =
+      (item.source.kind === 'object' || item.source.kind === 'controller') &&
+      item.source.id === operation.objectId;
+    const baseClipId = item.id.split(':object:')[0] ?? '';
+    return (
+      !matchesObject &&
+      !objectBackedClipIdsToRemove.has(item.id) &&
+      !objectBackedClipIdsToRemove.has(baseClipId)
+    );
+  });
+
+  const removedOwners = new Set<string>([operation.objectId, ...objectBackedClipIdsToRemove]);
+  const remainingPropertyAnimations =
+    visual.propertyAnimations === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(visual.propertyAnimations).filter(
+            ([, animation]) => !removedOwners.has(animation.binding.ownerId),
+          ),
+        );
+
+  const remainingSceneClips =
+    visual.sceneClips === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(visual.sceneClips).filter(
+            ([clipId]) => !objectBackedClipIdsToRemove.has(clipId),
+          ),
+        );
+
+  return {
+    ...head.bundle,
+    timeline,
+    visual: {
+      ...visual,
+      compositions,
+      visualObjects,
+      universalTimeline: { ...normalized, items: keptItems },
+      pluginData,
+      ...(remainingPropertyAnimations === undefined
+        ? {}
+        : { propertyAnimations: remainingPropertyAnimations }),
       ...(remainingSceneClips === undefined ? {} : { sceneClips: remainingSceneClips }),
     },
   };
@@ -7532,6 +8381,7 @@ function assertClipAppearanceArguments(kind: string | undefined, flags: CliFlags
     'json',
     'machine',
     'apply',
+    ...(flags.machine !== undefined ? (['timeoutMs'] as const) : []),
   ];
   if (
     Object.entries(flags).some(
@@ -8067,7 +8917,9 @@ function parseOperation(
     if (
       args.length === 2 &&
       isSafeIdentifier(objectId) &&
-      (flags.property === 'opacity' || isVisualTransformAnimationProperty(flags.property)) &&
+      (flags.property === 'opacity' ||
+        isTextGradientAnimationProperty(flags.property) ||
+        isVisualTransformAnimationProperty(flags.property)) &&
       timeUs !== undefined
     )
       return {
@@ -8080,7 +8932,7 @@ function parseOperation(
           : {}),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity|x|y|scaleX|scaleY|rotationDeg --at <0..86400-seconds> --project <catalog-id>.',
+      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity|x|y|scaleX|scaleY|rotationDeg|text.gradientPhase|text.gradientAngleDeg --at <0..86400-seconds> --project <catalog-id>.',
     );
   }
   if (kind === 'text.setContent') {
@@ -8096,27 +8948,60 @@ function parseOperation(
       ? head.bundle.visual.visualObjects[objectId]
       : undefined;
     const color = flags.color;
+    const fontFamily = flags.fontFamily;
+    const fontWeight = flags.fontWeight;
+    const maxWidthPx = flags.maxWidth;
+    const accentWord = flags.accentWord;
+    const accentColor = flags.accentColor;
+    const shadow = parseTextShadowFlag(flags.textShadow);
+    const highlightSpans = parseHighlightSpansFlag(flags.highlightSpans);
+    const xPx = flags.xPx;
+    const yPx = flags.yPx;
+    const hasAnyControl =
+      flags.fontSize !== undefined ||
+      color !== undefined ||
+      fontFamily !== undefined ||
+      fontWeight !== undefined ||
+      maxWidthPx !== undefined ||
+      shadow !== undefined ||
+      accentWord !== undefined ||
+      accentColor !== undefined ||
+      highlightSpans !== undefined ||
+      xPx !== undefined ||
+      yPx !== undefined;
     if (
       args.length === 3 &&
       typeof objectId === 'string' &&
       object?.kind === 'text' &&
-      (flags.fontSize !== undefined || color !== undefined) &&
-      (color === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(color))
+      hasAnyControl &&
+      (color === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(color)) &&
+      (accentColor === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(accentColor))
     )
       return {
         kind,
         objectId,
         ...(flags.fontSize === undefined ? {} : { fontSizePx: flags.fontSize }),
         ...(color === undefined ? {} : { color }),
+        ...(fontFamily === undefined ? {} : { fontFamily }),
+        ...(fontWeight === undefined ? {} : { fontWeight }),
+        ...(maxWidthPx === undefined ? {} : { maxWidthPx }),
+        ...(shadow === undefined ? {} : { shadow }),
+        ...(accentWord === undefined ? {} : { accentWord }),
+        ...(accentColor === undefined ? {} : { accentColor }),
+        ...(highlightSpans === undefined ? {} : { highlightSpans }),
+        ...(xPx === undefined ? {} : { xPx }),
+        ...(yPx === undefined ? {} : { yPx }),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] --project <catalog-id>.',
+      'Usage: joy-media edit prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--font-family <name>] [--font-weight <100..900>] [--max-width <16..8192>] [--text-shadow <JSON|none>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] [--x-px <px>] [--y-px <px>] --project <catalog-id>.',
     );
   }
   if (kind === 'text.insertTemplate') {
     const startUs = secondsToMicroseconds(flags.start);
     const durationUs = secondsToMicroseconds(flags.duration);
     const placementPreset = flags.preset ?? 'center';
+    const shadow = parseTextShadowFlag(flags.textShadow);
+    const highlightSpans = parseHighlightSpansFlag(flags.highlightSpans);
     if (
       args.length === 4 &&
       isSafeIdentifier(args[2]) &&
@@ -8125,7 +9010,11 @@ function parseOperation(
       args[3].length <= 500 &&
       startUs !== undefined &&
       durationUs !== undefined &&
-      ['center', 'top', 'bottom', 'lower-third'].includes(placementPreset)
+      ['center', 'top', 'upper', 'bottom', 'lower-third'].includes(placementPreset) &&
+      (flags.color === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(flags.color)) &&
+      (flags.accentColor === undefined ||
+        /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(flags.accentColor)) &&
+      shadow !== null
     )
       return {
         kind,
@@ -8134,9 +9023,20 @@ function parseOperation(
         startUs,
         durationUs,
         placementPreset: placementPreset as TextInsertTemplateOperation['placementPreset'],
+        ...(flags.fontFamily === undefined ? {} : { fontFamily: flags.fontFamily }),
+        ...(flags.fontWeight === undefined ? {} : { fontWeight: flags.fontWeight }),
+        ...(flags.fontSize === undefined ? {} : { fontSizePx: flags.fontSize }),
+        ...(flags.color === undefined ? {} : { color: flags.color }),
+        ...(flags.maxWidth === undefined ? {} : { maxWidthPx: flags.maxWidth }),
+        ...(shadow === undefined ? {} : { shadow }),
+        ...(flags.accentWord === undefined ? {} : { accentWord: flags.accentWord }),
+        ...(flags.accentColor === undefined ? {} : { accentColor: flags.accentColor }),
+        ...(highlightSpans === undefined ? {} : { highlightSpans }),
+        ...(flags.xPx === undefined ? {} : { xPx: flags.xPx }),
+        ...(flags.yPx === undefined ? {} : { yPx: flags.yPx }),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|bottom|lower-third] --project <catalog-id>.',
+      'Usage: joy-media edit prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|upper|bottom|lower-third] [--x-px <px>] [--y-px <px>] [--font-family <name>] [--font-weight <100..900>] [--font-size <8..512>] [--color <#RGB|#RRGGBB>] [--max-width <16..8192>] [--text-shadow <JSON>] [--accent-word <word>] [--accent-color <#RGB|#RRGGBB>] [--highlight-spans <JSON>] --project <catalog-id>.',
     );
   }
   if (kind === 'timeline.splitClip') {
@@ -8172,6 +9072,14 @@ function parseOperation(
       return { kind, ...target, ripple: flags.ripple === true };
     throw usageFailure(
       'Usage: joy-media edit prepare timeline.removeClip --clip <clip-id> --track <track-id> [--ripple] --project <catalog-id>.',
+    );
+  }
+  if (kind === 'visualObject.remove') {
+    if (args.length === 2 && isSafeIdentifier(flags.object)) {
+      return { kind, objectId: flags.object };
+    }
+    throw usageFailure(
+      'Usage: joy-media edit prepare visualObject.remove --object <object-id> --project <catalog-id>.',
     );
   }
   if (kind === 'timeline.duplicateClip') {
@@ -8872,13 +9780,14 @@ function operationFromPlan(
     Object.keys(value).length === 5 &&
     value.kind === 'motion.setKeyframe' &&
     isSafeIdentifier(value.objectId) &&
-    value.propertyId === 'opacity' &&
+    (value.propertyId === 'opacity' || isTextGradientAnimationProperty(value.propertyId)) &&
     isNonNegativeInteger(value.timeUs) &&
     value.timeUs <= 86_400_000_000 &&
     typeof value.value === 'number' &&
     Number.isFinite(value.value) &&
-    value.value >= 0 &&
-    value.value <= 1
+    (value.propertyId === 'opacity'
+      ? value.value >= 0 && value.value <= 1
+      : Math.abs(value.value) <= (value.propertyId === 'text.gradientAngleDeg' ? 3600 : 1000))
   )
     return {
       kind: value.kind,
@@ -8892,7 +9801,7 @@ function operationFromPlan(
     Object.keys(value).length === 4 &&
     value.kind === 'motion.removeKeyframe' &&
     isSafeIdentifier(value.objectId) &&
-    value.propertyId === 'opacity' &&
+    (value.propertyId === 'opacity' || isTextGradientAnimationProperty(value.propertyId)) &&
     isNonNegativeInteger(value.timeUs) &&
     value.timeUs <= 86_400_000_000
   )
@@ -8913,26 +9822,206 @@ function operationFromPlan(
         value.fontSizePx <= 512)) &&
     (value.color === undefined ||
       (typeof value.color === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.color))) &&
-    (value.fontSizePx !== undefined || value.color !== undefined) &&
-    Object.keys(value).every((key) => ['kind', 'objectId', 'fontSizePx', 'color'].includes(key))
+    (value.fill === undefined || isValidTextFillRecord(value.fill)) &&
+    (value.fontFamily === undefined || typeof value.fontFamily === 'string') &&
+    (value.fontWeight === undefined ||
+      (typeof value.fontWeight === 'number' &&
+        Number.isInteger(value.fontWeight) &&
+        value.fontWeight >= 100 &&
+        value.fontWeight <= 900)) &&
+    (value.italic === undefined || typeof value.italic === 'boolean') &&
+    (value.maxWidthPx === undefined ||
+      (typeof value.maxWidthPx === 'number' &&
+        Number.isFinite(value.maxWidthPx) &&
+        value.maxWidthPx >= 16 &&
+        value.maxWidthPx <= 8192)) &&
+    (value.shadow === undefined ||
+      value.shadow === null ||
+      isValidTextShadowRecord(value.shadow)) &&
+    (value.accentWord === undefined || typeof value.accentWord === 'string') &&
+    (value.accentColor === undefined ||
+      (typeof value.accentColor === 'string' &&
+        /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.accentColor))) &&
+    (value.accentFontFamily === undefined || typeof value.accentFontFamily === 'string') &&
+    (value.accentItalic === undefined || typeof value.accentItalic === 'boolean') &&
+    (value.accentFontWeight === undefined ||
+      (typeof value.accentFontWeight === 'number' &&
+        Number.isInteger(value.accentFontWeight) &&
+        value.accentFontWeight >= 100 &&
+        value.accentFontWeight <= 900)) &&
+    (value.accentFontSizePx === undefined ||
+      (typeof value.accentFontSizePx === 'number' &&
+        Number.isInteger(value.accentFontSizePx) &&
+        value.accentFontSizePx >= 8 &&
+        value.accentFontSizePx <= 512)) &&
+    (value.accentFill === undefined || isValidTextFillRecord(value.accentFill)) &&
+    (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans)) &&
+    (value.xPx === undefined ||
+      (typeof value.xPx === 'number' &&
+        Number.isFinite(value.xPx) &&
+        Math.abs(value.xPx) <= 100_000)) &&
+    (value.yPx === undefined ||
+      (typeof value.yPx === 'number' &&
+        Number.isFinite(value.yPx) &&
+        Math.abs(value.yPx) <= 100_000)) &&
+    (value.fontSizePx !== undefined ||
+      value.color !== undefined ||
+      value.fill !== undefined ||
+      value.fontFamily !== undefined ||
+      value.fontWeight !== undefined ||
+      value.italic !== undefined ||
+      value.maxWidthPx !== undefined ||
+      value.shadow !== undefined ||
+      value.accentWord !== undefined ||
+      value.accentColor !== undefined ||
+      value.accentFontFamily !== undefined ||
+      value.accentItalic !== undefined ||
+      value.accentFontWeight !== undefined ||
+      value.accentFontSizePx !== undefined ||
+      value.accentFill !== undefined ||
+      value.highlightSpans !== undefined ||
+      value.xPx !== undefined ||
+      value.yPx !== undefined) &&
+    Object.keys(value).every((key) =>
+      [
+        'kind',
+        'objectId',
+        'fontSizePx',
+        'color',
+        'fill',
+        'fontFamily',
+        'fontWeight',
+        'italic',
+        'maxWidthPx',
+        'shadow',
+        'accentWord',
+        'accentColor',
+        'accentFontFamily',
+        'accentItalic',
+        'accentFontWeight',
+        'accentFontSizePx',
+        'accentFill',
+        'highlightSpans',
+        'xPx',
+        'yPx',
+      ].includes(key),
+    )
   )
     return {
       kind: value.kind,
       objectId: value.objectId,
       ...(value.fontSizePx === undefined ? {} : { fontSizePx: value.fontSizePx as number }),
       ...(value.color === undefined ? {} : { color: value.color as string }),
+      ...(value.fill === undefined ? {} : { fill: value.fill as TextFillV1 }),
+      ...(value.fontFamily === undefined ? {} : { fontFamily: value.fontFamily as string }),
+      ...(value.fontWeight === undefined ? {} : { fontWeight: value.fontWeight as number }),
+      ...(value.italic === undefined ? {} : { italic: value.italic as boolean }),
+      ...(value.maxWidthPx === undefined ? {} : { maxWidthPx: value.maxWidthPx as number }),
+      ...(value.shadow === undefined ? {} : { shadow: value.shadow as TextShadowV1 | null }),
+      ...(value.accentWord === undefined ? {} : { accentWord: value.accentWord as string }),
+      ...(value.accentColor === undefined ? {} : { accentColor: value.accentColor as string }),
+      ...(value.accentFontFamily === undefined
+        ? {}
+        : { accentFontFamily: value.accentFontFamily as string }),
+      ...(value.accentItalic === undefined ? {} : { accentItalic: value.accentItalic as boolean }),
+      ...(value.accentFontWeight === undefined
+        ? {}
+        : { accentFontWeight: value.accentFontWeight as number }),
+      ...(value.accentFontSizePx === undefined
+        ? {}
+        : { accentFontSizePx: value.accentFontSizePx as number }),
+      ...(value.accentFill === undefined ? {} : { accentFill: value.accentFill as TextFillV1 }),
+      ...(value.highlightSpans === undefined
+        ? {}
+        : { highlightSpans: value.highlightSpans as readonly TextHighlightSpanV1[] }),
+      ...(value.xPx === undefined ? {} : { xPx: value.xPx as number }),
+      ...(value.yPx === undefined ? {} : { yPx: value.yPx as number }),
     };
 
   if (
-    Object.keys(value).length === 6 &&
     value.kind === 'text.insertTemplate' &&
+    Object.keys(value).every((key) =>
+      [
+        'kind',
+        'templateId',
+        'content',
+        'startUs',
+        'durationUs',
+        'placementPreset',
+        'fontFamily',
+        'fontWeight',
+        'fontSizePx',
+        'italic',
+        'color',
+        'fill',
+        'maxWidthPx',
+        'shadow',
+        'accentWord',
+        'accentColor',
+        'accentFontFamily',
+        'accentItalic',
+        'accentFontWeight',
+        'accentFontSizePx',
+        'accentFill',
+        'highlightSpans',
+        'xPx',
+        'yPx',
+      ].includes(key),
+    ) &&
     isSafeIdentifier(value.templateId) &&
     typeof value.content === 'string' &&
     value.content.trim().length > 0 &&
     value.content.length <= 500 &&
     isNonNegativeInteger(value.startUs) &&
     isPositiveInteger(value.durationUs) &&
-    ['center', 'top', 'bottom', 'lower-third'].includes(String(value.placementPreset))
+    ['center', 'top', 'upper', 'bottom', 'lower-third'].includes(String(value.placementPreset)) &&
+    (value.fontFamily === undefined || typeof value.fontFamily === 'string') &&
+    (value.fontWeight === undefined ||
+      (typeof value.fontWeight === 'number' &&
+        Number.isInteger(value.fontWeight) &&
+        value.fontWeight >= 100 &&
+        value.fontWeight <= 900)) &&
+    (value.fontSizePx === undefined ||
+      (typeof value.fontSizePx === 'number' &&
+        Number.isInteger(value.fontSizePx) &&
+        value.fontSizePx >= 8 &&
+        value.fontSizePx <= 512)) &&
+    (value.italic === undefined || typeof value.italic === 'boolean') &&
+    (value.color === undefined ||
+      (typeof value.color === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.color))) &&
+    (value.fill === undefined || isValidTextFillRecord(value.fill)) &&
+    (value.maxWidthPx === undefined ||
+      (typeof value.maxWidthPx === 'number' &&
+        Number.isFinite(value.maxWidthPx) &&
+        value.maxWidthPx >= 16 &&
+        value.maxWidthPx <= 8192)) &&
+    (value.shadow === undefined || isValidTextShadowRecord(value.shadow)) &&
+    (value.accentWord === undefined || typeof value.accentWord === 'string') &&
+    (value.accentColor === undefined ||
+      (typeof value.accentColor === 'string' &&
+        /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.accentColor))) &&
+    (value.accentFontFamily === undefined || typeof value.accentFontFamily === 'string') &&
+    (value.accentItalic === undefined || typeof value.accentItalic === 'boolean') &&
+    (value.accentFontWeight === undefined ||
+      (typeof value.accentFontWeight === 'number' &&
+        Number.isInteger(value.accentFontWeight) &&
+        value.accentFontWeight >= 100 &&
+        value.accentFontWeight <= 900)) &&
+    (value.accentFontSizePx === undefined ||
+      (typeof value.accentFontSizePx === 'number' &&
+        Number.isInteger(value.accentFontSizePx) &&
+        value.accentFontSizePx >= 8 &&
+        value.accentFontSizePx <= 512)) &&
+    (value.accentFill === undefined || isValidTextFillRecord(value.accentFill)) &&
+    (value.highlightSpans === undefined || isValidHighlightSpansArray(value.highlightSpans)) &&
+    (value.xPx === undefined ||
+      (typeof value.xPx === 'number' &&
+        Number.isFinite(value.xPx) &&
+        Math.abs(value.xPx) <= 100_000)) &&
+    (value.yPx === undefined ||
+      (typeof value.yPx === 'number' &&
+        Number.isFinite(value.yPx) &&
+        Math.abs(value.yPx) <= 100_000))
   )
     return {
       kind: value.kind,
@@ -8941,6 +10030,32 @@ function operationFromPlan(
       startUs: value.startUs,
       durationUs: value.durationUs,
       placementPreset: value.placementPreset as TextInsertTemplateOperation['placementPreset'],
+      ...(value.fontFamily === undefined ? {} : { fontFamily: value.fontFamily as string }),
+      ...(value.fontWeight === undefined ? {} : { fontWeight: value.fontWeight as number }),
+      ...(value.fontSizePx === undefined ? {} : { fontSizePx: value.fontSizePx as number }),
+      ...(value.italic === undefined ? {} : { italic: value.italic as boolean }),
+      ...(value.color === undefined ? {} : { color: value.color as string }),
+      ...(value.fill === undefined ? {} : { fill: value.fill as TextFillV1 }),
+      ...(value.maxWidthPx === undefined ? {} : { maxWidthPx: value.maxWidthPx as number }),
+      ...(value.shadow === undefined ? {} : { shadow: value.shadow as TextShadowV1 }),
+      ...(value.accentWord === undefined ? {} : { accentWord: value.accentWord as string }),
+      ...(value.accentColor === undefined ? {} : { accentColor: value.accentColor as string }),
+      ...(value.accentFontFamily === undefined
+        ? {}
+        : { accentFontFamily: value.accentFontFamily as string }),
+      ...(value.accentItalic === undefined ? {} : { accentItalic: value.accentItalic as boolean }),
+      ...(value.accentFontWeight === undefined
+        ? {}
+        : { accentFontWeight: value.accentFontWeight as number }),
+      ...(value.accentFontSizePx === undefined
+        ? {}
+        : { accentFontSizePx: value.accentFontSizePx as number }),
+      ...(value.accentFill === undefined ? {} : { accentFill: value.accentFill as TextFillV1 }),
+      ...(value.highlightSpans === undefined
+        ? {}
+        : { highlightSpans: value.highlightSpans as readonly TextHighlightSpanV1[] }),
+      ...(value.xPx === undefined ? {} : { xPx: value.xPx as number }),
+      ...(value.yPx === undefined ? {} : { yPx: value.yPx as number }),
     };
 
   if (
@@ -8975,6 +10090,15 @@ function operationFromPlan(
       trackId: value.trackId,
       clipId: value.clipId,
       ripple: value.ripple,
+    };
+  if (
+    Object.keys(value).length === 2 &&
+    value.kind === 'visualObject.remove' &&
+    isSafeIdentifier(value.objectId)
+  )
+    return {
+      kind: value.kind,
+      objectId: value.objectId,
     };
   if (
     Object.keys(value).length === 6 &&
@@ -9742,6 +10866,120 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
     } finally {
       await folder.close();
     }
+  } catch (error) {
+    return editFailure(error, flags);
+  }
+}
+
+export async function handleTrackCreateCommand(args: string[], flags: CliFlags): Promise<number> {
+  try {
+    const family = args[0];
+    const name = args[1]?.trim();
+    if (args.length !== 2 || (family !== 'visual' && family !== 'audio') || !name) {
+      throw usageFailure(
+        'Use track create <visual|audio> <name> --project <catalog-id> [--track <new-track-id>].',
+      );
+    }
+    if (!isTrackName(name)) {
+      throw usageFailure('Track name must be 1 to 255 characters without control characters.');
+    }
+    if (!flags.project && !flags.projectFolder) {
+      throw usageFailure(
+        'Select a saved project with --project <catalog-id> or --project-folder <dir.joyproj>.',
+      );
+    }
+    const trackId = flags.track?.trim() || `track-${family}-${Date.now().toString(36)}`;
+    if (!isSafeIdentifier(trackId)) {
+      throw usageFailure(`Invalid --track identifier "${trackId}".`);
+    }
+    if (flags.composition !== undefined && !isSafeIdentifier(flags.composition)) {
+      throw usageFailure(`Invalid --composition identifier "${flags.composition}".`);
+    }
+    const commitOnDb = (db: DatabaseSync, resolvedProjectId: string) => {
+      const head = readHead('', resolvedProjectId, db);
+      const store = new SqliteProjectHeadStore({ database: db });
+      const compositionId = flags.composition ?? head.bundle.timeline.rootCompositionId;
+      const requestKey = `cli-track-create:${trackId}:${Date.now().toString(36)}`;
+      const nextBundle = compileMcpEditorOperation(
+        head,
+        {
+          id: 'cli-track-create',
+          dependsOn: [],
+          kind: 'timeline.addTrack',
+          compositionId,
+          family,
+          name,
+          trackId,
+        },
+        requestKey,
+      );
+      const operationDigest = createHash('sha256')
+        .update(JSON.stringify({ kind: 'timeline.addTrack', compositionId, family, name, trackId }))
+        .digest('hex');
+      const committed = store.commitWithUndo({
+        projectId: resolvedProjectId,
+        requestKey,
+        expectedRevision: flags.expectedRevision ?? head.revision,
+        bundle: nextBundle,
+        policyDigest: PREPARED_EDIT_POLICY,
+        operationDigest,
+      });
+      return { compositionId, revision: committed.resultingRevision };
+    };
+    const folder = await openSelectedFolder(
+      folderProfile(flags.sqlitePath).catalogPath,
+      flags.project,
+      flags.projectFolder,
+      'write',
+    );
+    let resolvedProjectId: string;
+    let outcome: { compositionId: string; revision: string };
+    if (folder) {
+      resolvedProjectId = folder.projectId;
+      try {
+        const res = await withProjectFolderOperation(folder, folder.projectId, true, async (db) =>
+          commitOnDb(db, folder.projectId),
+        );
+        if (!res.ok) {
+          throw new CommandFailure(
+            'PROJECT_FOLDER_' + res.code.toUpperCase().replaceAll('-', '_'),
+            res.message,
+          );
+        }
+        outcome = res.value;
+      } finally {
+        await folder.close();
+      }
+    } else {
+      if (!flags.project || !isSafeIdentifier(flags.project)) {
+        throw usageFailure('Select a saved project with --project <catalog-id>.');
+      }
+      resolvedProjectId = flags.project;
+      const sqlitePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+      // Read-check first without provisioning a new SQLite file on disk.
+      readHead(sqlitePath, resolvedProjectId);
+      const db = new DatabaseSync(sqlitePath, { timeout: 5000 });
+      try {
+        outcome = commitOnDb(db, resolvedProjectId);
+      } finally {
+        db.close();
+      }
+    }
+    if (flags.json) {
+      emitJson({
+        version: 1,
+        kind: 'track-created',
+        projectId: resolvedProjectId,
+        compositionId: outcome.compositionId,
+        trackId,
+        family,
+        name,
+        revision: outcome.revision,
+      });
+    } else {
+      logStep('Created track', `${trackId} (${family}: ${name}) -> rev ${outcome.revision}`);
+    }
+    return 0;
   } catch (error) {
     return editFailure(error, flags);
   }

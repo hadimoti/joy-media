@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   FALLBACK_DESKTOP_REPLY,
   MAX_TELEGRAM_PART_UTF16,
+  sanitizeVerifiedExportPaths,
   screenOutboundTelegramText,
   splitTelegramReplyText,
   createTelegramDeliveryService,
@@ -36,6 +37,82 @@ describe('screenOutboundTelegramText', () => {
       expect(result.safe).toBe(false);
       expect(result.text).toBe(FALLBACK_DESKTOP_REPLY);
     }
+  });
+
+  it('replaces ONLY exact verified export paths with their basename while keeping arbitrary or sensitive local paths 100% fail-closed', () => {
+    const verified = [
+      {
+        canonicalOutputPath: 'E:\\Exports\\project15-v123-final.mp4',
+        fileName: 'project15-v123-final.mp4',
+      },
+    ];
+
+    // Exact Windows path, forward-slash path, lowercase drive, backticked, bold, and file:/// URL
+    const summaryReply = [
+      'Render complete! Exported 1080x1920 30fps master to E:\\Exports\\project15-v123-final.mp4.',
+      'Also checked `e:/Exports/project15-v123-final.mp4` and **E:\\Exports\\project15-v123-final.mp4**.',
+      'Link: (file:///E:/Exports/project15-v123-final.mp4)',
+    ].join('\n');
+
+    const screened = screenOutboundTelegramText(summaryReply, { verifiedExports: verified });
+    expect(screened.safe).toBe(true);
+    expect(screened.text).toContain('Render complete! Exported 1080x1920 30fps master');
+    expect(screened.text).toContain('`project15-v123-final.mp4`');
+    expect(screened.text).not.toContain('E:\\Exports');
+    expect(screened.text).not.toContain('e:/Exports');
+    expect(screened.text).not.toContain('file:///');
+
+    // Arbitrary local path alongside a verified export MUST STILL fail closed!
+    const mixedWithArbitrary = screenOutboundTelegramText(
+      'Exported E:\\Exports\\project15-v123-final.mp4 from source D:\\Private\\raw-footage.mov',
+      { verifiedExports: verified },
+    );
+    expect(mixedWithArbitrary.safe).toBe(false);
+    expect(mixedWithArbitrary.text).toBe(FALLBACK_DESKTOP_REPLY);
+
+    // Prefix/suffix extension spoofing MUST NOT be replaced and MUST fail closed!
+    const suffixSpoof = screenOutboundTelegramText(
+      'Check E:\\Exports\\project15-v123-final.mp4.bak or E:\\Exports\\project15-v123-final.mp4\\secret.txt',
+      { verifiedExports: verified },
+    );
+    expect(suffixSpoof.safe).toBe(false);
+    expect(suffixSpoof.text).toBe(FALLBACK_DESKTOP_REPLY);
+
+    // Secrets alongside a verified export MUST STILL fail closed!
+    const secretAlongsideVerified = screenOutboundTelegramText(
+      'Saved E:\\Exports\\project15-v123-final.mp4 with key sk-proj-abcdef0123456789abcdef012345',
+      { verifiedExports: verified },
+    );
+    expect(secretAlongsideVerified.safe).toBe(false);
+    expect(secretAlongsideVerified.text).toBe(FALLBACK_DESKTOP_REPLY);
+
+    // HTML mode preserves <code> wrapper cleanly without injecting backticks
+    expect(
+      sanitizeVerifiedExportPaths(
+        '<b>Saved</b> <code>E:\\Exports\\project15-v123-final.mp4</code>',
+        verified,
+        { wrapBackticks: false },
+      ),
+    ).toBe('<b>Saved</b> <code>project15-v123-final.mp4</code>');
+
+    // Cross-platform POSIX verified export paths + file:/// URLs work identically on Windows & Linux
+    const posixVerified = [
+      {
+        canonicalOutputPath: '/home/creator/Exports/reel cut v123.mp4',
+        fileName: '',
+      },
+    ];
+    const posixScreened = screenOutboundTelegramText(
+      [
+        'Exported to /home/creator/Exports/reel cut v123.mp4.',
+        'Link: (file:///home/creator/Exports/reel%20cut%20v123.mp4)',
+      ].join('\n'),
+      { verifiedExports: posixVerified },
+    );
+    expect(posixScreened.safe).toBe(true);
+    expect(posixScreened.text).toContain('`reel cut v123.mp4`');
+    expect(posixScreened.text).not.toContain('/home/creator');
+    expect(posixScreened.text).not.toContain('file:///');
   });
 });
 
@@ -310,5 +387,112 @@ describe('TelegramDeliveryService', () => {
     }
     expect(sentPayloads[1]?.text).toBe(FALLBACK_DESKTOP_REPLY);
     expect(sentPayloads[1]?.replyMarkup).toBeUndefined();
+  });
+
+  it('deliverReply preserves Joy Code summary when verifiedExports is supplied via options or per-call input', async () => {
+    const sentTexts: string[] = [];
+    const bot = makeFakeBotClient({
+      sendMessage: vi.fn(async (opts) => {
+        sentTexts.push(opts.text);
+        return { messageId: 700 + sentTexts.length, date: 1734740600, chatId: opts.chatId };
+      }),
+    });
+    const delivery = createTelegramDeliveryService({
+      botClient: bot,
+      isTransferAllowed: () => true,
+      getVerifiedExports: () => [
+        {
+          canonicalOutputPath: 'E:\\Exports\\reel-v123.mp4',
+          fileName: 'reel-v123.mp4',
+        },
+      ],
+    });
+
+    const res = await delivery.deliverReply({
+      chatId: '998877',
+      text: 'All 4 scenes rendered cleanly to E:\\Exports\\reel-v123.mp4 (1080x1920, 30fps).',
+      isStillAuthorized: () => true,
+    });
+    expect(res.status).toBe('delivered');
+    expect(res.substitutedFallback).toBe(false);
+    expect(res.screenedText).toContain('`reel-v123.mp4`');
+    expect(res.screenedText).not.toContain('E:\\Exports');
+    expect(sentTexts[0]).toContain('reel-v123.mp4');
+    expect(sentTexts[0]).not.toBe(FALLBACK_DESKTOP_REPLY);
+  });
+
+  it('P2-1a: sanitizes HTML-escaped verified export paths containing & in sendNotice and editOrSendNotice, and falls back to plain text if HTML still contains an unverified local path', async () => {
+    const sentPayloads: Array<{ method: string; text: string; parseMode?: string }> = [];
+    const bot = makeFakeBotClient({
+      sendMessage: vi.fn(async (opts) => {
+        sentPayloads.push({
+          method: 'sendMessage',
+          text: opts.text,
+          ...(opts.parseMode !== undefined ? { parseMode: opts.parseMode } : {}),
+        });
+        return { messageId: 800 + sentPayloads.length, date: 1734740700, chatId: opts.chatId };
+      }),
+      editMessageText: vi.fn(async (opts) => {
+        sentPayloads.push({
+          method: 'editMessageText',
+          text: opts.text,
+          ...(opts.parseMode !== undefined ? { parseMode: opts.parseMode } : {}),
+        });
+        return { messageId: opts.messageId, date: 1734740700, chatId: opts.chatId };
+      }),
+    });
+
+    const verified = [
+      {
+        canonicalOutputPath: 'E:\\R&D\\exports\\cut&final.mp4',
+        fileName: 'cut&final.mp4',
+      },
+    ];
+    const delivery = createTelegramDeliveryService({
+      botClient: bot,
+      isTransferAllowed: () => true,
+      getVerifiedExports: () => verified,
+    });
+
+    // 1. sendNotice with HTML-escaped path `E:\R&amp;D\exports\cut&amp;final.mp4` -> replaced cleanly with HTML-escaped basename `cut&amp;final.mp4`!
+    const noticeRes = await delivery.sendNotice({
+      chatId: '998877',
+      text: 'Saved E:\\R&D\\exports\\cut&final.mp4 cleanly.',
+      html: '<b>Saved</b> <code>E:\\R&amp;D\\exports\\cut&amp;final.mp4</code> cleanly.',
+    });
+    expect(noticeRes.ok).toBe(true);
+    expect(sentPayloads[0]).toEqual({
+      method: 'sendMessage',
+      text: '<b>Saved</b> <code>cut&amp;final.mp4</code> cleanly.',
+      parseMode: 'HTML',
+    });
+
+    // 2. editOrSendNotice with HTML-escaped `&amp;` verified export path -> replaced cleanly!
+    const editRes = await delivery.editOrSendNotice!({
+      chatId: '998877',
+      messageId: 801,
+      text: 'Updated E:\\R&D\\exports\\cut&final.mp4 cleanly.',
+      html: '<b>Updated</b> <code>E:\\R&amp;D\\exports\\cut&amp;final.mp4</code> cleanly.',
+    });
+    expect(editRes.ok).toBe(true);
+    expect(sentPayloads[1]).toEqual({
+      method: 'editMessageText',
+      text: '<b>Updated</b> <code>cut&amp;final.mp4</code> cleanly.',
+      parseMode: 'HTML',
+    });
+
+    // 3. If HTML smuggles an unverified local path (even HTML-escaped `&amp;` inside `<code>`!) while plain text is clean -> MUST fall back to plain text with NO parseMode: 'HTML'!
+    const leakRes = await delivery.sendNotice({
+      chatId: '998877',
+      text: 'Export finished cleanly.',
+      html: '<b>Export finished</b> <code>D:\\R&amp;D\\unverified\\secret.mp4</code>',
+    });
+    expect(leakRes.ok).toBe(true);
+    expect(sentPayloads[2]).toEqual({
+      method: 'sendMessage',
+      text: 'Export finished cleanly.',
+    });
+    expect(sentPayloads[2]?.parseMode).toBeUndefined();
+    expect(sentPayloads[2]?.text).not.toContain('D:\\');
   });
 });

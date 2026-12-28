@@ -11,9 +11,175 @@ import {
   type ScenePreviewHost,
   type SceneSurfaceBitmap,
 } from '@joy-media/html-scene-runtime/browser';
-import type { AgentHtmlSceneRecordV1, VisualObjectV1 } from '@joy-media/project-schema';
+import {
+  sourceTimeAtVideoClipTime,
+  type AgentHtmlSceneRecordV1,
+  type TimeRemapV2,
+  type VisualObjectV1,
+} from '@joy-media/project-schema';
 
 type SceneVariables = Readonly<Record<string, Readonly<Record<string, string | number | boolean>>>>;
+
+interface ClipLike {
+  readonly id: string;
+  readonly assetId?: string | undefined;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly sourceInUs?: number | undefined;
+  readonly playbackRate?: number | undefined;
+  readonly reversed?: boolean | undefined;
+  readonly timeRemap?: TimeRemapV2 | undefined;
+  readonly speedCurve?: unknown;
+}
+
+interface CompositionLike {
+  readonly tracks: readonly { readonly clips: readonly ClipLike[] }[];
+}
+
+interface UniversalTimelineItemLike {
+  readonly id: string;
+  readonly elementKind?: string | undefined;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly sourceInUs?: number | undefined;
+  readonly playbackRate?: number | undefined;
+  readonly reversed?: boolean | undefined;
+  readonly timeRemap?: TimeRemapV2 | undefined;
+  readonly speedCurve?: unknown;
+  readonly source: { readonly kind: string; readonly id?: string | undefined };
+}
+
+/**
+ * Resolves clip-local `sourceTimeUs` for every HTML scene visual object bound to
+ * an active timeline clip at `timeUs`, falling back to `timeUs` when unbound.
+ */
+export function resolveHtmlSceneObjectTimesUs(
+  visualProject: {
+    readonly visualObjects: Readonly<Record<string, VisualObjectV1>>;
+    readonly pluginData?: Readonly<Record<string, unknown>> | undefined;
+    readonly compositions?: Readonly<Record<string, CompositionLike>> | undefined;
+    readonly universalTimeline?:
+      { readonly items?: readonly UniversalTimelineItemLike[] } | undefined;
+  },
+  timelineProject: {
+    readonly rootCompositionId: string;
+    readonly compositions: Readonly<Record<string, CompositionLike>>;
+  },
+  timeUs: number,
+): Map<string, number> {
+  const result = new Map<string, number>();
+  const boundClipsByObject = new Map<string, string[]>();
+  const addBinding = (objectId: string, clipId: string): void => {
+    const existing = boundClipsByObject.get(objectId);
+    if (existing !== undefined) {
+      if (!existing.includes(clipId)) existing.push(clipId);
+    } else {
+      boundClipsByObject.set(objectId, [clipId]);
+    }
+  };
+  const rawBindings = visualProject.pluginData?.['joy.clipObjects'];
+  if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {
+    for (const [clipId, candidate] of Object.entries(rawBindings as Record<string, unknown>)) {
+      if (typeof candidate === 'string') addBinding(candidate, clipId);
+    }
+  }
+  for (const item of visualProject.universalTimeline?.items ?? []) {
+    if (item.source.kind === 'object' && typeof item.source.id === 'string') {
+      addBinding(item.source.id, item.id);
+    }
+  }
+
+  const rawElementKinds = visualProject.pluginData?.['joy.timelineElementKinds'];
+  const elementKinds =
+    rawElementKinds !== null &&
+    typeof rawElementKinds === 'object' &&
+    !Array.isArray(rawElementKinds)
+      ? (rawElementKinds as Readonly<Record<string, unknown>>)
+      : undefined;
+  const isDedicatedHtmlSceneClip = (clip: {
+    readonly id: string;
+    readonly assetId?: string | undefined;
+    readonly elementKind?: string | undefined;
+    readonly source?: { readonly kind: string } | undefined;
+  }): boolean =>
+    clip.elementKind === 'html-scene' ||
+    elementKinds?.[clip.id] === 'html-scene' ||
+    (typeof clip.assetId === 'string' && clip.assetId.startsWith('html-scene:')) ||
+    clip.source?.kind === 'object';
+
+  type IndexedClipTiming = {
+    readonly startUs: number;
+    readonly durationUs: number;
+    readonly sourceInUs: number;
+    readonly playbackRate?: number;
+    readonly reversed?: boolean;
+    readonly timeRemap?: TimeRemapV2;
+    readonly speedCurve?: unknown;
+  };
+  const clipIndex = new Map<string, IndexedClipTiming>();
+  const indexClip = (clip: {
+    readonly id: string;
+    readonly assetId?: string | undefined;
+    readonly elementKind?: string | undefined;
+    readonly source?: { readonly kind: string } | undefined;
+    readonly startUs: number;
+    readonly durationUs: number;
+    readonly sourceInUs?: number | undefined;
+    readonly playbackRate?: number | undefined;
+    readonly reversed?: boolean | undefined;
+    readonly timeRemap?: TimeRemapV2 | undefined;
+    readonly speedCurve?: unknown;
+  }) => {
+    if (clipIndex.has(clip.id)) return;
+    clipIndex.set(clip.id, {
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+      sourceInUs: isDedicatedHtmlSceneClip(clip) ? (clip.sourceInUs ?? 0) : 0,
+      ...(clip.playbackRate !== undefined ? { playbackRate: clip.playbackRate } : {}),
+      ...(clip.reversed !== undefined ? { reversed: clip.reversed } : {}),
+      ...(clip.timeRemap !== undefined ? { timeRemap: clip.timeRemap } : {}),
+      ...(clip.speedCurve !== undefined ? { speedCurve: clip.speedCurve } : {}),
+    });
+  };
+  const indexComposition = (composition: CompositionLike | undefined) => {
+    if (!composition) return;
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) indexClip(clip);
+    }
+  };
+  // Restrict direct clip indexing to the root composition to avoid unmapped
+  // nested-composition startUs collisions.
+  indexComposition(timelineProject.compositions[timelineProject.rootCompositionId]);
+  indexComposition(visualProject.compositions?.[timelineProject.rootCompositionId]);
+  for (const item of visualProject.universalTimeline?.items ?? []) {
+    indexClip(item);
+  }
+
+  const fallbackTimeUs = Math.max(0, Math.round(timeUs));
+  for (const object of Object.values(visualProject.visualObjects)) {
+    if (object.kind !== 'html-scene') continue;
+    const boundClipIds = boundClipsByObject.get(object.id);
+    let resolvedTimeUs: number | undefined;
+    if (boundClipIds !== undefined) {
+      for (const clipId of boundClipIds) {
+        const clip = clipIndex.get(clipId);
+        if (clip === undefined) continue;
+        if (timeUs >= clip.startUs && timeUs < clip.startUs + clip.durationUs) {
+          resolvedTimeUs = Math.max(0, Math.round(sourceTimeAtVideoClipTime(clip, timeUs)));
+          break;
+        }
+      }
+    }
+    result.set(object.id, resolvedTimeUs ?? fallbackTimeUs);
+  }
+  return result;
+}
+
+function resolveOpenFilmEntryHtml(agentScene: AgentHtmlSceneRecordV1): string {
+  return (
+    agentScene.inlineFiles?.[agentScene.entryPath] ?? agentScene.inlineFiles?.['index.html'] ?? ''
+  );
+}
 
 export type HtmlSceneBitmapMap = ReadonlyMap<string, SceneSurfaceBitmap>;
 
@@ -65,10 +231,18 @@ function waitForCapture<T>(
 }
 
 export class HtmlSceneSurfaceCache {
-  readonly #hosts = new Map<string, ScenePreviewHost>();
+  readonly #hosts = new Map<
+    string,
+    { readonly host: ScenePreviewHost; readonly packageId: string }
+  >();
   readonly #openFilmHosts = new Map<
     string,
-    { readonly host: OpenFilmScenePreviewHost; readonly revision: number }
+    {
+      readonly host: OpenFilmScenePreviewHost;
+      readonly sceneId: string;
+      readonly revision: number;
+      readonly entryHtml: string;
+    }
   >();
   readonly #bitmaps = new Map<string, SceneSurfaceBitmap>();
   #generation = 0;
@@ -90,7 +264,7 @@ export class HtmlSceneSurfaceCache {
         0,
       ),
       peakFrameBytes: this.#peakFrameBytes,
-      hosts: this.#hosts.size,
+      hosts: this.#hosts.size + this.#openFilmHosts.size,
     };
   }
 
@@ -104,6 +278,7 @@ export class HtmlSceneSurfaceCache {
     options?: {
       readonly pixelScale?: number | undefined;
       readonly variables?: SceneVariables;
+      readonly objectTimesUs?: ReadonlyMap<string, number>;
       readonly agentHtmlScenes?: Readonly<Record<string, AgentHtmlSceneRecordV1>> | undefined;
     },
   ): Promise<HtmlSceneBitmapMap> {
@@ -111,9 +286,9 @@ export class HtmlSceneSurfaceCache {
     const htmlScenes = Object.values(objects).filter((object) => object.kind === 'html-scene');
     const liveIds = new Set(htmlScenes.map((object) => object.id));
 
-    for (const [id, host] of this.#hosts) {
+    for (const [id, entry] of this.#hosts) {
       if (!liveIds.has(id)) {
-        host.destroy();
+        entry.host.destroy();
         this.#hosts.delete(id);
         this.#bitmaps.delete(id);
       }
@@ -128,26 +303,47 @@ export class HtmlSceneSurfaceCache {
 
     await Promise.all(
       htmlScenes.map(async (object) => {
+        const sampleTimeUs = options?.objectTimesUs?.get(object.id) ?? timeUs;
         if (object.agentSceneId !== undefined) {
           const agentScene = options?.agentHtmlScenes?.[object.agentSceneId];
           if (agentScene === undefined) return;
+          const legacyEntry = this.#hosts.get(object.id);
+          if (legacyEntry !== undefined) {
+            legacyEntry.host.destroy();
+            this.#hosts.delete(object.id);
+          }
+          const entryHtml = resolveOpenFilmEntryHtml(agentScene);
           let entry = this.#openFilmHosts.get(object.id);
-          if (entry === undefined || entry.revision !== agentScene.contentRevision) {
+          if (
+            entry === undefined ||
+            entry.sceneId !== agentScene.id ||
+            entry.revision !== agentScene.contentRevision ||
+            entry.entryHtml !== entryHtml
+          ) {
             entry?.host.destroy();
             const host = createOpenFilmScenePreviewHost({
               instanceId: object.id,
               scene: agentScene,
             });
-            entry = { host, revision: agentScene.contentRevision };
+            entry = {
+              host,
+              sceneId: agentScene.id,
+              revision: agentScene.contentRevision,
+              entryHtml,
+            };
             this.#openFilmHosts.set(object.id, entry);
-            try {
-              await host.ready;
-            } catch {
-              return;
+          }
+          try {
+            await entry.host.ready;
+          } catch {
+            if (this.#openFilmHosts.get(object.id) === entry) {
+              this.#openFilmHosts.delete(object.id);
             }
+            entry.host.destroy();
+            return;
           }
           if (generation !== this.#generation) return;
-          entry.host.update(timeUs, object.domOverrides, 'scrub');
+          entry.host.update(sampleTimeUs, object.domOverrides, 'scrub');
           const viewport = { width: agentScene.width, height: agentScene.height };
           const requested = options?.pixelScale;
           const transform = object.transform;
@@ -183,22 +379,33 @@ export class HtmlSceneSurfaceCache {
         if (packageId === undefined) return;
         const scene = findFirstPartyScene(packageId);
         if (scene === undefined) return;
-        let host = this.#hosts.get(object.id);
-        if (host === undefined) {
-          host = createScenePreviewHost({ instanceId: object.id, scene });
-          this.#hosts.set(object.id, host);
-          try {
-            await host.ready;
-          } catch {
-            return;
+        const openFilmEntry = this.#openFilmHosts.get(object.id);
+        if (openFilmEntry !== undefined) {
+          openFilmEntry.host.destroy();
+          this.#openFilmHosts.delete(object.id);
+        }
+        let entry = this.#hosts.get(object.id);
+        if (entry === undefined || entry.packageId !== packageId) {
+          entry?.host.destroy();
+          const host = createScenePreviewHost({ instanceId: object.id, scene });
+          entry = { host, packageId };
+          this.#hosts.set(object.id, entry);
+        }
+        try {
+          await entry.host.ready;
+        } catch {
+          if (this.#hosts.get(object.id) === entry) {
+            this.#hosts.delete(object.id);
           }
+          entry.host.destroy();
+          return;
         }
         if (generation !== this.#generation) return;
         const variables = {
           ...defaultVariablesForScene(packageId),
           ...options?.variables?.[object.id],
         };
-        host.update(timeUs, variables);
+        entry.host.update(sampleTimeUs, variables);
         const viewport = viewportForScene(packageId);
         // The Monitor requests its active quality at the displayed physical density.
         // Callers without a valid density request retain quarter-size capture.
@@ -224,7 +431,7 @@ export class HtmlSceneSurfaceCache {
         const width = Math.max(1, Math.floor(viewport.width * scale));
         const height = Math.max(1, Math.floor(viewport.height * scale));
         try {
-          const bitmap = await host.capture(width, height);
+          const bitmap = await entry.host.capture(width, height);
           if (generation !== this.#generation) return;
           this.#bitmaps.set(object.id, bitmap);
         } catch {
@@ -267,10 +474,17 @@ export class HtmlSceneSurfaceCache {
     // Release the previous frame before allocating this frame's surfaces.
     this.#bitmaps.clear();
     const liveIds = new Set(htmlScenes.map((object) => object.id));
-    for (const [id, host] of this.#hosts) {
+    for (const [id, entry] of this.#hosts) {
       if (!liveIds.has(id)) {
-        host.destroy();
+        entry.host.destroy();
         this.#hosts.delete(id);
+        this.#bitmaps.delete(id);
+      }
+    }
+    for (const [id, entry] of this.#openFilmHosts) {
+      if (!liveIds.has(id)) {
+        entry.host.destroy();
+        this.#openFilmHosts.delete(id);
         this.#bitmaps.delete(id);
       }
     }
@@ -278,27 +492,87 @@ export class HtmlSceneSurfaceCache {
       // Bound in-flight rasterization to one scene, not one burst per frame.
       for (const object of htmlScenes) {
         controller.signal.throwIfAborted();
+        if (object.agentSceneId !== undefined) {
+          const agentScene = options.agentHtmlScenes?.[object.agentSceneId];
+          if (agentScene === undefined)
+            throw new Error(`HTML scene ${object.id} has no available openfilm-0.1 scene document`);
+          const legacyEntry = this.#hosts.get(object.id);
+          if (legacyEntry !== undefined) {
+            legacyEntry.host.destroy();
+            this.#hosts.delete(object.id);
+          }
+          const entryHtml = resolveOpenFilmEntryHtml(agentScene);
+          let entry = this.#openFilmHosts.get(object.id);
+          if (
+            entry === undefined ||
+            entry.sceneId !== agentScene.id ||
+            entry.revision !== agentScene.contentRevision ||
+            entry.entryHtml !== entryHtml
+          ) {
+            entry?.host.destroy();
+            const host = createOpenFilmScenePreviewHost({
+              instanceId: `export-${object.id}`,
+              scene: agentScene,
+            });
+            entry = {
+              host,
+              sceneId: agentScene.id,
+              revision: agentScene.contentRevision,
+              entryHtml,
+            };
+            this.#openFilmHosts.set(object.id, entry);
+          }
+          await waitForCapture(entry.host.ready, controller.signal, timeoutMs);
+          controller.signal.throwIfAborted();
+          const sampleTimeUs = options.objectTimesUs?.get(object.id) ?? timeUs;
+          if (!entry.host.update(sampleTimeUs, object.domOverrides, 'render'))
+            throw new Error(`HTML scene ${object.id} is suspended`);
+          const bitmap = await waitForCapture(
+            entry.host.capture(width, height, timeoutMs),
+            controller.signal,
+            timeoutMs,
+          );
+          controller.signal.throwIfAborted();
+          if (
+            bitmap.width !== width ||
+            bitmap.height !== height ||
+            bitmap.data.byteLength !== width * height * 4
+          )
+            throw new Error(
+              `HTML scene ${object.id} returned an invalid target-resolution surface`,
+            );
+          result.set(object.id, bitmap);
+          this.#bitmaps.set(object.id, bitmap);
+          continue;
+        }
         const packageId = object.scenePackageId;
         const scene = packageId === undefined ? undefined : findFirstPartyScene(packageId);
         if (scene === undefined || packageId === undefined)
           throw new Error(`HTML scene ${object.id} has no available scene package`);
-        let host = this.#hosts.get(object.id);
-        if (host === undefined) {
-          host = createScenePreviewHost({ instanceId: `export-${object.id}`, scene });
-          this.#hosts.set(object.id, host);
+        const openFilmEntry = this.#openFilmHosts.get(object.id);
+        if (openFilmEntry !== undefined) {
+          openFilmEntry.host.destroy();
+          this.#openFilmHosts.delete(object.id);
         }
-        await waitForCapture(host.ready, controller.signal, timeoutMs);
+        let entry = this.#hosts.get(object.id);
+        if (entry === undefined || entry.packageId !== packageId) {
+          entry?.host.destroy();
+          const host = createScenePreviewHost({ instanceId: `export-${object.id}`, scene });
+          entry = { host, packageId };
+          this.#hosts.set(object.id, entry);
+        }
+        await waitForCapture(entry.host.ready, controller.signal, timeoutMs);
         controller.signal.throwIfAborted();
         const sampleTimeUs = options.objectTimesUs?.get(object.id) ?? timeUs;
         if (
-          !host.update(sampleTimeUs, {
+          !entry.host.update(sampleTimeUs, {
             ...defaultVariablesForScene(packageId),
             ...options.variables?.[object.id],
           })
         )
           throw new Error(`HTML scene ${object.id} is suspended`);
         const bitmap = await waitForCapture(
-          host.capture(width, height, timeoutMs),
+          entry.host.capture(width, height, timeoutMs),
           controller.signal,
           timeoutMs,
         );
@@ -328,7 +602,7 @@ export class HtmlSceneSurfaceCache {
   destroy(): void {
     this.#activeCapture?.abort();
     this.#generation += 1;
-    for (const host of this.#hosts.values()) host.destroy();
+    for (const entry of this.#hosts.values()) entry.host.destroy();
     this.#hosts.clear();
     for (const entry of this.#openFilmHosts.values()) entry.host.destroy();
     this.#openFilmHosts.clear();

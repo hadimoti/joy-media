@@ -124,6 +124,154 @@ export const DEFAULT_TEXT_STYLE_V1: TextStyleV1 = {
   opacity: 1,
 };
 
+export interface TextHighlightSpanStyleV1 {
+  readonly fontFamily?: string;
+  readonly italic?: boolean;
+  readonly fontWeight?: number;
+  readonly fontSizePx?: number;
+  readonly fill?: TextFillV1;
+}
+
+export type TextHighlightSpanV1 =
+  | ({ readonly word: string; readonly color: string } & TextHighlightSpanStyleV1)
+  | ({
+      readonly start: number;
+      readonly end: number;
+      readonly color: string;
+    } & TextHighlightSpanStyleV1);
+
+export interface TextHighlightOptionsV1 {
+  readonly accentWord?: string;
+  readonly accentColor?: string;
+  readonly accentFontFamily?: string;
+  readonly accentItalic?: boolean;
+  readonly accentFontWeight?: number;
+  readonly accentFontSizePx?: number;
+  readonly accentFill?: TextFillV1;
+  readonly highlightSpans?: readonly TextHighlightSpanV1[];
+}
+
+const HEX_COLOR_RE = /^#(?:[\da-f]{3}|[\da-f]{6})$/iu;
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function findWordSpan(text: string, word: string): { start: number; end: number } | undefined {
+  if (word.length === 0) return undefined;
+  const escaped = escapeRegExp(word);
+  // Prefer Unicode word-boundary match (works for Latin words and punctuation edges),
+  // falling back to case-insensitive exact substring for scripts/tokens where \b won't fire.
+  const boundaryRe = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu');
+  const boundaryMatch = boundaryRe.exec(text);
+  if (boundaryMatch !== null) {
+    return { start: boundaryMatch.index, end: boundaryMatch.index + boundaryMatch[0].length };
+  }
+  const lowerIdx = text.toLowerCase().indexOf(word.toLowerCase());
+  if (lowerIdx >= 0) {
+    return { start: lowerIdx, end: lowerIdx + word.length };
+  }
+  return undefined;
+}
+
+/**
+ * Build a TextDocumentV1 with optional per-word / character-range highlightColor runs.
+ * Preserves multi-line breaks inside run text and ignores overlapping later spans.
+ */
+export function buildTextDocumentWithHighlights(
+  text: string,
+  id = 'text-block-1',
+  options?: TextHighlightOptionsV1,
+): TextDocumentV1 {
+  const resolved: Array<{ start: number; end: number; color: string } & TextHighlightSpanStyleV1> =
+    [];
+  if (options?.accentWord !== undefined && options.accentWord.length > 0) {
+    const color =
+      options.accentColor ??
+      (options.accentFill?.kind === 'linear-gradient'
+        ? (options.accentFill.stops[0]?.color ?? '#f6c453')
+        : options.accentFill?.kind === 'solid'
+          ? options.accentFill.color
+          : '#f6c453');
+    if (!HEX_COLOR_RE.test(color)) {
+      throw new RangeError(`Invalid highlight accentColor "${color}" (expected #RGB or #RRGGBB).`);
+    }
+    const span = findWordSpan(text, options.accentWord);
+    if (span !== undefined) {
+      resolved.push({
+        ...span,
+        color,
+        ...(options.accentFontFamily !== undefined ? { fontFamily: options.accentFontFamily } : {}),
+        ...(options.accentItalic !== undefined ? { italic: options.accentItalic } : {}),
+        ...(options.accentFontWeight !== undefined ? { fontWeight: options.accentFontWeight } : {}),
+        ...(options.accentFontSizePx !== undefined ? { fontSizePx: options.accentFontSizePx } : {}),
+        ...(options.accentFill !== undefined ? { fill: options.accentFill } : {}),
+      });
+    }
+  }
+  if (options?.highlightSpans !== undefined) {
+    for (const entry of options.highlightSpans) {
+      if (!HEX_COLOR_RE.test(entry.color)) {
+        throw new RangeError(
+          `Invalid highlight span color "${entry.color}" (expected #RGB or #RRGGBB).`,
+        );
+      }
+      const styleExtras: TextHighlightSpanStyleV1 = {
+        ...(entry.fontFamily !== undefined ? { fontFamily: entry.fontFamily } : {}),
+        ...(entry.italic !== undefined ? { italic: entry.italic } : {}),
+        ...(entry.fontWeight !== undefined ? { fontWeight: entry.fontWeight } : {}),
+        ...(entry.fontSizePx !== undefined ? { fontSizePx: entry.fontSizePx } : {}),
+        ...(entry.fill !== undefined ? { fill: entry.fill } : {}),
+      };
+      if ('word' in entry) {
+        const span = findWordSpan(text, entry.word);
+        if (span !== undefined) resolved.push({ ...span, color: entry.color, ...styleExtras });
+      } else {
+        if (
+          !Number.isInteger(entry.start) ||
+          !Number.isInteger(entry.end) ||
+          entry.start < 0 ||
+          entry.end <= entry.start ||
+          entry.end > text.length
+        ) {
+          throw new RangeError(
+            `Highlight span [${entry.start}, ${entry.end}) is outside text bounds [0, ${text.length}].`,
+          );
+        }
+        resolved.push({ start: entry.start, end: entry.end, color: entry.color, ...styleExtras });
+      }
+    }
+  }
+  if (resolved.length === 0) {
+    return textDocumentFromString(text, id);
+  }
+  resolved.sort((a, b) => a.start - b.start || a.end - b.end);
+  const runs: TextRunV1[] = [];
+  let cursor = 0;
+  for (const span of resolved) {
+    if (span.start < cursor) continue;
+    if (span.start > cursor) {
+      runs.push({ text: text.slice(cursor, span.start) });
+    }
+    runs.push({
+      text: text.slice(span.start, span.end),
+      style: {
+        highlightColor: span.color,
+        ...(span.fontFamily !== undefined ? { fontFamily: span.fontFamily } : {}),
+        ...(span.italic !== undefined ? { italic: span.italic } : {}),
+        ...(span.fontWeight !== undefined ? { fontWeight: span.fontWeight } : {}),
+        ...(span.fontSizePx !== undefined ? { fontSizePx: span.fontSizePx } : {}),
+        ...(span.fill !== undefined ? { fill: span.fill } : {}),
+      },
+    });
+    cursor = span.end;
+  }
+  if (cursor < text.length) {
+    runs.push({ text: text.slice(cursor) });
+  }
+  return { version: 1, blocks: [{ id, runs }] };
+}
+
 export function textDocumentFromString(text: string, id = 'text-block-1'): TextDocumentV1 {
   return { version: 1, blocks: [{ id, runs: [{ text }] }] };
 }

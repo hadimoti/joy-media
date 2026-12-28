@@ -1,6 +1,6 @@
 import { WindowControls } from './WindowControls.js';
 import './designer-ui-polish.css';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import {
   listCatalogProjects,
@@ -113,7 +113,7 @@ export function ProjectLibrary({
   readonly onRestore: (entry: ProjectCatalogEntry) => void | Promise<void>;
   readonly onPurge: (entry: ProjectCatalogEntry) => void | Promise<void>;
 }) {
-  const [, setTick] = useState(0);
+  const [catalogRevision, setTick] = useState(0);
   const lifecycleMutationEpoch = useRef(0);
   const pendingLifecycleProjects = useRef(new Set<string>());
   const [lifecycleRefreshCycle, setLifecycleRefreshCycle] = useState(0);
@@ -145,23 +145,33 @@ export function ProjectLibrary({
     void (async () => {
       let changed = false;
       const entries = [...listCatalogProjects(storage), ...listTrashedCatalogProjects(storage)];
-      for (const entry of entries) {
-        if (!isProjectHeadProjectId(entry.id) || pendingLifecycleProjects.current.has(entry.id))
-          continue;
-        const state = await readDesktopProjectLifecycle(bridge, entry.id);
-        if (!active || lifecycleMutationEpoch.current !== epoch) return;
-        // Another row may have completed and triggered this pass while this
-        // project still has an in-flight operation based on an older snapshot.
-        if (pendingLifecycleProjects.current.has(entry.id)) continue;
-        if (state.kind !== 'found') continue;
-        if (state.state === 'trashed' && entry.trashedAt === undefined) {
-          trashCatalogProject(storage, entry.id);
-          changed = true;
-        } else if (state.state === 'active' && entry.trashedAt !== undefined) {
-          restoreCatalogProject(storage, entry.id);
-          changed = true;
-        }
-      }
+      const candidates = entries.filter(
+        (entry) =>
+          isProjectHeadProjectId(entry.id) && !pendingLifecycleProjects.current.has(entry.id),
+      );
+      const concurrency = Math.min(8, candidates.length);
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (nextIndex < candidates.length) {
+            const entry = candidates[nextIndex++]!;
+            if (!active || lifecycleMutationEpoch.current !== epoch) return;
+            const state = await readDesktopProjectLifecycle(bridge, entry.id);
+            if (!active || lifecycleMutationEpoch.current !== epoch) return;
+            // Another row may have completed and triggered this pass while this
+            // project still has an in-flight operation based on an older snapshot.
+            if (pendingLifecycleProjects.current.has(entry.id)) continue;
+            if (state.kind !== 'found') continue;
+            if (state.state === 'trashed' && entry.trashedAt === undefined) {
+              trashCatalogProject(storage, entry.id);
+              changed = true;
+            } else if (state.state === 'active' && entry.trashedAt !== undefined) {
+              restoreCatalogProject(storage, entry.id);
+              changed = true;
+            }
+          }
+        }),
+      );
       if (active && changed) setTick((tick) => tick + 1);
     })();
     return () => {
@@ -195,8 +205,17 @@ export function ProjectLibrary({
   const [highlightProjectId, setHighlightProjectId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRefs = useRef(new Map<string, HTMLButtonElement>());
-  const activeProjects = listCatalogProjects(storage);
-  const trashedProjects = listTrashedCatalogProjects(storage);
+  const activeProjects = useMemo(
+    () => listCatalogProjects(storage),
+    // catalogRevision invalidates localStorage reads after every catalog mutation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storage, catalogRevision],
+  );
+  const trashedProjects = useMemo(
+    () => listTrashedCatalogProjects(storage),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storage, catalogRevision],
+  );
   const trashedCount = trashedProjects.length;
   const projectCount = activeProjects.length;
   const projects = (showTrash ? trashedProjects : activeProjects)
@@ -959,11 +978,25 @@ export function ProjectLibrary({
                 <div className="new-project-field new-project-location-field">
                   <label htmlFor="new-project-location-input">Location</label>
                   <div className="new-project-location-control">
-                    <input
+                    <button
+                      type="button"
                       id="new-project-location-input"
-                      value={location?.path ?? 'Default project folder'}
-                      readOnly
-                    />
+                      className="new-project-location-display"
+                      aria-describedby="new-project-location-hint"
+                      title={
+                        location?.path !== undefined
+                          ? `${location.path} — Click or use Browse… to choose a project folder.`
+                          : 'Default project folder — Click or use Browse… to choose a project folder.'
+                      }
+                      disabled={creationBusy}
+                      onClick={() => void chooseProjectLocation()}
+                    >
+                      <span dir="auto">{location?.path ?? 'Default project folder'}</span>
+                    </button>
+                    <span id="new-project-location-hint" className="sr-only">
+                      Uses the native folder picker. Activate this field or click Browse… to choose
+                      a different folder.
+                    </span>
                     <button
                       type="button"
                       className="new-project-browse-btn"
@@ -990,27 +1023,63 @@ export function ProjectLibrary({
             </div>
 
             <fieldset className="new-project-formats" disabled={creationBusy}>
-              <legend>Format</legend>
-              <div className="new-project-format-grid">
-                {NEW_PROJECT_FORMATS.map((choice) => {
+              <legend id="new-project-format-legend">Format</legend>
+              <div
+                className="new-project-format-grid"
+                role="radiogroup"
+                aria-label="Format"
+                aria-labelledby="new-project-format-legend"
+              >
+                {NEW_PROJECT_FORMATS.map((choice, index) => {
                   const selected = choice.id === formatId;
                   const isCustom = choice.size === undefined;
                   const shape = choice.size ?? CUSTOM_DEFAULT_CANVAS;
+                  const detailId = `new-project-format-detail-${choice.id}`;
                   return (
-                    <label
+                    <button
                       key={choice.id}
+                      id={`new-project-format-${choice.id}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      aria-label={choice.label}
+                      aria-describedby={detailId}
+                      data-format-id={choice.id}
+                      tabIndex={selected ? 0 : -1}
+                      disabled={creationBusy}
                       className={selected ? 'new-project-format is-selected' : 'new-project-format'}
-                    >
-                      <input
-                        type="radio"
-                        name="new-project-format"
-                        value={choice.id}
-                        checked={selected}
-                        onChange={() => {
+                      onClick={() => {
+                        setFormatId(choice.id);
+                        setCreateError(undefined);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === ' ' || event.key === 'Enter') {
+                          event.preventDefault();
                           setFormatId(choice.id);
                           setCreateError(undefined);
-                        }}
-                      />
+                          return;
+                        }
+                        const delta =
+                          event.key === 'ArrowRight' || event.key === 'ArrowDown'
+                            ? 1
+                            : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+                              ? -1
+                              : 0;
+                        if (delta === 0) return;
+                        event.preventDefault();
+                        const next =
+                          NEW_PROJECT_FORMATS[
+                            (index + delta + NEW_PROJECT_FORMATS.length) %
+                              NEW_PROJECT_FORMATS.length
+                          ]!;
+                        setFormatId(next.id);
+                        setCreateError(undefined);
+                        event.currentTarget.parentElement
+                          ?.querySelector<HTMLButtonElement>(`[data-format-id="${next.id}"]`)
+                          ?.focus();
+                      }}
+                    >
+                      <span className="new-project-format-indicator" aria-hidden="true" />
                       <span className="new-project-format-frame" aria-hidden="true">
                         <span
                           className={
@@ -1022,12 +1091,12 @@ export function ProjectLibrary({
                         />
                       </span>
                       <span className="new-project-format-name">{choice.label}</span>
-                      <span className="new-project-format-detail">
+                      <span id={detailId} className="new-project-format-detail">
                         {isCustom
                           ? 'Set your own size'
                           : `${shape.width}×${shape.height} · ${newProjectPresetLabel(choice)}`}
                       </span>
-                    </label>
+                    </button>
                   );
                 })}
               </div>

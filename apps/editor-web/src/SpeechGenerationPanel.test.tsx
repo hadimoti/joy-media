@@ -152,7 +152,7 @@ describe('SpeechGenerationPanel', () => {
       route: 'local',
       options: {
         referenceAssetId: selected.id,
-        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+        consent: { acknowledged: true, purpose: 'general' },
       },
     });
   });
@@ -237,9 +237,31 @@ describe('SpeechGenerationPanel', () => {
     expect(options.join(' ')).not.toContain('Kokoro 82M');
     expect(options.join(' ')).not.toContain('Chatterbox English');
     expect(view.textContent).toContain('Chatterbox Persian Expressive by Ramin Mahmoodi');
-    expect(view.textContent).toContain('CC-BY-NC-4.0 - for non-commercial use only');
+    expect(view.textContent).toContain('MIT License (commercial-eligible)');
+    expect(view.textContent).not.toContain('CC-BY-NC-4.0');
     expect(view.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
-    expect(view.querySelector<HTMLTextAreaElement>('textarea')?.dir).toBe('rtl');
+    const textarea = view.querySelector<HTMLTextAreaElement>('textarea');
+    expect(textarea?.dir).toBe('auto');
+    expect(textarea?.lang).toBe('fa-IR');
+  });
+
+  it('keeps dir="auto" and lang="fa-IR" on the Text to speak textarea when Chatterbox Persian is selected', async () => {
+    const view = await render(makeProps());
+    const textarea = view.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!;
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('lang')).toBe('en-US');
+
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
+    expect(view.querySelector<HTMLSelectElement>('select[name="engine"]')?.value).toBe(
+      'chatterbox-fa',
+    );
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('dir')).not.toBe('rtl');
+    expect(textarea.getAttribute('lang')).toBe('fa-IR');
+
+    await setValue(textarea, 'سلام دنیا');
+    expect(textarea.getAttribute('dir')).toBe('auto');
+    expect(textarea.getAttribute('lang')).toBe('fa-IR');
   });
 
   it('labels passed preflight without claiming inference readiness and gives local setup guidance', async () => {
@@ -532,15 +554,15 @@ describe('SpeechGenerationPanel', () => {
         language: 'fa-IR',
         modelId: 'chatterbox-fa',
         text: persianText,
-        purpose: 'personal-noncommercial',
+        purpose: 'general',
       },
       options: {
         referenceAssetId: 'asset-voice-one',
-        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+        consent: { acknowledged: true, purpose: 'general' },
       },
     });
     const consentLabel = view.querySelector('input[type="checkbox"]')?.closest('label');
-    expect(consentLabel?.textContent).toContain('personal, non-commercial use only');
+    expect(consentLabel?.textContent).toContain('permission to use this reference voice');
   });
 
   it('sends only the selected text, bound profile and stock voice on the configured provider route', async () => {

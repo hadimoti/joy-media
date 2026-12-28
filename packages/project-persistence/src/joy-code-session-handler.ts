@@ -147,7 +147,7 @@ export function createJoyCodeSessionNativeHandlers(
       } catch {
         return { schemaVersion: 1, status: 'invalid-record', code: 'INVALID_RECORD' };
       }
-      if (byteLength(payload) > 512 * 1024)
+      if (byteLength(payload) > 2 * 1024 * 1024)
         return { schemaVersion: 1, status: 'invalid-record', code: 'INVALID_RECORD' };
 
       try {

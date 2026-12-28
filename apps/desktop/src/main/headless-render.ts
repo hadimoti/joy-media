@@ -18,8 +18,10 @@ import {
   constants,
   fstatSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   realpathSync,
   readSync,
   statSync,
@@ -124,15 +126,27 @@ interface NativePngSequencePlan {
   readonly rate: { readonly num: number; readonly den: number };
 }
 
+interface RenderLiveSnapshotScope {
+  readonly headPath: string;
+  readonly assetsDir: string;
+}
+
 interface RenderRequest {
   readonly version: 1;
   readonly kind: 'render';
   readonly databasePath: string;
   readonly folder?: RenderFolderScope;
+  readonly liveSnapshot?: RenderLiveSnapshotScope;
   readonly projectId: string;
   readonly expectedRevision: string;
   readonly preset: string;
   readonly range?: RenderRangeSeconds;
+  readonly videoBitrate?: number;
+  readonly crf?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly durationMode?: 'active' | 'composition';
   readonly busId?: string;
 }
 
@@ -371,7 +385,57 @@ function readRequest(requestPath: string): HeadlessRequest {
   )
     throw new Error('Invalid offscreen render request.');
   const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
+  const liveSnapshot =
+    'liveSnapshot' in request
+      ? parseRenderLiveSnapshotScope(request.liveSnapshot, dirname(requestPath))
+      : undefined;
   const range = 'range' in request ? parseRenderRangeSeconds(request.range) : undefined;
+  const rawVideoBitrate = 'videoBitrate' in request ? request.videoBitrate : undefined;
+  if (
+    rawVideoBitrate !== undefined &&
+    (typeof rawVideoBitrate !== 'number' ||
+      !Number.isSafeInteger(rawVideoBitrate) ||
+      rawVideoBitrate <= 0 ||
+      rawVideoBitrate > 300_000_000)
+  )
+    throw new Error('Invalid offscreen render videoBitrate.');
+  const rawCrf = 'crf' in request ? request.crf : undefined;
+  if (
+    rawCrf !== undefined &&
+    (typeof rawCrf !== 'number' || !Number.isFinite(rawCrf) || rawCrf < 0 || rawCrf > 51)
+  )
+    throw new Error('Invalid offscreen render crf.');
+  const rawWidth = 'width' in request ? request.width : undefined;
+  if (
+    rawWidth !== undefined &&
+    (typeof rawWidth !== 'number' ||
+      !Number.isSafeInteger(rawWidth) ||
+      rawWidth < 16 ||
+      rawWidth > 8192)
+  )
+    throw new Error('Invalid offscreen render width.');
+  const rawHeight = 'height' in request ? request.height : undefined;
+  if (
+    rawHeight !== undefined &&
+    (typeof rawHeight !== 'number' ||
+      !Number.isSafeInteger(rawHeight) ||
+      rawHeight < 16 ||
+      rawHeight > 8192)
+  )
+    throw new Error('Invalid offscreen render height.');
+  const rawFps = 'fps' in request ? request.fps : undefined;
+  if (
+    rawFps !== undefined &&
+    (typeof rawFps !== 'number' || !Number.isFinite(rawFps) || rawFps < 1 || rawFps > 240)
+  )
+    throw new Error('Invalid offscreen render fps.');
+  const rawDurationMode = 'durationMode' in request ? request.durationMode : undefined;
+  if (
+    rawDurationMode !== undefined &&
+    rawDurationMode !== 'active' &&
+    rawDurationMode !== 'composition'
+  )
+    throw new Error('Invalid offscreen render durationMode.');
   const rawBusId = 'busId' in request ? request.busId : undefined;
   const busId = typeof rawBusId === 'string' ? rawBusId : undefined;
   if (
@@ -385,12 +449,46 @@ function readRequest(requestPath: string): HeadlessRequest {
     kind: 'render',
     databasePath: request.databasePath,
     ...(folder === undefined ? {} : { folder }),
+    ...(liveSnapshot === undefined ? {} : { liveSnapshot }),
     projectId: request.projectId,
     expectedRevision: request.expectedRevision,
     preset: request.preset,
     ...(range === undefined ? {} : { range }),
+    ...(rawVideoBitrate === undefined ? {} : { videoBitrate: rawVideoBitrate }),
+    ...(rawCrf === undefined ? {} : { crf: rawCrf }),
+    ...(rawWidth === undefined ? {} : { width: rawWidth }),
+    ...(rawHeight === undefined ? {} : { height: rawHeight }),
+    ...(rawFps === undefined ? {} : { fps: rawFps }),
+    ...(rawDurationMode === undefined ? {} : { durationMode: rawDurationMode }),
     ...(busId === undefined ? {} : { busId }),
   };
+}
+
+function parseRenderLiveSnapshotScope(
+  value: unknown,
+  stageDirectory: string,
+): RenderLiveSnapshotScope {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 2 ||
+    typeof value.headPath !== 'string' ||
+    typeof value.assetsDir !== 'string'
+  )
+    throw new Error('Invalid live snapshot render scope.');
+  const expectedHeadPath = resolve(join(stageDirectory, 'live-head.json'));
+  const headPath = resolve(value.headPath);
+  const assetsDir = resolve(value.assetsDir);
+  if (
+    headPath !== expectedHeadPath ||
+    !existsSync(headPath) ||
+    !existsSync(assetsDir) ||
+    basename(assetsDir) !== 'assets'
+  )
+    throw new Error('Invalid live snapshot render paths.');
+  const assetsStat = lstatSync(assetsDir);
+  if (assetsStat.isSymbolicLink() || !assetsStat.isDirectory())
+    throw new Error('Invalid live snapshot assets directory.');
+  return { headPath, assetsDir };
 }
 
 function parseRenderFolderScope(value: unknown): RenderFolderScope {
@@ -758,6 +856,19 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         })();
         await folderOpening;
         if (completed) return;
+      } else if (request.kind === 'render' && request.liveSnapshot !== undefined) {
+        const snapshotRaw = JSON.parse(readFileSync(request.liveSnapshot.headPath, 'utf8')) as {
+          readonly projectId?: unknown;
+          readonly revision?: unknown;
+          readonly bundle?: unknown;
+        };
+        if (
+          snapshotRaw.projectId !== request.projectId ||
+          snapshotRaw.revision !== request.expectedRevision ||
+          !isRecord(snapshotRaw.bundle)
+        )
+          throw new Error('The live render snapshot does not match the requested revision.');
+        head = snapshotRaw as ReturnType<typeof readSavedProjectHead>;
       } else if (
         request.kind === 'render' ||
         request.kind === 'sample-frame' ||
@@ -994,6 +1105,28 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             throw new Error('The verified folder media copy could not be disposed.');
           if (hasReadError) throw readError;
           contents = contents!;
+        } else if (request.kind === 'render' && request.liveSnapshot !== undefined) {
+          if (
+            typeof expected.sha256 !== 'string' ||
+            !/^[a-f0-9]{64}$/u.test(expected.sha256) ||
+            typeof expected.bytes !== 'number' ||
+            !Number.isSafeInteger(expected.bytes) ||
+            expected.bytes < 1
+          )
+            return undefined;
+          if (totalMediaBytes + expected.bytes > MAX_MEDIA_BYTES)
+            throw new Error('The offscreen media limit was exceeded.');
+          totalMediaBytes += expected.bytes;
+          const stagedFile = join(request.liveSnapshot.assetsDir, `${expected.sha256}.bin`);
+          if (!existsSync(stagedFile)) return undefined;
+          const st = lstatSync(stagedFile);
+          if (st.isSymbolicLink() || !st.isFile() || st.size !== expected.bytes) return undefined;
+          contents = await readFile(stagedFile);
+          if (
+            contents.byteLength !== expected.bytes ||
+            createHash('sha256').update(contents).digest('hex') !== expected.sha256
+          )
+            return undefined;
         } else {
           const asset = resolveNativeProjectOriginal(request.databasePath, expected);
           if (asset.status !== 'ready') return undefined;
@@ -1135,13 +1268,23 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           bundle: head.bundle,
           preset: request.preset,
           ...(request.range === undefined ? {} : { range: request.range }),
+          ...(request.videoBitrate === undefined ? {} : { videoBitrate: request.videoBitrate }),
+          ...(request.crf === undefined ? {} : { crf: request.crf }),
+          ...(request.width === undefined ? {} : { width: request.width }),
+          ...(request.height === undefined ? {} : { height: request.height }),
+          ...(request.fps === undefined ? {} : { fps: request.fps }),
+          ...(request.durationMode === undefined ? {} : { durationMode: request.durationMode }),
           ...(request.preset === 'audio-bus' && request.busId !== undefined
             ? { busId: request.busId }
             : {}),
-          ...(request.preset === 'audio-bus' || renderFolder !== undefined
+          ...(request.preset === 'audio-bus' ||
+          renderFolder !== undefined ||
+          request.liveSnapshot !== undefined
             ? { ownerRevision: head.revision }
             : {}),
-          ...(renderFolder === undefined ? {} : { verifiedFolderMedia: true }),
+          ...(renderFolder === undefined && request.liveSnapshot === undefined
+            ? {}
+            : { verifiedFolderMedia: true }),
           nativeAac: process.platform === 'linux' && request.preset !== 'audio-bus',
         };
       });
@@ -1627,9 +1770,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
                 )
               : checkedVerification(verification);
         if (
-          request.preset === 'custom' ||
-          request.preset === 'prores' ||
-          request.preset === 'png-sequence'
+          (request.preset === 'custom' ||
+            request.preset === 'prores' ||
+            request.preset === 'png-sequence') &&
+          request.fps === undefined
         ) {
           const timeline = head.bundle.timeline;
           const rate = timeline.compositions[timeline.rootCompositionId]?.frameRate;
@@ -1661,6 +1805,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             lifecycle.ok && lifecycle.value.kind === 'found' && lifecycle.value.state === 'active'
               ? lifecycle.value.head
               : undefined;
+        } else if (request.liveSnapshot !== undefined) {
+          current = head;
         } else {
           current = readSavedProjectHead(request.databasePath, request.projectId);
         }
