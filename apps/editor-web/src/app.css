@@ -3576,7 +3576,8 @@ label {
   width: 1px;
   align-self: stretch;
   margin: 0.2rem 0.25rem;
-  background: var(--joy-border);
+  background: var(--joy-range-track-inset);
+  opacity: 1;
 }
 
 .timeline-toolbar-group {

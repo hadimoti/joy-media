@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
 const css = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
+const polishCss = readFileSync(new URL('./designer-ui-polish.css', import.meta.url), 'utf8');
 
 it('uses the panel surface behind empty timeline space and transparent default lanes', () => {
   expect(css).toMatch(/\.timeline-panel\s*\{\s*--timeline-lane-bg:\s*var\(--joy-bg-panel\)\s*;/u);
@@ -31,5 +32,14 @@ it('fills rounded timeline toolbar button badges with the darker inset gray (#19
   );
   expect(css).toMatch(
     /\.timeline-data-lanes-toggle\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--joy-bg-inset\)\s*;/u,
+  );
+});
+
+it('renders crisp darker vertical divider lines on the timeline toolbar', () => {
+  expect(css).toMatch(
+    /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-range-track-inset\)\s*;[^}]*opacity:\s*1\s*;/u,
+  );
+  expect(polishCss).toMatch(
+    /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-range-track-inset\)\s*;[^}]*opacity:\s*1\s*;/u,
   );
 });
