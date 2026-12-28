@@ -1875,6 +1875,8 @@ export class EditorSession {
       sequence: ++this.#sequence,
       ...(expectedVisualSnapshot === undefined ? {} : { expectedVisualSnapshot }),
     });
+    let evictedTimeline = false;
+    let evictedVisual = false;
     while (this.#undo.length > MAX_UNDO_DEPTH) {
       const evicted = this.#undo.shift();
       if (evicted === undefined) break;
@@ -1883,6 +1885,30 @@ export class EditorSession {
         else if (operation === 'graph') this.#graphUndo.shift();
         else if (operation === 'artifact') this.#artifactUndo.shift();
         else if (operation === 'look-instance') this.#lookInstancesSnapshotUndo.shift();
+        else if (operation === 'timeline') evictedTimeline = true;
+        else if (operation === 'visual-object') evictedVisual = true;
+      }
+    }
+    if (evictedTimeline) {
+      let retainedTimeline = 0;
+      for (const entry of this.#undo) {
+        for (const op of entry.operations) {
+          if (op === 'timeline') retainedTimeline += 1;
+        }
+      }
+      while (this.#timeline.undoCount > retainedTimeline) {
+        this.#timeline.evictOldestUndo();
+      }
+    }
+    if (evictedVisual) {
+      let retainedVisual = 0;
+      for (const entry of this.#undo) {
+        for (const op of entry.operations) {
+          if (op === 'visual-object') retainedVisual += 1;
+        }
+      }
+      while (this.#visualObjects.undoCount > retainedVisual) {
+        this.#visualObjects.evictOldestUndo();
       }
     }
     while (this.#snapshotUndo.length > MAX_UNDO_DEPTH) {

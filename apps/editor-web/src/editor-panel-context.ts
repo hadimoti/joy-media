@@ -106,6 +106,12 @@ export interface EditorPanelContextValue {
   readonly clipFrameTick: number;
   readonly timelineProject: SpikeProject;
   readonly visualProject: JoyProjectV1;
+  /** Playhead held constant while playing and updated immediately on pause/paused seeks. */
+  readonly pausedPlayheadUs?: number;
+  /** Transient live preview document for slider drags before commit. */
+  readonly transientVisualPreview?: JoyProjectV1 | undefined;
+  readonly setTransientVisualPreview?: (next: JoyProjectV1 | undefined) => void;
+  readonly setTransientAudioPreview?: (next: AudioState | undefined) => void;
   readonly controlPlaneProject: ControlPlaneProjectBinding;
   readonly controlPlaneReady: boolean;
   readonly loadProjectAssetBlob: (

@@ -7343,6 +7343,9 @@ export function AgentPanel({
               cancelAnimationFrame(byokStreamRafId);
             }
             byokStreamRafId = undefined;
+            if (pendingByokUsage !== undefined) {
+              setLastRunPublicUsage(pendingByokUsage);
+            }
             pendingByokUsage = undefined;
             pendingByokReset = false;
             pendingByokText = '';

@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   type ChangeEvent,
@@ -230,9 +231,22 @@ export interface SliderPropertyControlProps {
   readonly ariaLabel: string;
   readonly min: number;
   readonly max: number;
-  readonly step: number;
+  readonly step?: number | undefined;
   readonly disabled?: boolean | undefined;
+  readonly title?: string | undefined;
+  readonly className?: string | undefined;
 }
+
+const SLIDER_STEP_KEYS = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
 
 export function SliderPropertyControl({
   value,
@@ -242,27 +256,89 @@ export function SliderPropertyControl({
   max,
   step,
   disabled = false,
+  title,
+  className = 'property-control-slider',
 }: SliderPropertyControlProps) {
-  const begin = (_event: PointerEvent<HTMLInputElement>) => adapter.begin();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const adapterRef = useRef(adapter);
+  adapterRef.current = adapter;
+  const cleanupWindowPointerRef = useRef<(() => void) | null>(null);
+
+  const detachWindowPointer = () => {
+    cleanupWindowPointerRef.current?.();
+    cleanupWindowPointerRef.current = null;
+  };
+
+  useEffect(() => {
+    const element = inputRef.current;
+    if (element === null) return;
+    const onNativeChange = () => {
+      detachWindowPointer();
+      adapterRef.current.commit();
+    };
+    element.addEventListener('change', onNativeChange);
+    return () => {
+      element.removeEventListener('change', onNativeChange);
+      detachWindowPointer();
+    };
+  }, []);
+
+  const begin = (_event: PointerEvent<HTMLInputElement>) => {
+    detachWindowPointer();
+    adapterRef.current.begin();
+    const onWindowUp = () => {
+      detachWindowPointer();
+      adapterRef.current.commit();
+    };
+    const onWindowCancel = () => {
+      detachWindowPointer();
+      adapterRef.current.cancel();
+    };
+    window.addEventListener('pointerup', onWindowUp);
+    window.addEventListener('pointercancel', onWindowCancel);
+    cleanupWindowPointerRef.current = () => {
+      window.removeEventListener('pointerup', onWindowUp);
+      window.removeEventListener('pointercancel', onWindowCancel);
+    };
+  };
   return (
     <input
-      className="property-control-slider"
+      ref={inputRef}
+      {...(className === '' ? {} : { className })}
       type="range"
       aria-label={ariaLabel}
+      title={title}
       min={min}
       max={max}
-      step={step}
+      {...(step === undefined ? {} : { step })}
       value={value}
       disabled={disabled}
-      onFocus={adapter.begin}
+      onFocus={() => adapterRef.current.begin()}
       onPointerDown={begin}
-      onPointerUp={adapter.commit}
-      onPointerCancel={adapter.cancel}
-      onChange={(event) => adapter.preview(event.currentTarget.valueAsNumber)}
-      onBlur={adapter.commit}
+      onPointerUp={() => {
+        detachWindowPointer();
+        adapterRef.current.commit();
+      }}
+      onPointerCancel={() => {
+        detachWindowPointer();
+        adapterRef.current.cancel();
+      }}
+      onChange={(event) => {
+        const next = event.currentTarget.valueAsNumber;
+        if (Number.isFinite(next)) adapterRef.current.preview(next);
+      }}
+      onBlur={() => {
+        detachWindowPointer();
+        adapterRef.current.commit();
+      }}
       onKeyDown={(event) => {
-        cancelOnEscape(event, adapter);
-        commitOnEnter(event, adapter);
+        cancelOnEscape(event, adapterRef.current);
+        commitOnEnter(event, adapterRef.current);
+      }}
+      onKeyUp={(event) => {
+        if (SLIDER_STEP_KEYS.has(event.key)) {
+          adapterRef.current.commit();
+        }
       }}
     />
   );

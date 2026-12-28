@@ -518,11 +518,12 @@ function MonitorPanelContent({
     stagedDocumentPreviewKey !== undefined &&
     documentPreviewAcknowledgement !== stagedDocumentPreviewKey;
   const previewVisualProject =
-    !agentPreviewBefore &&
+    context.transientVisualPreview ??
+    (!agentPreviewBefore &&
     agentPreviewState.document !== undefined &&
     agentPreviewState.document.baseRevision === session.projectRevisionId
       ? agentPreviewState.document.preview
-      : visualProject;
+      : visualProject);
   const [projectFontTick, setProjectFontTick] = useState(0);
   useEffect(() => {
     const changed = () => setProjectFontTick((value) => value + 1);

@@ -628,6 +628,16 @@ export class VisualObjectProjectHistory {
     return [...this.#redo].reverse();
   }
 
+  /** Number of undo entries currently retained. */
+  get undoCount(): number {
+    return this.#undo.length;
+  }
+
+  /** Drops the oldest undo entry when an outer session bounds history depth. */
+  evictOldestUndo(): void {
+    this.#undo.shift();
+  }
+
   apply(transaction: VisualObjectTransaction): JoyProjectV1 {
     const result = applyVisualObjectProjectTransactionWithRecord(this.#present, transaction);
     this.#present = result.project;

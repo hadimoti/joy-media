@@ -36,16 +36,15 @@ describe('useSpeechModelStatus', () => {
     vi.useRealTimers();
   });
 
-  it('does not poll in the background once settled on idle statuses', async () => {
+  it('does not poll in the background once settled on live worker statuses', async () => {
     for (const [index, settled] of [
       READY,
       SETUP,
       [
         {
           modelId: 'kokoro-82m' as const,
-          state: 'last-observed' as const,
-          lastObservedState: 'preflight-ready' as const,
-          lastObservedAt: '2026-01-01',
+          state: 'incompatible' as const,
+          reasonCode: 'INCOMPATIBLE_ENGINE',
         },
       ],
     ].entries()) {
@@ -61,6 +60,56 @@ describe('useSpeechModelStatus', () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
       expect(speechStatus).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('keeps polling on cold-boot worker unavailability or last-observed status until live hello settles', async () => {
+    const coldBootStates: readonly (readonly SpeechModelStatus[])[] = [
+      [{ modelId: 'kokoro-82m', state: 'unavailable', reasonCode: 'WORKER_UNAVAILABLE' }],
+      [
+        {
+          modelId: 'kokoro-82m',
+          state: 'unavailable',
+          reasonCode: 'CURRENT_WORKER_HELLO_NOT_CONFIRMED',
+        },
+      ],
+      [
+        {
+          modelId: 'kokoro-82m',
+          state: 'last-observed',
+          reasonCode: 'WORKER_NOT_LIVE',
+          lastObservedState: 'preflight-ready',
+          lastObservedAt: '2026-01-01',
+        },
+      ],
+      [
+        {
+          modelId: 'kokoro-82m',
+          state: 'last-observed',
+          reasonCode: 'WORKER_LIVENESS_UNKNOWN',
+          lastObservedState: 'preflight-ready',
+          lastObservedAt: '2026-01-01',
+        },
+      ],
+    ];
+    for (const [index, pending] of coldBootStates.entries()) {
+      const speechStatus = vi
+        .fn<SpeechStatusSource['speechStatus']>()
+        .mockResolvedValueOnce({ models: pending })
+        .mockResolvedValue({ models: READY });
+      await act(async () =>
+        root.render(<Probe source={{ speechStatus }} resetKey={`cold-${index}`} />),
+      );
+      expect(seen).toEqual(pending);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(seen).toEqual(READY);
+      expect(speechStatus).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(speechStatus).toHaveBeenCalledTimes(2);
     }
   });
 

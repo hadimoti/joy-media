@@ -780,6 +780,8 @@ export interface DesktopAssetCatalog {
     readonly image: number;
     readonly video?: number;
   };
+  /** Stat-cached 3D model count returned with catalog metadata so the 3D tab badge is accurate before opening 3D. */
+  readonly models3dTotal?: number;
   readonly assets: readonly unknown[];
 }
 

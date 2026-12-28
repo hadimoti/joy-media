@@ -46,26 +46,32 @@ export class BrowserProjectStore<P, T> implements ProjectStore<P, T> {
     const nextTransactions = project.transactions.filter(
       (entry) => entry.revision > oldestRetainedRevision,
     );
-    this.write({
-      projects: {
-        ...database.projects,
-        [projectId]: {
-          snapshots: nextSnapshots,
-          transactions: nextTransactions,
+    this.write(
+      {
+        projects: {
+          ...database.projects,
+          [projectId]: {
+            snapshots: nextSnapshots,
+            transactions: nextTransactions,
+          },
         },
       },
-    });
+      projectId,
+    );
   }
 
   writeTransaction(projectId: string, transaction: StoredTransaction<T>): void {
     const database = this.read(projectId);
     const project = database.projects[projectId] ?? { snapshots: [], transactions: [] };
-    this.write({
-      projects: {
-        ...database.projects,
-        [projectId]: { ...project, transactions: [...project.transactions, transaction] },
+    this.write(
+      {
+        projects: {
+          ...database.projects,
+          [projectId]: { ...project, transactions: [...project.transactions, transaction] },
+        },
       },
-    });
+      projectId,
+    );
   }
 
   snapshots(projectId: string): readonly StoredSnapshot<P>[] {
@@ -155,13 +161,22 @@ export class BrowserProjectStore<P, T> implements ProjectStore<P, T> {
     );
   }
 
-  private write(database: BrowserDatabase<P, T>): void {
+  private write(database: BrowserDatabase<P, T>, validatedProjectId?: string): void {
     const serialized = JSON.stringify(database);
     this.storage.setItem(this.storageKey, serialized);
+    const validatedProjects = new Set<string>();
+    if (this.cache !== undefined) {
+      for (const id of this.cache.validatedProjects) {
+        if (Object.hasOwn(database.projects, id)) validatedProjects.add(id);
+      }
+    }
+    if (validatedProjectId !== undefined && Object.hasOwn(database.projects, validatedProjectId)) {
+      validatedProjects.add(validatedProjectId);
+    }
     this.cache = {
       raw: serialized,
       database,
-      validatedProjects: new Set(Object.keys(database.projects)),
+      validatedProjects,
     };
   }
 }

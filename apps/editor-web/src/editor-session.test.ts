@@ -1259,4 +1259,41 @@ describe('EditorSession', () => {
     }
     expect(undone).toBe(200);
   });
+
+  it('bounds underlying timeline and visual-object undo stacks at 200 entries', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const rootId = session.timelineProject.rootCompositionId;
+    for (let i = 0; i < 205; i += 1) {
+      session.dispatchTimeline({
+        label: `Move ${i}`,
+        commands: [
+          {
+            type: 'timeline.moveClip',
+            payload: {
+              compositionId: rootId,
+              trackId: 'track-0',
+              clipId: 'product',
+              newStartUs: 100_000_000 + i * 1_000,
+            },
+          },
+        ],
+      });
+    }
+    let undone = 0;
+    while (session.canUndo) {
+      session.undo();
+      undone += 1;
+    }
+    expect(undone).toBe(200);
+    // After undoing 200 moves (from move #204 back to state after move #4),
+    // the oldest 5 moves were evicted cleanly and cannot be undone further.
+    const movedClip = session.timelineProject.compositions[rootId]!.tracks[0]!.clips.find(
+      (c) => c.id === 'product',
+    )!;
+    expect(movedClip.startUs).toBe(100_000_000 + 4 * 1_000);
+  });
 });

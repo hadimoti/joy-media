@@ -1,5 +1,5 @@
 import { editableSeedScene, seedSceneText, updateSeedSceneText } from './seed-scene-text.js';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type {
   JoyProjectV1,
   TextDocumentV1,
@@ -19,6 +19,10 @@ import { PanelShell } from './PanelShell.js';
 import { SlidingTabFrame } from './SlidingTabFrame.js';
 import { ColorSwatchPicker } from './ColorPickerPopover.js';
 import { PropertyRow } from './components/PropertyRow.js';
+import {
+  SliderPropertyControl,
+  useTransientPropertyControl,
+} from './components/PropertyControlAdapters.js';
 import { TextTabIcon } from './icons.js';
 import { resolveObjectIdForSelection } from './sticker-bindings.js';
 import { TEXT_TEMPLATES, type TextTemplateV1 } from './text-template-catalog.js';
@@ -26,49 +30,63 @@ import { insertTextTemplate } from './text-template-transaction.js';
 import type { EditorSession } from './editor-session.js';
 
 function TextRangeRow({
+  targetKey,
   label,
   value,
   formatValue,
   min,
   max,
   step,
+  onPreview,
+  onPreviewEnd,
   onCommit,
 }: {
+  readonly targetKey: string;
   readonly label: string;
   readonly value: number;
   readonly formatValue: (v: number) => string;
   readonly min: number;
   readonly max: number;
   readonly step?: number | undefined;
+  readonly onPreview?: ((next: number) => void) | undefined;
+  readonly onPreviewEnd?: (() => void) | undefined;
   readonly onCommit: (next: number) => void;
 }) {
   const [draft, setDraft] = useState<number | null>(null);
-  const draftRef = useRef<number | null>(null);
   const displayed = draft ?? value;
-  const commit = () => {
-    const pending = draftRef.current;
-    if (pending === null) return;
-    draftRef.current = null;
+  useEffect(() => {
     setDraft(null);
-    onCommit(pending);
-  };
+  }, [targetKey]);
+  const adapter = useTransientPropertyControl<number>(
+    {
+      read: () => displayed,
+      preview: (next) => {
+        setDraft(next);
+        onPreview?.(next);
+      },
+      restore: () => {
+        setDraft(null);
+        onPreviewEnd?.();
+      },
+      commit: ({ next }) => {
+        setDraft(null);
+        onPreviewEnd?.();
+        onCommit(next);
+      },
+    },
+    label,
+    targetKey,
+  );
   return (
     <PropertyRow label={label} value={formatValue(displayed)}>
-      <input
-        type="range"
+      <SliderPropertyControl
+        value={displayed}
+        adapter={adapter}
+        ariaLabel={label}
         min={min}
         max={max}
-        {...(step !== undefined ? { step } : {})}
-        value={displayed}
-        onChange={(event) => {
-          const next = event.currentTarget.valueAsNumber;
-          draftRef.current = next;
-          setDraft(next);
-        }}
-        onPointerUp={commit}
-        onPointerCancel={commit}
-        onKeyUp={commit}
-        onBlur={commit}
+        step={step}
+        className=""
       />
     </PropertyRow>
   );
@@ -150,6 +168,7 @@ export function TextPanel({
   playheadUs,
   onSelectClip,
   onProjectChange,
+  onProjectPreview,
   onProjectRevision,
   onImportProjectFont,
   onRequestInspectorEdit,
@@ -160,6 +179,7 @@ export function TextPanel({
   readonly playheadUs: number;
   readonly onSelectClip: (clipIds: readonly string[]) => void;
   readonly onProjectChange: (project: JoyProjectV1) => void;
+  readonly onProjectPreview?: ((project: JoyProjectV1 | undefined) => void) | undefined;
   readonly onProjectRevision: () => void;
   readonly onImportProjectFont?:
     ((file: File, objectId: string, stillSelected: () => boolean) => Promise<void>) | undefined;
@@ -305,12 +325,26 @@ export function TextPanel({
                     projectFontSelection.capture(selectedText.id),
                   )
           }
-          onChange={(next) =>
+          onPreview={
+            onProjectPreview === undefined
+              ? undefined
+              : (next) =>
+                  onProjectPreview(
+                    next === undefined
+                      ? undefined
+                      : {
+                          ...project,
+                          visualObjects: { ...project.visualObjects, [next.id]: next },
+                        },
+                  )
+          }
+          onChange={(next) => {
+            onProjectPreview?.(undefined);
             onProjectChange({
               ...project,
               visualObjects: { ...project.visualObjects, [next.id]: next },
-            })
-          }
+            });
+          }}
         />
       )}
     </PanelShell>
@@ -535,11 +569,13 @@ function TemplatePreview({ template }: { readonly template: TextTemplateV1 }) {
 
 export function TextEditor({
   object,
+  onPreview,
   onChange,
   projectFonts = [],
   onImportProjectFont,
 }: {
   readonly object: VisualObjectV1;
+  readonly onPreview?: ((next: VisualObjectV1 | undefined) => void) | undefined;
   readonly onChange: (next: VisualObjectV1) => void;
   readonly projectFonts?: readonly { readonly family: string; readonly label: string }[];
   readonly onImportProjectFont?: ((file: File) => Promise<void>) | undefined;
@@ -564,6 +600,9 @@ export function TextEditor({
 
   const update = (patch: Partial<TextStyleV1>) =>
     onChange({ ...object, textStyle: { ...style, ...patch } });
+  const previewStyle = (patch: Partial<TextStyleV1>) =>
+    onPreview?.({ ...object, textStyle: { ...style, ...patch } });
+  const clearPreview = () => onPreview?.(undefined);
   const updateDocument = (nextDocument: TextDocumentV1) =>
     onChange({ ...object, text: textDocumentToString(nextDocument), textDocument: nextDocument });
   const updateRuns = (
@@ -867,20 +906,26 @@ export function TextEditor({
           </label>
         )}
         <TextRangeRow
+          targetKey={`${object.id}:fontSizePx`}
           label="Size"
           value={style.fontSizePx}
           formatValue={(v) => `${Math.round(v)}px`}
           min={24}
           max={220}
+          onPreview={(fontSizePx) => previewStyle({ fontSizePx })}
+          onPreviewEnd={clearPreview}
           onCommit={(fontSizePx) => update({ fontSizePx })}
         />
         <TextRangeRow
+          targetKey={`${object.id}:fontWeight`}
           label="Weight"
           value={style.fontWeight}
           formatValue={(v) => String(v)}
           min={300}
           max={900}
           step={50}
+          onPreview={(fontWeight) => previewStyle({ fontWeight })}
+          onPreviewEnd={clearPreview}
           onCommit={(fontWeight) => update({ fontWeight })}
         />
         <label className="text-editor-row">
@@ -998,12 +1043,23 @@ export function TextEditor({
           />
         </label>
         <TextRangeRow
+          targetKey={`${object.id}:strokeWidthPx`}
           label="Stroke width"
           value={style.stroke?.widthPx ?? 0}
           formatValue={(v) => `${v}px`}
           min={0}
           max={12}
           step={1}
+          onPreview={(widthPx) =>
+            previewStyle({
+              stroke: {
+                color: style.stroke?.color ?? '#f6c453',
+                widthPx,
+                opacity: 1,
+              },
+            })
+          }
+          onPreviewEnd={clearPreview}
           onCommit={(widthPx) =>
             update({
               stroke: {
@@ -1033,11 +1089,24 @@ export function TextEditor({
           />
         </label>
         <TextRangeRow
+          targetKey={`${object.id}:shadowBlurPx`}
           label="Shadow blur"
           value={style.shadow?.blurPx ?? 0}
           formatValue={(v) => `${v}px`}
           min={0}
           max={32}
+          onPreview={(blurPx) =>
+            previewStyle({
+              shadow: {
+                color: style.shadow?.color ?? '#000000',
+                offsetX: style.shadow?.offsetX ?? 4,
+                offsetY: style.shadow?.offsetY ?? 4,
+                blurPx,
+                opacity: style.shadow?.opacity ?? 0.55,
+              },
+            })
+          }
+          onPreviewEnd={clearPreview}
           onCommit={(blurPx) =>
             update({
               shadow: {
@@ -1067,12 +1136,15 @@ export function TextEditor({
           />
         </label>
         <TextRangeRow
+          targetKey={`${object.id}:opacity`}
           label="Opacity"
           value={style.opacity}
           formatValue={(v) => v.toFixed(2)}
           min={0}
           max={1}
           step={0.01}
+          onPreview={(opacity) => previewStyle({ opacity })}
+          onPreviewEnd={clearPreview}
           onCommit={(opacity) => update({ opacity })}
         />
         <label className="text-editor-row">

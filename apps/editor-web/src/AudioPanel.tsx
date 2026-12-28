@@ -2,7 +2,7 @@
  * Audio Studio: local-worker-first architecture surface plus Fairlight-lite mixer.
  */
 
-import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useMemo, useState } from 'react';
 import { EditorPanelContext } from './editor-panel-context.js';
 import { computeMeter } from '@joy-media/audio-core';
 import { meterFill } from './monitor/monitor-transport-model.js';
@@ -35,6 +35,10 @@ import {
   WorkflowPathIcon,
 } from './icons.js';
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
+import {
+  SliderPropertyControl,
+  useTransientPropertyControl,
+} from './components/PropertyControlAdapters.js';
 import { usePopup } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
 import { panelTabIconUrl, panelTabSvgIcon } from './panel-tab-icons.js';
@@ -190,6 +194,7 @@ interface AudioPanelProps {
   readonly enhanceScopes?: readonly AudioEnhanceScopeOption[];
   readonly audioState: AudioState;
   readonly onAudioChange: (next: AudioState, label: string) => void;
+  readonly onAudioPreview?: ((next: AudioState | undefined) => void) | undefined;
   /** Shared durable animation map; omitted in simple/read-only embeddings. */
   readonly project?: Pick<JoyProjectV1, 'propertyAnimations'>;
   readonly playheadUs?: number;
@@ -360,6 +365,7 @@ function ModelRow({ model }: { readonly model: AudioModelSpec }) {
 const METER_CHANGE_EPSILON = 1e-4;
 
 function TwoPhaseRangeRow({
+  targetKey,
   label,
   value,
   formatValue,
@@ -371,8 +377,11 @@ function TwoPhaseRangeRow({
   disabled = false,
   wrapControl = false,
   keyframeProps,
+  onPreview,
+  onPreviewEnd,
   onCommit,
 }: {
+  readonly targetKey: string;
   readonly label: string;
   readonly value: number;
   readonly formatValue: (v: number) => string;
@@ -384,37 +393,46 @@ function TwoPhaseRangeRow({
   readonly disabled?: boolean | undefined;
   readonly wrapControl?: boolean | undefined;
   readonly keyframeProps?: Record<string, unknown> | undefined;
+  readonly onPreview?: ((next: number) => void) | undefined;
+  readonly onPreviewEnd?: (() => void) | undefined;
   readonly onCommit: (next: number) => void;
 }) {
   const [draft, setDraft] = useState<number | null>(null);
-  const draftRef = useRef<number | null>(null);
   const displayed = draft ?? value;
-  const commit = () => {
-    const pending = draftRef.current;
-    if (pending === null) return;
-    draftRef.current = null;
+  useEffect(() => {
     setDraft(null);
-    onCommit(pending);
-  };
+  }, [targetKey]);
+  const adapter = useTransientPropertyControl<number>(
+    {
+      read: () => displayed,
+      preview: (next) => {
+        setDraft(next);
+        onPreview?.(next);
+      },
+      restore: () => {
+        setDraft(null);
+        onPreviewEnd?.();
+      },
+      commit: ({ next }) => {
+        setDraft(null);
+        onPreviewEnd?.();
+        onCommit(next);
+      },
+    },
+    label,
+    targetKey,
+  );
   const input = (
-    <input
-      type="range"
+    <SliderPropertyControl
+      value={displayed}
+      adapter={adapter}
+      ariaLabel={ariaLabel}
+      title={title}
       min={min}
       max={max}
       step={step}
-      value={displayed}
-      aria-label={ariaLabel}
-      title={title}
       disabled={disabled}
-      onChange={(event) => {
-        const next = event.currentTarget.valueAsNumber;
-        draftRef.current = next;
-        setDraft(next);
-      }}
-      onPointerUp={commit}
-      onPointerCancel={commit}
-      onKeyUp={commit}
-      onBlur={commit}
+      className=""
     />
   );
   return (
@@ -544,6 +562,7 @@ export function AudioPanel({
   enhanceScopes,
   audioState,
   onAudioChange,
+  onAudioPreview,
   project,
   playheadUs = 0,
   onDispatch,
@@ -697,11 +716,22 @@ export function AudioPanel({
   const dispatch = (command: AudioCommand, label: string) => {
     try {
       const { state } = applyAudioCommand(prepareAudioCommandState(audioState, clipIds), command);
+      onAudioPreview?.(undefined);
       onAudioChange(state, label);
     } catch (error) {
       console.warn('audio command rejected', error);
     }
   };
+  const previewCommand = (command: AudioCommand) => {
+    if (onAudioPreview === undefined) return;
+    try {
+      const { state } = applyAudioCommand(prepareAudioCommandState(audioState, clipIds), command);
+      onAudioPreview(state);
+    } catch {
+      /* ignore transient preview error */
+    }
+  };
+  const clearPreview = () => onAudioPreview?.(undefined);
 
   const selectedWorkflow =
     AUDIO_WORKFLOW_PRESETS.find((preset) => preset.id === workflowId) ?? AUDIO_WORKFLOW_PRESETS[0]!;
@@ -1469,6 +1499,7 @@ export function AudioPanel({
                 <span className="audio-strip-status">{master.mute ? 'Muted' : 'Live'}</span>
               </div>
               <TwoPhaseRangeRow
+                targetKey={`master:${master.id}:gain`}
                 label="Master gain"
                 value={master.gain}
                 formatValue={(v) => v.toFixed(2)}
@@ -1483,6 +1514,10 @@ export function AudioPanel({
                   master.gain,
                   'Master gain',
                 )}
+                onPreview={(gain) =>
+                  previewCommand({ type: 'audioBus.setGain', payload: { busId: master.id, gain } })
+                }
+                onPreviewEnd={clearPreview}
                 onCommit={(gain) =>
                   dispatch(
                     {
@@ -1494,6 +1529,7 @@ export function AudioPanel({
                 }
               />
               <TwoPhaseRangeRow
+                targetKey={`master:${master.id}:pan`}
                 label="Master pan"
                 value={master.pan}
                 formatValue={(v) => v.toFixed(2)}
@@ -1508,6 +1544,10 @@ export function AudioPanel({
                   master.pan,
                   'Master pan',
                 )}
+                onPreview={(pan) =>
+                  previewCommand({ type: 'audioBus.setPan', payload: { busId: master.id, pan } })
+                }
+                onPreviewEnd={clearPreview}
                 onCommit={(pan) =>
                   dispatch(
                     {
@@ -1622,6 +1662,27 @@ export function AudioPanel({
                 item.track?.compositionId === row.compositionId &&
                 item.track.trackId === row.trackId,
             );
+            const previewTrackEdit = (property: 'gain' | 'pan', value: number) => {
+              if (!row.available || onAudioPreview === undefined) return;
+              if (bus === undefined) {
+                previewCommand({
+                  type: 'audioBus.create',
+                  payload: {
+                    id: `track-preview:${row.compositionId}:${row.trackId}`,
+                    name: row.label,
+                    track: { compositionId: row.compositionId, trackId: row.trackId },
+                    [property]: value,
+                  },
+                });
+              } else if (property === 'gain') {
+                previewCommand({
+                  type: 'audioBus.setGain',
+                  payload: { busId: bus.id, gain: value },
+                });
+              } else {
+                previewCommand({ type: 'audioBus.setPan', payload: { busId: bus.id, pan: value } });
+              }
+            };
             const edit = (property: 'gain' | 'pan' | 'mute', value: number | boolean) => {
               if (!row.available) return;
               if (bus === undefined) {
@@ -1679,6 +1740,7 @@ export function AudioPanel({
                 ) : (
                   <>
                     <TwoPhaseRangeRow
+                      targetKey={`track:${row.compositionId}:${row.trackId}:gain`}
                       label="Track gain"
                       value={bus?.gain ?? 1}
                       formatValue={(v) => v.toFixed(2)}
@@ -1695,9 +1757,12 @@ export function AudioPanel({
                               'Track gain',
                             )
                       }
+                      onPreview={(gain) => previewTrackEdit('gain', gain)}
+                      onPreviewEnd={clearPreview}
                       onCommit={(gain) => edit('gain', gain)}
                     />
                     <TwoPhaseRangeRow
+                      targetKey={`track:${row.compositionId}:${row.trackId}:pan`}
                       label="Track pan"
                       value={bus?.pan ?? 0}
                       formatValue={(v) => v.toFixed(2)}
@@ -1710,6 +1775,8 @@ export function AudioPanel({
                           ? undefined
                           : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan')
                       }
+                      onPreview={(pan) => previewTrackEdit('pan', pan)}
+                      onPreviewEnd={clearPreview}
                       onCommit={(pan) => edit('pan', pan)}
                     />
                     <TrackMeter
@@ -1758,6 +1825,7 @@ export function AudioPanel({
                   </button>
                 </div>
                 <TwoPhaseRangeRow
+                  targetKey={`clip:${clipId}:gain`}
                   label="Gain"
                   value={clip.gain}
                   formatValue={(v) => v.toFixed(2)}
@@ -1773,6 +1841,10 @@ export function AudioPanel({
                     clip.gain,
                     'Clip gain',
                   )}
+                  onPreview={(gain) =>
+                    previewCommand({ type: 'audioClip.setGain', payload: { clipId, gain } })
+                  }
+                  onPreviewEnd={clearPreview}
                   onCommit={(gain) =>
                     dispatch(
                       {
@@ -1784,6 +1856,7 @@ export function AudioPanel({
                   }
                 />
                 <TwoPhaseRangeRow
+                  targetKey={`clip:${clipId}:pan`}
                   label="Pan"
                   value={clip.pan}
                   formatValue={(v) => v.toFixed(2)}
@@ -1799,6 +1872,10 @@ export function AudioPanel({
                     clip.pan,
                     'Clip pan',
                   )}
+                  onPreview={(pan) =>
+                    previewCommand({ type: 'audioClip.setPan', payload: { clipId, pan } })
+                  }
+                  onPreviewEnd={clearPreview}
                   onCommit={(pan) =>
                     dispatch(
                       {

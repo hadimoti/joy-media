@@ -4913,10 +4913,21 @@ function EditorWorkspace({
       delete window.__JOY_RELEASE_TIMELINE_PROBE__;
     };
   }, [session]);
+  const [transientAudioPreview, setTransientAudioPreview] = useState<AudioState | undefined>(
+    undefined,
+  );
+  const [transientVisualPreview, setTransientVisualPreview] = useState<JoyProjectV1 | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    setTransientAudioPreview(undefined);
+    setTransientVisualPreview(undefined);
+  }, [projectId]);
   // Audio commands keep static mixer state in the project. Universal
   // automation is sampled only for the current playback instant, so it never
   // mutates that durable mixer state while the playhead advances.
   const previewAudioState: AudioState = (() => {
+    if (transientAudioPreview !== undefined) return transientAudioPreview;
     const projectAudio = session.visualProject.audio;
     if (projectAudio === undefined) return audioState;
     const evaluated = evaluateProjectAudioAtTime(
@@ -5620,8 +5631,14 @@ function EditorWorkspace({
   const historyEntries = session.historyEntries;
   const stateRef = useRef(state);
   stateRef.current = state;
-  // WP-15.1/15.2: memoized on durable project/audio/selection state so playback
-  // playhead ticks and timeline zoom updates do not rebuild EditorContext 60x/s.
+  const lastPausedPlayheadUsRef = useRef(state.playheadUs);
+  if (!state.playing) {
+    lastPausedPlayheadUsRef.current = state.playheadUs;
+  }
+  const pausedPlayheadUs = lastPausedPlayheadUsRef.current;
+  // WP-15.1/15.2: memoized on durable project/audio/selection/paused-playhead
+  // state so 60Hz playback ticks and timeline zoom updates do not rebuild
+  // EditorContext while paused seeks and pauses update immediately.
   const agentContext = useMemo(() => {
     const selectedClipIdSet = new Set(state.selectedIds);
     const selectedTrackIds =
@@ -5634,13 +5651,14 @@ function EditorWorkspace({
       selection: {
         selectedClipIds: state.selectedIds,
         selectedTrackIds,
-        playheadUs: stateRef.current.playheadUs,
+        playheadUs: pausedPlayheadUs,
       },
       recentHistory: historyEntries.map((entry) => entry.label),
     });
   }, [
     audioState,
     historyEntries,
+    pausedPlayheadUs,
     session.timelineProject,
     session.visualProject,
     state.selectedIds,
@@ -7623,6 +7641,8 @@ function EditorWorkspace({
     captureTransitionPartnerFrames,
     rememberClipFrame,
     session,
+    pausedPlayheadUs,
+    transientVisualPreview,
     controlPlaneProject,
     mediaReadyRevision,
     mediaResolver,
@@ -8314,6 +8334,7 @@ function EditorWorkspace({
   );
   const dispatchProject = useCallback(
     (transaction: VisualObjectTransaction) => {
+      setTransientVisualPreview(undefined);
       session.dispatchVisualObjects(transaction);
       invalidateAgentPreviewAfterEdit(session);
       setRevision((revision) => revision + 1);
@@ -8490,6 +8511,7 @@ function EditorWorkspace({
 
   const replaceVisualProject = useCallback(
     (next: JoyProjectV1) => {
+      setTransientVisualPreview(undefined);
       // If the edit added/changed a propertyAnimations key that a Look links,
       // mark that binding overridden in the SAME compound so one Undo reverts
       // both (R2 / GAP 1b — override marking, manual == user-directed agent).
@@ -9015,6 +9037,7 @@ function EditorWorkspace({
 
   const setAudioState = useCallback(
     (next: AudioState) => {
+      setTransientAudioPreview(undefined);
       commitLiveProjectAudioState(session, audioStateRef, next);
       setAudioStateRaw(next);
       setRevision((revision) => revision + 1);
@@ -13762,7 +13785,8 @@ function EditorWorkspace({
     const agentPreviewSurfaceVisible = useOwnerVisibleDockviewPanel(api);
     const context = useContext(EditorPanelContext);
     const cachedPanelRenderRef = useRef<{
-      readonly deps: readonly unknown[];
+      readonly deps: readonly unknown[] | undefined;
+      readonly visible: boolean;
       readonly node: ReactNode;
     } | null>(null);
     // Dockview can mount a cached panel one frame before its provider is
@@ -13793,14 +13817,14 @@ function EditorWorkspace({
           effectivePanelId === 'color' ||
           effectivePanelId === 'audio')) ||
       effectivePanelId === 'looks' ||
-      api.id === 'agent' ||
       api.id === 'jobs' ||
       api.id === 'plugins' ||
       api.id === 'history' ||
       api.id === 'scene3d';
     const isTimelineOrFlowPanel =
       api.id === 'timeline' || api.id === 'flow' || isCompoundTimelinePanelId(api.id);
-    const isStaticOnZoomOnly = !isStaticOnScrubAndZoom && !isTimelineOrFlowPanel;
+    const isStaticOnZoomOnly =
+      api.id !== 'agent' && !isStaticOnScrubAndZoom && !isTimelineOrFlowPanel;
     const baseStaticDeps = [
       api.id,
       effectivePanelId,
@@ -13845,43 +13869,63 @@ function EditorWorkspace({
       context.activeTimelineInstancePath,
       context.timelineTrackFlags,
     ];
-    const panelMemoDeps = isStaticOnScrubAndZoom
-      ? baseStaticDeps
-      : isStaticOnZoomOnly
+    const panelMemoDeps =
+      api.id === 'agent'
         ? [
             ...baseStaticDeps,
-            context.state.playheadUs,
-            context.monitorTextDraft,
-            context.previewVideoFrame,
-            context.previewVideoFrames,
-            context.clipFrameTick,
-            context.playback,
-            context.monitorTransport,
+            context.pausedPlayheadUs,
             context.agentContext,
-            context.agentPolicy,
             context.agentPanelCommand,
             context.creativeBriefOptedIn,
             context.joyAgentRunController,
             context.nativeApprovalRequired,
             context.activeAgentRoute,
-            context.inspectorTabRequest,
-            context.animationGraphFocus,
-            context.stickerTick,
-            context.wordTrimError,
-            context.transcriptionError,
-            context.proxyPlayback,
-            context.editTool,
           ]
-        : undefined;
-    // Freeze hidden Dockview tabs so 60Hz playback never re-renders background panels.
-    if (!agentPreviewSurfaceVisible && cachedPanelRenderRef.current !== null) {
+        : isStaticOnScrubAndZoom
+          ? baseStaticDeps
+          : isStaticOnZoomOnly
+            ? [
+                ...baseStaticDeps,
+                context.state.playheadUs,
+                context.transientVisualPreview,
+                context.monitorTextDraft,
+                context.previewVideoFrame,
+                context.previewVideoFrames,
+                context.clipFrameTick,
+                context.playback,
+                context.monitorTransport,
+                context.agentContext,
+                context.agentPolicy,
+                context.agentPanelCommand,
+                context.creativeBriefOptedIn,
+                context.joyAgentRunController,
+                context.nativeApprovalRequired,
+                context.activeAgentRoute,
+                context.inspectorTabRequest,
+                context.animationGraphFocus,
+                context.stickerTick,
+                context.wordTrimError,
+                context.transcriptionError,
+                context.proxyPlayback,
+                context.editTool,
+              ]
+            : undefined;
+    // Freeze hidden Dockview tabs ONLY after rendering the true -> false hide
+    // transition once so panels (e.g. Scene3DPanel, MonitorPanel) run hide effects
+    // cleanly before staying idle during 60Hz playback.
+    if (
+      !agentPreviewSurfaceVisible &&
+      cachedPanelRenderRef.current !== null &&
+      !cachedPanelRenderRef.current.visible
+    ) {
       return cachedPanelRenderRef.current.node;
     }
     if (
       panelMemoDeps !== undefined &&
       cachedPanelRenderRef.current !== null &&
+      cachedPanelRenderRef.current.deps !== undefined &&
       cachedPanelRenderRef.current.deps.length === panelMemoDeps.length &&
-      panelMemoDeps.every((dep, idx) => Object.is(dep, cachedPanelRenderRef.current!.deps[idx]))
+      panelMemoDeps.every((dep, idx) => Object.is(dep, cachedPanelRenderRef.current!.deps![idx]))
     ) {
       return cachedPanelRenderRef.current.node;
     }
@@ -13894,8 +13938,12 @@ function EditorWorkspace({
       enhanceHub,
       effectivePanelId,
     );
-    if (panelMemoDeps !== undefined) {
-      cachedPanelRenderRef.current = { deps: panelMemoDeps, node: renderedPanelNode };
+    if (panelMemoDeps !== undefined || !agentPreviewSurfaceVisible) {
+      cachedPanelRenderRef.current = {
+        deps: panelMemoDeps,
+        visible: agentPreviewSurfaceVisible,
+        node: renderedPanelNode,
+      };
     } else {
       cachedPanelRenderRef.current = null;
     }
@@ -15002,6 +15050,7 @@ function EditorWorkspace({
           clipLabels={audioClipLabels}
           enhanceScopes={enhanceScopes}
           audioState={context.audioState}
+          onAudioPreview={context.setTransientAudioPreview}
           onAudioChange={(next, label) => context.setAudioState(next, label)}
           project={visualProject}
           playheadUs={state.playheadUs}
@@ -15270,6 +15319,7 @@ function EditorWorkspace({
           canTrimWords={context.canTrimTranscriptWords}
           wordTrimError={context.wordTrimError}
           transcriptionError={context.transcriptionError}
+          onProjectPreview={context.setTransientVisualPreview}
           onProjectChange={(next) => context.replaceVisualProject(next)}
           onCreateCaptionTrack={context.addCaptionLayer}
           speechStatusSource={mediaControlPlaneClient}
@@ -15431,6 +15481,7 @@ function EditorWorkspace({
           selectedIds={state.selectedIds}
           playheadUs={state.playheadUs}
           onSelectClip={context.selectClips}
+          onProjectPreview={context.setTransientVisualPreview}
           onProjectChange={context.replaceVisualProject}
           onProjectRevision={context.bumpProjectRevision}
           onImportProjectFont={context.importProjectFont}
@@ -16545,7 +16596,7 @@ function EditorWorkspace({
           loadProjectAssetBlob={context.loadProjectAssetBlob}
           project={context.timelineProject}
           selectedClipIds={state.selectedIds}
-          playheadUs={state.playheadUs}
+          playheadUs={context.pausedPlayheadUs ?? state.playheadUs}
           agentContext={context.agentContext}
           onUndo={context.undo}
           onProjectRevision={context.bumpProjectRevision}
@@ -16987,6 +17038,10 @@ function EditorWorkspace({
       clipFrameTick,
       timelineProject: session.timelineProject,
       visualProject: session.visualProject,
+      pausedPlayheadUs,
+      transientVisualPreview,
+      setTransientVisualPreview,
+      setTransientAudioPreview,
       controlPlaneProject,
       controlPlaneReady: controlPlaneProjectReady,
       loadProjectAssetBlob,
@@ -17120,6 +17175,8 @@ function EditorWorkspace({
     previewVideoFrames,
     clipFrameTick,
     session,
+    pausedPlayheadUs,
+    transientVisualPreview,
     controlPlaneProject,
     controlPlaneProjectReady,
     loadProjectAssetBlob,

@@ -9,10 +9,19 @@ export interface SpeechStatusSource {
 }
 
 const ACTIVE_SPEECH_MODEL_RE = /download|install|warm|load|prepar|pend|progress|busy|run/iu;
+const WORKER_PENDING_REASON_CODES: ReadonlySet<string> = new Set([
+  'WORKER_UNAVAILABLE',
+  'CURRENT_WORKER_HELLO_NOT_CONFIRMED',
+  'WORKER_LIVENESS_UNKNOWN',
+  'WORKER_NOT_LIVE',
+]);
 
-function hasActiveSpeechModelWork(models: readonly SpeechModelStatus[]): boolean {
+function shouldPollSpeechModelStatus(models: readonly SpeechModelStatus[]): boolean {
   return models.some(
     (model) =>
+      model.state === 'unavailable' ||
+      model.state === 'last-observed' ||
+      (model.reasonCode !== undefined && WORKER_PENDING_REASON_CODES.has(model.reasonCode)) ||
       ACTIVE_SPEECH_MODEL_RE.test(model.state) ||
       (model.reasonCode !== undefined && ACTIVE_SPEECH_MODEL_RE.test(model.reasonCode)),
   );
@@ -20,8 +29,9 @@ function hasActiveSpeechModelWork(models: readonly SpeechModelStatus[]): boolean
 
 /**
  * The local speech engines and whether each is ready. Reads once on project open
- * and only polls on `pollMs` while a download, install, or warmup is active so
- * idle sessions do not trigger perpetual background IPC reads.
+ * and polls on `pollMs` while waiting for the live local Worker hello handshake
+ * or an active download/install/warmup, then stops once settled so idle sessions
+ * do not trigger perpetual background IPC reads.
  */
 export function useSpeechModelStatus(
   source: SpeechStatusSource,
@@ -59,7 +69,7 @@ export function useSpeechModelStatus(
           // A slow earlier read must not overwrite what a later read already showed.
           if (!active || request < latestApplied) return;
           latestApplied = request;
-          if (hasActiveSpeechModelWork(result.models)) {
+          if (shouldPollSpeechModelStatus(result.models)) {
             ensurePolling();
           } else {
             stopPolling();

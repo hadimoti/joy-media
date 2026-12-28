@@ -427,6 +427,7 @@ export function AssetLibraryPanel({
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [models3d, setModels3d] = useState<readonly Library3dModelItem[]>([]);
+  const [models3dTotal, setModels3dTotal] = useState<number>(0);
   const models3dLoadedRef = useRef(false);
   const models3dSeqRef = useRef(0);
   const [category3d, setCategory3d] = useState<string>('all');
@@ -564,6 +565,7 @@ export function AssetLibraryPanel({
     if (!isDesktopHost()) {
       models3dLoadedRef.current = false;
       setModels3d([]);
+      setModels3dTotal(0);
       return;
     }
     try {
@@ -572,6 +574,7 @@ export function AssetLibraryPanel({
       const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
       const root3d = safeIndex3d.libraryRoot;
       models3dLoadedRef.current = true;
+      setModels3dTotal(safeIndex3d.models.length);
       setModels3d(
         safeIndex3d.models.map((entry) =>
           root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
@@ -580,6 +583,7 @@ export function AssetLibraryPanel({
     } catch {
       if (seq !== models3dSeqRef.current) return;
       models3dLoadedRef.current = true;
+      setModels3dTotal(0);
       setModels3d([]);
     }
   }, []);
@@ -600,6 +604,7 @@ export function AssetLibraryPanel({
         models3dSeqRef.current += 1;
         setSelectedAssetKeys(new Set());
         setModels3d([]);
+        setModels3dTotal(0);
         setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus('The asset library needs the JOY Media desktop app.');
         return;
@@ -622,10 +627,17 @@ export function AssetLibraryPanel({
           const root3d = safeIndex3d.libraryRoot;
           models3dLoadedRef.current = true;
           models3dSeqRef.current += 1;
+          setModels3dTotal(safeIndex3d.models.length);
           setModels3d(
             safeIndex3d.models.map((entry) =>
               root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
             ),
+          );
+        } else {
+          setModels3dTotal(
+            typeof catalog.models3dTotal === 'number' && Number.isFinite(catalog.models3dTotal)
+              ? Math.max(0, Math.floor(catalog.models3dTotal))
+              : 0,
           );
         }
         const catalogRoot =
@@ -851,6 +863,7 @@ export function AssetLibraryPanel({
         models3dSeqRef.current += 1;
         setSelectedAssetKeys(new Set());
         setModels3d([]);
+        setModels3dTotal(0);
         setCatalogView({ context: undefined, items: [], generation: requestId });
         setStatus({ error: `Failed to load media catalog: ${detail}`, catalogFailed: true });
       }
@@ -2605,7 +2618,7 @@ export function AssetLibraryPanel({
       image: 0,
       video: 0,
       audio: 0,
-      '3d': models3d.length,
+      '3d': models3dLoadedRef.current ? models3d.length : models3dTotal,
     };
     for (const { asset } of sourceItems) {
       counts[asset.kind] += 1;
@@ -2622,7 +2635,7 @@ export function AssetLibraryPanel({
         tooltip: `${entry.label}: ${count} ${count === 1 ? 'asset' : 'assets'}`,
       };
     });
-  }, [models3d.length, sourceItems]);
+  }, [models3d.length, models3dTotal, sourceItems]);
 
   return (
     <PanelShell

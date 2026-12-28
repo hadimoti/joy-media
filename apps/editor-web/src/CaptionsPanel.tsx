@@ -42,7 +42,14 @@ import {
 } from '@joy-media/captions-core';
 import type { CaptionSlot } from '@joy-media/captions-core';
 import { readCaptionBurnIn, withCaptionBurnIn } from './caption-burn-in.js';
-import type { VisualObjectTransaction } from '@joy-media/property-system';
+import {
+  applyVisualObjectProjectTransaction,
+  type VisualObjectTransaction,
+} from '@joy-media/property-system';
+import {
+  SliderPropertyControl,
+  useTransientPropertyControl,
+} from './components/PropertyControlAdapters.js';
 import { BurnInIcon, LanguageIcon, PlusIcon, TrashIcon, UndoIcon, PngMaskIcon } from './icons.js';
 import { PanelShell } from './PanelShell.js';
 import { ColorSwatchPicker } from './ColorPickerPopover.js';
@@ -135,6 +142,7 @@ export function CaptionsPanel({
   wordTrimError,
   transcriptionError,
   onProjectChange,
+  onProjectPreview,
   onCreateCaptionTrack,
   speechModelStatus,
   onLoadConfiguredSpeechProfiles,
@@ -157,6 +165,7 @@ export function CaptionsPanel({
   readonly wordTrimError?: string | undefined;
   readonly transcriptionError: string | undefined;
   readonly onProjectChange: (next: JoyProjectV1) => void;
+  readonly onProjectPreview?: ((next: JoyProjectV1 | undefined) => void) | undefined;
   /** When supplied, creates the visual document and Classic timeline CC lane as one undo step. */
   readonly onCreateCaptionTrack?: (language: 'en-US' | 'fa-IR') => void;
   readonly speechModelStatus?: readonly SpeechModelStatus[];
@@ -306,6 +315,7 @@ export function CaptionsPanel({
               canTrimWords={canTrimWords?.(slot.document.id) === true}
               wordTrimError={wordTrimError}
               project={project}
+              onProjectPreview={onProjectPreview}
               transcriptionError={transcriptionError}
               getImportProject={getImportProject}
             />
@@ -483,6 +493,7 @@ function CaptionSlotEditor({
   canTrimWords,
   wordTrimError,
   project,
+  onProjectPreview,
   transcriptionError,
   getImportProject,
 }: {
@@ -500,6 +511,7 @@ function CaptionSlotEditor({
   readonly canTrimWords: boolean;
   readonly wordTrimError: string | undefined;
   readonly project: JoyProjectV1;
+  readonly onProjectPreview?: ((next: JoyProjectV1 | undefined) => void) | undefined;
   readonly transcriptionError: string | undefined;
   readonly getImportProject: (() => JoyProjectV1 | undefined) | undefined;
 }) {
@@ -593,11 +605,30 @@ function CaptionSlotEditor({
   };
   const clipStyle = clip.style ?? IDENTITY_CAPTION_CLIP_STYLE;
   const clipTimeUs = Math.max(0, playheadUs - clip.startUs);
-  const setClipStyle = (next: CaptionClipStyleV2, label: string) =>
+  const setClipStyle = (next: CaptionClipStyleV2, label: string) => {
+    onProjectPreview?.(undefined);
     onDispatch({
       label,
       commands: [{ type: 'caption.setClipStyle', payload: { clipId: clip.id, style: next } }],
     });
+  };
+  const previewClipStyle = (next: CaptionClipStyleV2 | undefined) => {
+    if (onProjectPreview === undefined) return;
+    if (next === undefined) {
+      onProjectPreview(undefined);
+      return;
+    }
+    try {
+      onProjectPreview(
+        applyVisualObjectProjectTransaction(project, {
+          label: 'Preview caption style',
+          commands: [{ type: 'caption.setClipStyle', payload: { clipId: clip.id, style: next } }],
+        }),
+      );
+    } catch {
+      /* ignore transient preview error */
+    }
+  };
   const animatedStyleRow = (propertyId: 'opacity' | 'scale', value: number, label: string) => {
     const binding = captionClipStylePropertyBinding(clip.id, propertyId);
     const current = project.propertyAnimations?.[canonicalBindingKey(binding)];
@@ -1098,9 +1129,11 @@ function CaptionSlotEditor({
       )}
       {activeTab === 'style' && (
         <CaptionStyleTab
+          clipId={clip.id}
           clipStyle={clipStyle}
           templateId={clip.style?.templateId ?? document.styleRef ?? DEFAULT_CAPTION_TEMPLATE_ID}
           onApplyTemplate={applyTemplate}
+          onPreview={previewClipStyle}
           onChange={setClipStyle}
           animatedStyleRow={animatedStyleRow}
         />
@@ -1148,6 +1181,7 @@ function CaptionSlotEditor({
 }
 
 function CaptionRangeRow({
+  targetKey,
   label,
   value,
   min,
@@ -1155,8 +1189,11 @@ function CaptionRangeRow({
   step,
   ariaLabel,
   extraProps,
+  onPreview,
+  onPreviewEnd,
   onCommit,
 }: {
+  readonly targetKey: string;
   readonly label: string;
   readonly value: number;
   readonly min: number;
@@ -1164,51 +1201,65 @@ function CaptionRangeRow({
   readonly step: number;
   readonly ariaLabel: string;
   readonly extraProps?: Record<string, unknown> | undefined;
+  readonly onPreview?: ((next: number) => void) | undefined;
+  readonly onPreviewEnd?: (() => void) | undefined;
   readonly onCommit: (next: number) => void;
 }) {
   const [draft, setDraft] = useState<number | null>(null);
-  const draftRef = useRef<number | null>(null);
   const displayed = draft ?? value;
-  const commit = () => {
-    const pending = draftRef.current;
-    if (pending === null) return;
-    draftRef.current = null;
+  useEffect(() => {
     setDraft(null);
-    onCommit(pending);
-  };
+  }, [targetKey]);
+  const adapter = useTransientPropertyControl<number>(
+    {
+      read: () => displayed,
+      preview: (raw) => {
+        const next = Math.min(max, Math.max(min, raw));
+        setDraft(next);
+        onPreview?.(next);
+      },
+      restore: () => {
+        setDraft(null);
+        onPreviewEnd?.();
+      },
+      commit: ({ next }) => {
+        setDraft(null);
+        onPreviewEnd?.();
+        onCommit(Math.min(max, Math.max(min, next)));
+      },
+    },
+    label,
+    targetKey,
+  );
   return (
     <PropertyRow label={label} value={displayed.toFixed(2)} {...(extraProps ?? {})}>
-      <input
-        type="range"
+      <SliderPropertyControl
+        value={displayed}
+        adapter={adapter}
+        ariaLabel={ariaLabel}
         min={min}
         max={max}
         step={step}
-        value={displayed}
-        aria-label={ariaLabel}
-        onChange={(event) => {
-          const next = Math.min(max, Math.max(min, event.currentTarget.valueAsNumber));
-          draftRef.current = next;
-          setDraft(next);
-        }}
-        onPointerUp={commit}
-        onPointerCancel={commit}
-        onKeyUp={commit}
-        onBlur={commit}
+        className=""
       />
     </PropertyRow>
   );
 }
 
 function CaptionStyleTab({
+  clipId,
   clipStyle,
   templateId,
   onApplyTemplate,
+  onPreview,
   onChange,
   animatedStyleRow,
 }: {
+  readonly clipId: string;
   readonly clipStyle: CaptionClipStyleV2;
   readonly templateId: string;
   readonly onApplyTemplate: (styleRef: string) => void;
+  readonly onPreview?: (style: CaptionClipStyleV2 | undefined) => void;
   readonly onChange: (style: CaptionClipStyleV2, label: string) => void;
   readonly animatedStyleRow: (
     propertyId: 'opacity' | 'scale',
@@ -1219,6 +1270,7 @@ function CaptionStyleTab({
     readonly onToggleAnimation: () => void;
   };
 }) {
+  const clearPreview = () => onPreview?.(undefined);
   const numeric = (
     property: 'positionX' | 'positionY' | 'fontSize' | 'tracking' | 'lineHeight' | 'plateOpacity',
     label: string,
@@ -1227,12 +1279,15 @@ function CaptionStyleTab({
     step: number,
   ) => (
     <CaptionRangeRow
+      targetKey={`${clipId}:${property}`}
       label={label}
       value={clipStyle[property]}
       min={min}
       max={max}
       step={step}
       ariaLabel={`Caption ${label.toLowerCase()}`}
+      onPreview={(next) => onPreview?.({ ...clipStyle, [property]: next })}
+      onPreviewEnd={clearPreview}
       onCommit={(next) =>
         onChange(
           {
@@ -1296,6 +1351,7 @@ function CaptionStyleTab({
         {numeric('positionX', 'Position X', -0.4, 0.4, 0.01)}
         {numeric('positionY', 'Position Y', -0.4, 0.4, 0.01)}
         <CaptionRangeRow
+          targetKey={`${clipId}:scale`}
           label="Scale"
           value={clipStyle.scale}
           min={0.25}
@@ -1303,9 +1359,12 @@ function CaptionStyleTab({
           step={0.01}
           ariaLabel="Caption scale"
           extraProps={animatedStyleRow('scale', clipStyle.scale, 'Scale')}
+          onPreview={(scale) => onPreview?.({ ...clipStyle, scale })}
+          onPreviewEnd={clearPreview}
           onCommit={(scale) => onChange({ ...clipStyle, scale }, 'Set caption scale')}
         />
         <CaptionRangeRow
+          targetKey={`${clipId}:opacity`}
           label="Opacity"
           value={clipStyle.opacity}
           min={0}
@@ -1313,6 +1372,8 @@ function CaptionStyleTab({
           step={0.01}
           ariaLabel="Caption opacity"
           extraProps={animatedStyleRow('opacity', clipStyle.opacity, 'Opacity')}
+          onPreview={(opacity) => onPreview?.({ ...clipStyle, opacity })}
+          onPreviewEnd={clearPreview}
           onCommit={(opacity) => onChange({ ...clipStyle, opacity }, 'Set caption opacity')}
         />
       </section>

@@ -2727,6 +2727,21 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
                 : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
           }
         }
+        const readModels3dTotal = async (): Promise<number> => {
+          try {
+            const index = await readAssetLibrary3dIndex(dir);
+            if (typeof index === 'object' && index !== null && !Array.isArray(index)) {
+              const rec = index as Record<string, unknown>;
+              if (Array.isArray(rec['models'])) return rec['models'].length;
+              if (typeof rec['total'] === 'number' && Number.isFinite(rec['total'])) {
+                return Math.max(0, Math.floor(rec['total']));
+              }
+            }
+          } catch {
+            /* 3D index count is best-effort metadata alongside catalog read */
+          }
+          return 0;
+        };
         const withIdentity = async (
           record: Record<string, unknown>,
         ): Promise<Record<string, unknown>> => {
@@ -2734,6 +2749,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           delete safe['libraryWitness'];
           delete safe['libraryIdentityError'];
           safe['libraryRoot'] = dir;
+          const models3dTotal = await readModels3dTotal();
+          if (models3dTotal > 0) {
+            safe['models3dTotal'] = models3dTotal;
+          }
           if (read !== undefined) {
             safe['libraryWitness'] = await deps.assetLibraryWitnesses!.finishRead(read);
           } else if (identityError !== undefined) {

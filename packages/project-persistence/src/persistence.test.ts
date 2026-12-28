@@ -1277,4 +1277,34 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       }
     }
   });
+
+  it('BrowserProjectStore write does not mark untouched corrupt sibling projects validated', () => {
+    const rawMap = new Map<string, string>();
+    const kv = {
+      getItem: (key: string) => rawMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        rawMap.set(key, value);
+      },
+    };
+    const key = 'joy-test-sibling-validation';
+    kv.setItem(
+      key,
+      JSON.stringify({
+        projects: {
+          'proj-a': { snapshots: [], transactions: [] },
+          'proj-b': { snapshots: 'corrupt-not-array', transactions: [] },
+        },
+      }),
+    );
+    const store = new BrowserProjectStore<SpikeProject, CommandTransaction>(kv, key, true);
+    const initial = { ...emptySpikeProject(), id: 'proj-a' };
+    store.writeSnapshot('proj-a', {
+      revision: 0,
+      schemaVersion: initial.schemaVersion,
+      checksum: 'chk-0',
+      payload: initial,
+    });
+    expect(store.snapshots('proj-a')).toHaveLength(1);
+    expect(() => store.snapshots('proj-b')).toThrow(PersistenceError);
+  });
 });
