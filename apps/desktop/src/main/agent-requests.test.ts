@@ -1085,4 +1085,78 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
       await client.close();
     }
   }, 30_000);
+
+  it('maintains strict non-overlapping FIFO mutual exclusion when a 3rd writer arrives during lock handoff', async () => {
+    const coordinator = createDesktopSkillSessionCoordinator();
+    const browserWindow = fakeWindow();
+    coordinator.bindWindow({
+      windowId: 88,
+      title: 'JOY Media — Lock Handoff',
+      projectId: 'proj-lock',
+      workspaceState: 'Writable',
+      browserWindow,
+    });
+
+    const events: string[] = [];
+    let releaseWriter1!: () => void;
+    let releaseWriter2!: () => void;
+    const writer1Gate = new Promise<void>((r) => {
+      releaseWriter1 = r;
+    });
+    const writer2Gate = new Promise<void>((r) => {
+      releaseWriter2 = r;
+    });
+
+    const writer1 = coordinator.runWindowBoundOperation({
+      windowId: 88,
+      projectId: 'proj-lock',
+      requestId: 'req-w1',
+      requireWritable: true,
+      run: async () => {
+        events.push('start:1');
+        await writer1Gate;
+        events.push('end:1');
+        return 'w1';
+      },
+    });
+
+    const writer2 = coordinator.runWindowBoundOperation({
+      windowId: 88,
+      projectId: 'proj-lock',
+      requestId: 'req-w2',
+      requireWritable: true,
+      run: async () => {
+        events.push('start:2');
+        await writer2Gate;
+        events.push('end:2');
+        return 'w2';
+      },
+    });
+
+    // Schedule writer 3 immediately on writer1 completion (the microtask gap before writer2 resumes)
+    const writer3 = writer1.then(() =>
+      coordinator.runWindowBoundOperation({
+        windowId: 88,
+        projectId: 'proj-lock',
+        requestId: 'req-w3',
+        requireWritable: true,
+        run: async () => {
+          events.push('start:3');
+          await Promise.resolve();
+          events.push('end:3');
+          return 'w3';
+        },
+      }),
+    );
+
+    releaseWriter1();
+    await new Promise((r) => setTimeout(r, 15));
+    // Writer 2 must have started while writer 3 is still blocked behind writer 2
+    expect(events).toEqual(['start:1', 'end:1', 'start:2']);
+
+    releaseWriter2();
+    const results = await Promise.all([writer1, writer2, writer3]);
+    expect(results).toEqual(['w1', 'w2', 'w3']);
+    expect(events).toEqual(['start:1', 'end:1', 'start:2', 'end:2', 'start:3', 'end:3']);
+  });
 });

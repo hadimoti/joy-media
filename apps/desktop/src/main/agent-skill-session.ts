@@ -66,7 +66,7 @@ interface InternalWindowBinding {
   readonly browserWindow: DesktopBrowserWindowLike;
   readonly registry: AgentRequestRegistry;
   readonly abortController: AbortController;
-  writeLocked: boolean;
+  pendingWrites: number;
   writeChain: Promise<void>;
   readonly retire: () => void;
 }
@@ -167,7 +167,7 @@ export function createDesktopSkillCoordinator() {
       browserWindow: input.browserWindow,
       registry,
       abortController,
-      writeLocked: false,
+      pendingWrites: 0,
       writeChain: Promise.resolve(),
       retire,
     };
@@ -331,25 +331,25 @@ export function createDesktopSkillCoordinator() {
     const gate = new Promise<void>((resolveGate) => {
       release = resolveGate;
     });
-    if (!binding.writeLocked) {
-      binding.writeLocked = true;
+    if (binding.pendingWrites === 0) {
+      binding.pendingWrites = 1;
       binding.writeChain = gate;
       try {
         return await fn(false);
       } finally {
-        binding.writeLocked = false;
+        binding.pendingWrites -= 1;
         release();
       }
     }
+    binding.pendingWrites += 1;
     const previous = binding.writeChain;
     const nextChain = previous.catch(() => undefined).then(() => gate);
     binding.writeChain = nextChain;
-    await previous.catch(() => undefined);
-    binding.writeLocked = true;
     try {
+      await previous.catch(() => undefined);
       return await fn(true);
     } finally {
-      binding.writeLocked = false;
+      binding.pendingWrites -= 1;
       release();
     }
   };

@@ -705,14 +705,15 @@ export const ACTION_CHECKS = {
   'agent.localBridges': async (t) => {
     await t.fire();
     const dialog = t.page
-      .locator('[role="dialog"][aria-labelledby="joy-agent-settings-title"]')
+      .locator(
+        'section.unified-settings-dialog[role="dialog"][aria-label="Settings"][data-active-settings-section="local-runtimes"]',
+      )
       .first();
     await dialog.waitFor({ state: 'visible' });
-    const settings = await t.page.evaluate(readSettingsDialog);
-    if (settings.title !== 'Joy Code Settings')
-      throw new Error(`the dialog title is "${settings.title}"`);
+    const title = (await dialog.locator('h2').first().textContent())?.trim() ?? '';
+    if (title !== 'Settings') throw new Error(`the dialog title is "${title}"`);
     await closeDialogByButton(t.page, 'Close settings');
-    return `Local Bridges (Strata & WanGP)… opened Joy Code Settings on "${settings.active}" and closed`;
+    return 'Local Bridges (Strata & WanGP)… opened Settings on "local-runtimes" and closed';
   },
 
   'agent.settings': async (t) => {

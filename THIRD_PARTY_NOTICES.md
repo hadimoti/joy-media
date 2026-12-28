@@ -33,6 +33,16 @@ in the installed dependency for audit and release attribution:
 - `@fontsource-variable/vazirmatn` 5.2.6 — Vazirmatn Variable, Persian / Arabic / Latin
 - `@fontsource/noto-sans-arabic` 5.2.6 — Noto Sans Arabic, Arabic / Persian / Latin
 - `@fontsource/noto-naskh-arabic` 5.2.6 — Noto Naskh Arabic, Arabic / Persian / Latin
+- `@fontsource-variable/cormorant-garamond` 5.3.1 — Cormorant Garamond Variable, Latin / Cyrillic
+- `@fontsource-variable/playfair-display` 5.3.1 — Playfair Display Variable, Latin / Cyrillic
+- `@fontsource/instrument-serif` 5.3.1 — Instrument Serif, Latin
+- `@fontsource-variable/fraunces` 5.3.2 — Fraunces Variable, Latin
+- `@fontsource-variable/source-serif-4` 5.3.2 — Source Serif 4 Variable, Latin / Greek / Cyrillic
+- `@fontsource-variable/space-grotesk` 5.3.1 — Space Grotesk Variable, Latin
+- `@fontsource-variable/syne` 5.3.1 — Syne Variable, Latin / Greek
+- `@fontsource-variable/plus-jakarta-sans` 5.3.1 — Plus Jakarta Sans Variable, Latin
+- `@fontsource-variable/montserrat` 5.3.1 — Montserrat Variable, Latin / Cyrillic
+- `@fontsource-variable/jetbrains-mono` 5.3.1 — JetBrains Mono Variable, Latin / Greek / Cyrillic
 
 The CSS is imported by `apps/editor-web/src/main.tsx`, so font files are
 bundled into the application build rather than fetched from a CDN. The

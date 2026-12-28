@@ -8,7 +8,7 @@ JOY Media source code is released under the MIT License. See the [project licens
 
 ## Bundled editor fonts
 
-The packaged editor includes Inter Variable from `@fontsource-variable/inter` 5.2.6, Vazirmatn Variable from `@fontsource-variable/vazirmatn` 5.2.6, Noto Sans Arabic from `@fontsource/noto-sans-arabic` 5.2.6, and Noto Naskh Arabic from `@fontsource/noto-naskh-arabic` 5.2.6. These fonts are licensed under the SIL Open Font License 1.1. See the complete [OFL-1.1 license](renderer/licenses/fonts/OFL-1.1.txt) and [font attributions](renderer/licenses/fonts/FONT-ATTRIBUTIONS.md).
+The packaged editor includes 14 Fontsource packages: Inter Variable (`@fontsource-variable/inter` 5.2.6), Vazirmatn Variable (`@fontsource-variable/vazirmatn` 5.2.6), Noto Sans Arabic (`@fontsource/noto-sans-arabic` 5.2.6), Noto Naskh Arabic (`@fontsource/noto-naskh-arabic` 5.2.6), Cormorant Garamond Variable (`@fontsource-variable/cormorant-garamond` 5.3.1), Playfair Display Variable (`@fontsource-variable/playfair-display` 5.3.1), Instrument Serif (`@fontsource/instrument-serif` 5.3.1), Fraunces Variable (`@fontsource-variable/fraunces` 5.3.2), Source Serif 4 Variable (`@fontsource-variable/source-serif-4` 5.3.2), Space Grotesk Variable (`@fontsource-variable/space-grotesk` 5.3.1), Syne Variable (`@fontsource-variable/syne` 5.3.1), Plus Jakarta Sans Variable (`@fontsource-variable/plus-jakarta-sans` 5.3.1), Montserrat Variable (`@fontsource-variable/montserrat` 5.3.1), and JetBrains Mono Variable (`@fontsource-variable/jetbrains-mono` 5.3.1). These fonts are licensed under the SIL Open Font License 1.1. See the complete [OFL-1.1 license](renderer/licenses/fonts/OFL-1.1.txt) and [font attributions](renderer/licenses/fonts/FONT-ATTRIBUTIONS.md).
 
 ## Mediabunny
 
