@@ -46,8 +46,8 @@ See [`RELEASE_NOTES_v1.2.3.md`](RELEASE_NOTES_v1.2.3.md) and [`docs/USER-GUIDE-v
 
 ---
 
-## 3. Release Status (`v1.2.3` Pre-Publication)
+## 3. Release Status (`v1.2.3` Checksums Verified)
 
-- **Tagged & Published Release:** `v1.2.2` remains the latest tagged public release until final `v1.2.3` CI, Windows x64 installer packaging, and the six immutable payload SHA-256 checksums (`apps/site/release/v1.2.3/SHA256SUMS.txt`) are committed and tagged.
-- **Placeholder Protection:** `apps/site/scripts/build.mjs` emits `hash_source=placeholder` for `v1.2.3` until final immutable artifacts exist and aborts if `--require-sums` / `SITE_REQUIRE_SUMS=1` is set without `v1.2.3` checksums.
+- **Windows x64 Release Payload:** Built on clean `main` commit `918d909ea8488e8663b1b26de2783e6be43d6f29` (`release: JOY Media v1.2.3 (#65)`), smoke-verified via `joy-media.exe --smoke` and `smoke-standalone.mjs`, with all 6 immutable payload digests recorded in `apps/site/release/v1.2.3/SHA256SUMS.txt` (`sha256=f3e31f6a73aaebe5644fab2342a53b4c34e6606a4ade264b71807d362aa9c669`).
+- **Landing Site Build Integrity:** `apps/site/scripts/build.mjs --require-sums` builds with `release_tag=v1.2.3` and `hash_source=SHA256SUMS.txt` (zero placeholder digests).
 - **Historical Checksum Preservation:** `v1.1.0`, `v1.1.1`, `v1.2.0`, `v1.2.1`, and `v1.2.2` `SHA256SUMS.txt` records remain intact under `apps/site/release/`.
