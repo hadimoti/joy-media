@@ -468,7 +468,7 @@ function resolveProfile(options: ResolveProviderOptions = {}): ResolvedProfile {
     modelId,
     apiKey,
     apiKeySource,
-    local: verdict.kind === 'loopback' || verdict.kind === 'lan-bridge',
+    local: verdict.kind === 'loopback',
     consented: consented || verdict.kind === 'registry',
     thinkingMode: getProviderThinkingMode(type),
   };

@@ -539,4 +539,110 @@ describe('WanGpPersonalAdapter (cleanroom MCP v2.1)', () => {
     });
     expect(badShaDl.status).toBe('failed');
   });
+
+  it('derives allowedDownloadHosts dynamically for configured LAN host and re-hydrates missing resultVault entry via get_job', async () => {
+    const payload = new Uint8Array([0x01, 0x02, 0x03, 0x04]);
+    const validSha = createHash('sha256').update(payload).digest('hex');
+
+    const lanAdapter = createWanGpPersonalAdapter({
+      agentId: 'test-agent-lan',
+      mcpUrl: 'http://192.168.1.50:7866/mcp',
+      allowLan: true,
+      fetch: async () => new Response('', { status: 404 }),
+    });
+    expect(lanAdapter.allowedDownloadHosts).toEqual(['192.168.1.50']);
+
+    const loopAdapter = createWanGpPersonalAdapter({
+      agentId: 'test-agent-rehydrate',
+      mcpUrl: 'http://127.0.0.1:7866/mcp',
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url === 'http://127.0.0.1:7866/mcp') {
+          const rpc = JSON.parse(String(init?.body)) as {
+            id?: number;
+            method: string;
+            params?: { name?: string; arguments?: Record<string, unknown> };
+          };
+          if (rpc.method === 'notifications/initialized') return new Response('', { status: 202 });
+          if (rpc.method === 'initialize') {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: rpc.id,
+                result: { protocolVersion: '2025-03-26', capabilities: {} },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (rpc.method === 'tools/call' && rpc.params?.arguments?.action === 'get_job') {
+            expect((rpc.params.arguments.arguments as Record<string, unknown>)?.job_id).toBe(
+              'remote_job_99',
+            );
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: rpc.id,
+                result: {
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        status: 'completed',
+                        gallery_items: [
+                          { role: 'final', media_id: 'media_99', filename: 'out.mp4' },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (
+            rpc.method === 'tools/call' &&
+            rpc.params?.arguments?.action === 'create_file_download'
+          ) {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: rpc.id,
+                result: {
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        download_url: 'http://127.0.0.1:7866/files/out.mp4',
+                        sha256: validSha,
+                      }),
+                    },
+                  ],
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+        }
+        if (url === 'http://127.0.0.1:7866/files/out.mp4') {
+          return new Response(payload, { status: 200, headers: { 'Content-Type': 'video/mp4' } });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    expect(loopAdapter.allowedDownloadHosts).toEqual(['127.0.0.1', 'localhost']);
+
+    // Simulate post-restart missing resultVault entry -> re-hydrated via get_job(providerTaskRef)
+    const dl = await loopAdapter.download({
+      durableJobId: 'job-rehydrate-1',
+      accountRefId: 'local_wangp',
+      connectionGeneration: 1,
+      resultRef: 'wgp_res_job-rehydrate-1_0_deadbeef0123',
+      providerTaskRef: 'remote_job_99',
+      mediaKind: 'video',
+    });
+    expect(dl.status).toBe('succeeded');
+    if (dl.status === 'succeeded') {
+      expect(dl.data.sha256).toBe(validSha);
+    }
+  });
 });

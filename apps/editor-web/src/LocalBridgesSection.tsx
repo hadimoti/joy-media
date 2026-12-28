@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   STRATA_DEFAULT_BASE_URL,
   WANGP_DEFAULT_MCP_URL,
@@ -11,11 +11,14 @@ import {
 } from '@joy-media/provider-sdk';
 import {
   clearDesktopLocalBridgeSecret,
+  connectDesktopPersonalProvider,
   controlDesktopStrataBridge,
+  disconnectDesktopPersonalProvider,
   discoverDesktopPersonalGeneration,
   getDesktopLocalBridges,
   inspectDesktopStrataBridge,
   isDesktopHost,
+  listDesktopPersonalProviders,
   saveDesktopAgentSlot,
   saveDesktopLocalBridges,
   saveDesktopProviderProfile,
@@ -40,9 +43,21 @@ export interface LocalBridgesSectionProps {
 
 export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps) {
   const desktop = isDesktopHost();
-  const [config, setConfig] = useState<LocalBridgesConfig>(() => createDefaultLocalBridgesConfig());
+  const [config, setConfigState] = useState<LocalBridgesConfig>(() =>
+    createDefaultLocalBridgesConfig(),
+  );
+  const configRef = useRef<LocalBridgesConfig>(config);
+  const setConfig = useCallback(
+    (next: LocalBridgesConfig | ((prev: LocalBridgesConfig) => LocalBridgesConfig)) => {
+      const resolved = typeof next === 'function' ? next(configRef.current) : next;
+      configRef.current = resolved;
+      setConfigState(resolved);
+    },
+    [],
+  );
   const [hasStrataKey, setHasStrataKey] = useState(false);
   const [hasWangpToken, setHasWangpToken] = useState(false);
+  const [wangpOAuthAccountRefId, setWangpOAuthAccountRefId] = useState<string | null>(null);
 
   const [strataKeyDraft, setStrataKeyDraft] = useState('');
   const [wangpTokenDraft, setWangpTokenDraft] = useState('');
@@ -74,13 +89,24 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
       .catch(() => {
         /* stay on safe disabled defaults when desktop bridge lacks channel */
       });
+    void listDesktopPersonalProviders()
+      .then((entries) => {
+        if (cancelled) return;
+        const wangpEntry = entries.find(
+          (entry) => (entry.providerId as string) === 'wangp' && entry.status === 'connected',
+        );
+        setWangpOAuthAccountRefId(wangpEntry?.activeAccountRefId ?? null);
+      })
+      .catch(() => {
+        /* ignore when OAuth provider channel does not expose wangp */
+      });
     return () => {
       cancelled = true;
     };
-  }, [desktop]);
+  }, [desktop, setConfig]);
 
   const persistConfig = useCallback(
-    async (next: LocalBridgesConfig): Promise<LocalBridgesConfig | null> => {
+    async (next: LocalBridgesConfig): Promise<LocalBridgesConfig> => {
       setConfig(next);
       if (!desktop) return next;
       const saved = await saveDesktopLocalBridges(next);
@@ -89,14 +115,15 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
       setHasWangpToken(saved.hasWangpBearerToken);
       return saved.config;
     },
-    [desktop],
+    [desktop, setConfig],
   );
 
   const updateStrata = useCallback(
     async (patch: Partial<LocalBridgesConfig['strata']>): Promise<void> => {
+      const current = configRef.current;
       const next: LocalBridgesConfig = {
-        ...config,
-        strata: { ...config.strata, ...patch },
+        ...current,
+        strata: { ...current.strata, ...patch },
       };
       try {
         await persistConfig(next);
@@ -107,14 +134,15 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
         });
       }
     },
-    [config, persistConfig],
+    [persistConfig],
   );
 
   const updateWangp = useCallback(
     async (patch: Partial<LocalBridgesConfig['wangp']>): Promise<void> => {
+      const current = configRef.current;
       const next: LocalBridgesConfig = {
-        ...config,
-        wangp: { ...config.wangp, ...patch },
+        ...current,
+        wangp: { ...current.wangp, ...patch },
       };
       try {
         await persistConfig(next);
@@ -125,7 +153,7 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
         });
       }
     },
-    [config, persistConfig],
+    [persistConfig],
   );
 
   const handleSaveStrataKey = async (): Promise<void> => {
@@ -172,10 +200,10 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
     setStrataBusy(true);
     setStrataNotice(null);
     try {
-      await persistConfig(config);
+      const saved = await persistConfig(configRef.current);
       const res = await inspectDesktopStrataBridge({
-        baseUrl: config.strata.baseUrl,
-        allowLan: config.strata.allowLan,
+        baseUrl: saved.strata.baseUrl,
+        allowLan: saved.strata.allowLan,
       });
       setConfig(res.config);
       setStrataModels(res.inspection.models);
@@ -219,31 +247,32 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
 
   const assignStrataToSlot = async (slotId: 'workhorse' | 'creative'): Promise<void> => {
     if (!desktop) return;
+    const current = configRef.current;
     const chosenModel =
-      config.strata.defaultModelId.trim() || strataModels[0]?.id || 'strata-local';
+      current.strata.defaultModelId.trim() || strataModels[0]?.id || 'strata-local';
     setStrataBusy(true);
     setStrataNotice(null);
     try {
       const savedProfile = await saveDesktopProviderProfile({
-        ...(config.strata.profileId ? { id: config.strata.profileId } : {}),
+        ...(current.strata.profileId ? { id: current.strata.profileId } : {}),
         name: 'Strata Local',
         provider: 'strata',
-        baseUrl: config.strata.baseUrl,
+        baseUrl: current.strata.baseUrl,
         modelId: chosenModel,
-        allowExplicitLanBridge: config.strata.allowLan,
+        allowExplicitLanBridge: current.strata.allowLan,
         ...(strataModels.length > 0 ? { cachedModels: strataModels.map((m) => m.id) } : {}),
       });
       await saveDesktopAgentSlot(slotId, {
         profileId: savedProfile.id,
         model: chosenModel,
         settings: {
-          reasoningEffort: config.strata.defaultEffort,
+          reasoningEffort: current.strata.defaultEffort,
         },
       });
-      await persistConfig({
-        ...config,
+      const saved = await persistConfig({
+        ...current,
         strata: {
-          ...config.strata,
+          ...current.strata,
           enabled: true,
           profileId: savedProfile.id,
           defaultModelId: chosenModel,
@@ -253,8 +282,8 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
       setStrataNotice({
         text:
           slotId === 'workhorse'
-            ? `Strata (${chosenModel}) assigned as JoyCode Workhorse.`
-            : `Strata (${chosenModel}) assigned as Quick Model.`,
+            ? `Strata (${saved.strata.defaultModelId || chosenModel}) assigned as JoyCode Workhorse.`
+            : `Strata (${saved.strata.defaultModelId || chosenModel}) assigned as Quick Model.`,
       });
     } catch (err) {
       setStrataNotice({
@@ -305,32 +334,77 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
     }
   };
 
-  const handleSyncWangpModels = async (): Promise<void> => {
+  const handleConnectWangpOAuth = async (): Promise<void> => {
     if (!desktop) return;
     setWangpBusy(true);
     setWangpNotice(null);
     try {
       await persistConfig({
-        ...config,
-        wangp: { ...config.wangp, enabled: true },
+        ...configRef.current,
+        wangp: { ...configRef.current.wangp, authMode: 'mcp-oauth' },
+      });
+      const entry = await connectDesktopPersonalProvider('wangp');
+      setWangpOAuthAccountRefId(entry.activeAccountRefId ?? null);
+      setWangpNotice({
+        text:
+          entry.status === 'connected'
+            ? 'Connected WanGP via MCP OAuth 2.1.'
+            : `WanGP OAuth status: ${entry.status}.`,
+      });
+    } catch (err) {
+      setWangpNotice({
+        text: err instanceof Error ? err.message : 'Could not connect WanGP OAuth 2.1.',
+        error: true,
+      });
+    } finally {
+      setWangpBusy(false);
+    }
+  };
+
+  const handleDisconnectWangpOAuth = async (): Promise<void> => {
+    if (!desktop || !wangpOAuthAccountRefId) return;
+    setWangpBusy(true);
+    setWangpNotice(null);
+    try {
+      await disconnectDesktopPersonalProvider('wangp', wangpOAuthAccountRefId);
+      setWangpOAuthAccountRefId(null);
+      setWangpNotice({ text: 'Disconnected WanGP OAuth 2.1 session.' });
+    } catch (err) {
+      setWangpNotice({
+        text: err instanceof Error ? err.message : 'Could not disconnect WanGP OAuth 2.1.',
+        error: true,
+      });
+    } finally {
+      setWangpBusy(false);
+    }
+  };
+
+  const handleSyncWangpModels = async (): Promise<void> => {
+    if (!desktop) return;
+    setWangpBusy(true);
+    setWangpNotice(null);
+    try {
+      const saved = await persistConfig({
+        ...configRef.current,
+        wangp: { ...configRef.current.wangp, enabled: true },
       });
       const snap = await discoverDesktopPersonalGeneration('wangp');
       setWangpModels(snap.models);
       const firstVideo = snap.models.find((m) => m.mediaKind === 'video');
       const firstImage = snap.models.find((m) => m.mediaKind === 'image');
       if (
-        (firstVideo && !config.wangp.defaultVideoModelId) ||
-        (firstImage && !config.wangp.defaultImageModelId)
+        (firstVideo && !saved.wangp.defaultVideoModelId) ||
+        (firstImage && !saved.wangp.defaultImageModelId)
       ) {
         await persistConfig({
-          ...config,
+          ...saved,
           wangp: {
-            ...config.wangp,
+            ...saved.wangp,
             enabled: true,
-            ...(firstVideo && !config.wangp.defaultVideoModelId
+            ...(firstVideo && !saved.wangp.defaultVideoModelId
               ? { defaultVideoModelId: firstVideo.modelId }
               : {}),
-            ...(firstImage && !config.wangp.defaultImageModelId
+            ...(firstImage && !saved.wangp.defaultImageModelId
               ? { defaultImageModelId: firstImage.modelId }
               : {}),
           },
@@ -415,7 +489,7 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
                   strata: { ...prev.strata, baseUrl: e.target.value },
                 }))
               }
-              onBlur={() => void updateStrata({ baseUrl: config.strata.baseUrl })}
+              onBlur={() => void updateStrata({ baseUrl: configRef.current.strata.baseUrl })}
             />
           </div>
 
@@ -499,7 +573,9 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
                     strata: { ...prev.strata, defaultModelId: e.target.value },
                   }))
                 }
-                onBlur={() => void updateStrata({ defaultModelId: config.strata.defaultModelId })}
+                onBlur={() =>
+                  void updateStrata({ defaultModelId: configRef.current.strata.defaultModelId })
+                }
               />
             )}
           </div>
@@ -652,7 +728,7 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
                 wangp: { ...prev.wangp, mcpUrl: e.target.value },
               }))
             }
-            onBlur={() => void updateWangp({ mcpUrl: config.wangp.mcpUrl })}
+            onBlur={() => void updateWangp({ mcpUrl: configRef.current.wangp.mcpUrl })}
           />
         </div>
 
@@ -670,6 +746,37 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
               <option value="mcp-oauth">MCP OAuth 2.1</option>
             </select>
           </div>
+
+          {config.wangp.authMode === 'mcp-oauth' && (
+            <div className="local-bridge-field">
+              <label>
+                MCP OAuth 2.1{wangpOAuthAccountRefId ? ' · Connected' : ' · Not connected'}
+              </label>
+              <div className="local-bridge-inline-row">
+                {wangpOAuthAccountRefId ? (
+                  <button
+                    type="button"
+                    className="local-bridge-btn"
+                    data-testid="wangp-oauth-disconnect-btn"
+                    disabled={wangpBusy || !desktop}
+                    onClick={() => void handleDisconnectWangpOAuth()}
+                  >
+                    Disconnect OAuth 2.1
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="local-bridge-btn is-primary"
+                    data-testid="wangp-oauth-connect-btn"
+                    disabled={wangpBusy || !desktop}
+                    onClick={() => void handleConnectWangpOAuth()}
+                  >
+                    Connect OAuth 2.1
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {config.wangp.authMode === 'bearer-token' && (
             <div className="local-bridge-field">
@@ -757,7 +864,9 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
                   }))
                 }
                 onBlur={() =>
-                  void updateWangp({ defaultVideoModelId: config.wangp.defaultVideoModelId })
+                  void updateWangp({
+                    defaultVideoModelId: configRef.current.wangp.defaultVideoModelId,
+                  })
                 }
               />
             )}
@@ -797,7 +906,9 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
                   }))
                 }
                 onBlur={() =>
-                  void updateWangp({ defaultImageModelId: config.wangp.defaultImageModelId })
+                  void updateWangp({
+                    defaultImageModelId: configRef.current.wangp.defaultImageModelId,
+                  })
                 }
               />
             )}

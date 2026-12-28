@@ -291,4 +291,72 @@ describe('provider broker: strata-local adapter', () => {
       expect(JSON.parse(result.data.text).choices[0].message.content).toBe('alive');
     }
   });
+
+  it('falls back to DPAPI local-bridge Strata API key when profile secret is placeholder not-provided', async () => {
+    const profile = boundStrata('strata-fallback', 'http://127.0.0.1:8080/v1');
+    const sent: { url: string; init: RequestInit }[] = [];
+    const secrets = createMemorySecretStore();
+    await secrets.set(profile.secretHandleId, 'not-provided');
+    const broker = createProviderBroker({
+      store: {
+        getProfile: (id) => (id === profile.id ? profile : undefined),
+        isDisabledLegacy: () => false,
+        markCredentialUnavailable: () => undefined,
+        secretVersion: (handleId) => `v-${handleId}`,
+      },
+      secrets,
+      getStrataApiKeyFallback: async () => 'dpapi-strata-secret-123',
+      fetch: async (url, init) => {
+        sent.push({ url, init });
+        return jsonReply({ choices: [{ message: { role: 'assistant', content: 'ok' } }] });
+      },
+      resolveHost: async () => ['127.0.0.1'],
+    });
+
+    const res = await broker.complete({
+      profileId: profile.id,
+      body: { messages: [{ role: 'user', content: 'hi' }] },
+    });
+    expect(res.ok).toBe(true);
+    const headers = new Headers(sent[0]?.init.headers);
+    expect(headers.get('authorization')).toBe('Bearer dpapi-strata-secret-123');
+  });
+
+  it('enforces local-only privacy mode: blocks LAN Strata bridge while allowing loopback Strata', async () => {
+    const lanProfile = boundStrata('strata-lan', 'http://192.168.1.50:8080/v1', {
+      allowExplicitLanBridge: true,
+    });
+    const loopProfile = boundStrata('strata-loop', 'http://127.0.0.1:8080/v1');
+    const secrets = createMemorySecretStore();
+    const broker = createProviderBroker({
+      store: {
+        getProfile: (id) =>
+          id === lanProfile.id ? lanProfile : id === loopProfile.id ? loopProfile : undefined,
+        isDisabledLegacy: () => false,
+        markCredentialUnavailable: () => undefined,
+        secretVersion: (handleId) => `v-${handleId}`,
+      },
+      secrets,
+      isLocalOnly: () => true,
+      fetch: async () =>
+        jsonReply({ choices: [{ message: { role: 'assistant', content: 'ok' } }] }),
+      resolveHost: async () => ['127.0.0.1'],
+    });
+
+    const lanRes = await broker.complete({
+      profileId: lanProfile.id,
+      body: { messages: [{ role: 'user', content: 'hi' }] },
+    });
+    expect(lanRes.ok).toBe(false);
+    if (!lanRes.ok) {
+      expect(lanRes.code).toBe('ENDPOINT_REFUSED');
+      expect(lanRes.message).toMatch(/local-only/i);
+    }
+
+    const loopRes = await broker.complete({
+      profileId: loopProfile.id,
+      body: { messages: [{ role: 'user', content: 'hi' }] },
+    });
+    expect(loopRes.ok).toBe(true);
+  });
 });

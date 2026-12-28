@@ -666,10 +666,8 @@ export function parseLocalBridgesConfig(
       ? ({ ok: true, value: createDefaultWanGpBridgeConfig() } as const)
       : validateWanGpBridgeConfig(raw.wangp);
 
-  const strata =
-    strataResult.ok && store === undefined ? strataResult.value : createDefaultStrataBridgeConfig();
-  const wangp =
-    wangpResult.ok && store === undefined ? wangpResult.value : createDefaultWanGpBridgeConfig();
+  const strata = strataResult.ok ? strataResult.value : createDefaultStrataBridgeConfig();
+  const wangp = wangpResult.ok ? wangpResult.value : createDefaultWanGpBridgeConfig();
 
   // If a secret store caught a leaked value, fail closed to disabled defaults for the whole config.
   const hasSecretLeak = strict.issues.some((issue) => issue.code === 'SECRET_NOT_ALLOWED');

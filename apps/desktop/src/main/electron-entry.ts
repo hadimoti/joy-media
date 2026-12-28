@@ -697,6 +697,9 @@ if (invalidManagedProfile) {
   });
   // Public custom endpoints are reached only at the addresses vetted before each request (S8 item 4).
   const publicHostPins = new Map<string, readonly string[]>();
+  const isLocalOnlyMode = (): boolean =>
+    telegramGateway.getStatus().localOnly === true ||
+    localDatabase.telegramState.getBotConfig(telegramProfileId)?.localOnly === true;
   const providerBroker = createProviderBroker({
     store: {
       getProfile: (id) => {
@@ -724,6 +727,8 @@ if (invalidManagedProfile) {
         localDatabase.rebindProfileSecret(profileId, version),
     },
     secrets: secretStore,
+    getStrataApiKeyFallback: () => localBridgesStore.getStrataApiKey(),
+    isLocalOnly: isLocalOnlyMode,
     fetch: pinnedFetch(publicHostPins, (url, init) => fetch(url, init)),
     pinPublicHost: (hostname, addresses) => {
       publicHostPins.set(hostname, addresses);
@@ -758,13 +763,48 @@ if (invalidManagedProfile) {
         win.setAlwaysOnTop(false);
       }
     },
+    getProviderMcpUrl: (providerId) =>
+      providerId === 'wangp' ? localBridgesStore.getConfig().wangp.mcpUrl : undefined,
+    getProviderAllowLan: (providerId) =>
+      providerId === 'wangp' ? localBridgesStore.getConfig().wangp.allowLan : undefined,
     fetch: (url, init) => fetch(url, init),
   });
   const wangpInstallId = loadOrCreateInstallId(localDatabase);
+  const localAssetInputPathCache = new Map<string, string>();
+  const isPathInsideApprovedRoots = (candidatePath: string): boolean => {
+    const roots = [
+      ...localDatabase.getAssetLibraryDirectories(),
+      join(paths.mediaRoot, 'originals'),
+      join(app.getPath('userData'), 'generated'),
+    ];
+    let canonicalCandidate: string;
+    try {
+      canonicalCandidate = realpathSync(path.resolve(candidatePath));
+    } catch {
+      return false;
+    }
+    for (const root of roots) {
+      try {
+        const canonicalRoot = realpathSync(path.resolve(root));
+        const rel = path.relative(canonicalRoot, canonicalCandidate);
+        if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+          return true;
+        }
+      } catch {
+        /* skip missing root */
+      }
+    }
+    return false;
+  };
   const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
     database: localDatabase,
     mcpService: personalMcpService,
     localGpuHandoff: strataGpuHandoff,
+    isLocalOnly: isLocalOnlyMode,
+    getWanGpEndpoint: () => {
+      const cfg = localBridgesStore.getConfig().wangp;
+      return { mcpUrl: cfg.mcpUrl, allowLan: cfg.allowLan };
+    },
     adapters: {
       runway: createRunwayPersonalAdapter({ mcpService: personalMcpService }),
       kling: createKlingPersonalAdapter({ mcpService: personalMcpService }),
@@ -772,21 +812,39 @@ if (invalidManagedProfile) {
         agentId: wangpInstallId,
         getConfig: () => localBridgesStore.getConfig().wangp,
         getBearerToken: () => localBridgesStore.getWanGpBearerToken(),
-        getOAuthAccessToken: async () => {
-          const bound = personalMcpService.getBoundAccount('wangp');
-          if (!bound) return undefined;
-          const raw = await secretStore.get(`joy.pa.oauth.v1:wangp:${bound.accountRefId}`);
-          if (!raw) return undefined;
-          try {
-            const parsed = JSON.parse(raw) as { readonly accessToken?: unknown };
-            return typeof parsed.accessToken === 'string' && parsed.accessToken.trim().length > 0
-              ? parsed.accessToken
-              : undefined;
-          } catch {
+        getOAuthAccessToken: () => personalMcpService.getValidAccessToken('wangp'),
+        onOAuthUnauthorized: () => personalMcpService.recoverUnauthorized('wangp'),
+        fileRegistry: {
+          resolvePath: (ref) => {
+            try {
+              return fileRegistry.resolvePath(ref);
+            } catch {
+              const cached = localAssetInputPathCache.get(ref.id);
+              if (cached && isPathInsideApprovedRoots(cached)) {
+                return cached;
+              }
+              throw new Error('Unknown or unapproved local file reference');
+            }
+          },
+        },
+        resolveOpaqueRef: (refId) => {
+          const registered = fileRegistry.resolve(refId);
+          if (registered) return registered;
+          const asset = localDatabase.localAssets.get(refId);
+          if (!asset?.storedPath || !isPathInsideApprovedRoots(asset.storedPath)) {
             return undefined;
           }
+          if (localAssetInputPathCache.size >= 128) {
+            const oldest = localAssetInputPathCache.keys().next().value;
+            if (oldest !== undefined) localAssetInputPathCache.delete(oldest);
+          }
+          localAssetInputPathCache.set(refId, asset.storedPath);
+          return {
+            id: refId,
+            kind: 'local-file',
+            displayName: asset.displayName,
+          };
         },
-        fileRegistry,
         fetch: (url, init) => fetch(url, init),
       }),
     },
@@ -1439,47 +1497,116 @@ if (invalidManagedProfile) {
         });
         return {
           durableJobId: quoted.durableJobId,
+          approvedRootId: quoted.approvedRootId,
+          accountRefId: quoted.accountRefId,
+          connectionGeneration: quoted.connectionGeneration,
           quote: quoted.quote,
           approvalDigest: quoted.approvalDigest,
         };
       },
       submitApprovedPersonalGeneration: async (req, signal) => {
-        const job = await personalGenerationOrchestrator.submitApproved({
-          durableJobId: req.durableJobId,
-          projectId: req.projectId,
-          approvedRootId: req.approvedRootId ?? 'default',
-          providerId: req.providerId,
-          accountRefId: req.accountRefId,
-          connectionGeneration: req.connectionGeneration,
-          modelId: req.modelId,
-          mediaKind: req.mediaKind,
-          prompt: req.prompt,
-          ...(req.durationSeconds === undefined ? {} : { durationSeconds: req.durationSeconds }),
-          ...(req.aspectRatio === undefined ? {} : { aspectRatio: req.aspectRatio }),
-          ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
-          ...(req.fps === undefined ? {} : { fps: req.fps }),
-          ...(req.seed === undefined ? {} : { seed: req.seed }),
-          ...(req.templateId === undefined ? {} : { templateId: req.templateId }),
-          ...(req.steps === undefined ? {} : { steps: req.steps }),
-          ...(req.negativePrompt === undefined ? {} : { negativePrompt: req.negativePrompt }),
-          ...(req.startAssetId === undefined ? {} : { startImageRef: req.startAssetId }),
-          ...(req.referenceAssetIds && req.referenceAssetIds.length > 0
-            ? { referenceAssetRefs: req.referenceAssetIds }
-            : {}),
-          ...(req.quote?.known === true && req.quote.quoteId !== undefined
-            ? { quoteId: req.quote.quoteId }
-            : {}),
-          ...(req.quote?.known === true && req.quote.estimatedCredits !== undefined
-            ? { estimatedCredits: req.quote.estimatedCredits }
-            : {}),
-          ...(req.quote?.known === true && req.quote.pricingSource !== undefined
-            ? { pricingSource: req.quote.pricingSource }
-            : {}),
-          ...(req.quote?.blocksCharge === undefined
-            ? {}
-            : { blocksCharge: req.quote.blocksCharge }),
-          approvalDigest: req.approvalDigest ?? '',
-        });
+        let submitPayload: Parameters<typeof personalGenerationOrchestrator.submitApproved>[0];
+        if (req.providerId === 'wangp' && !req.approvalDigest) {
+          const quoted = await personalGenerationOrchestrator.quote({
+            projectId: req.projectId,
+            ...(req.approvedRootId ? { approvedRootId: req.approvedRootId } : {}),
+            providerId: 'wangp',
+            modelId: req.modelId,
+            mediaKind: req.mediaKind,
+            prompt: req.prompt,
+            ...(req.durationSeconds === undefined ? {} : { durationSeconds: req.durationSeconds }),
+            ...(req.aspectRatio === undefined ? {} : { aspectRatio: req.aspectRatio }),
+            ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
+            ...(req.fps === undefined ? {} : { fps: req.fps }),
+            ...(req.seed === undefined ? {} : { seed: req.seed }),
+            ...(req.templateId === undefined ? {} : { templateId: req.templateId }),
+            ...(req.steps === undefined ? {} : { steps: req.steps }),
+            ...(req.negativePrompt === undefined ? {} : { negativePrompt: req.negativePrompt }),
+            ...(req.loraPreset === undefined ? {} : { loraPreset: req.loraPreset }),
+            ...(req.startAssetId === undefined ? {} : { startImageRef: req.startAssetId }),
+            ...(req.referenceAssetIds && req.referenceAssetIds.length > 0
+              ? { referenceAssetRefs: req.referenceAssetIds }
+              : {}),
+          });
+          submitPayload = {
+            durableJobId: quoted.durableJobId,
+            projectId: req.projectId,
+            approvedRootId: quoted.approvedRootId,
+            providerId: 'wangp',
+            accountRefId: quoted.accountRefId,
+            connectionGeneration: quoted.connectionGeneration,
+            modelId: quoted.modelId,
+            mediaKind: quoted.mediaKind,
+            prompt: quoted.prompt,
+            ...(quoted.durationSeconds === undefined
+              ? {}
+              : { durationSeconds: quoted.durationSeconds }),
+            ...(quoted.aspectRatio === undefined ? {} : { aspectRatio: quoted.aspectRatio }),
+            ...(quoted.resolution === undefined ? {} : { resolution: quoted.resolution }),
+            ...(quoted.fps === undefined ? {} : { fps: quoted.fps }),
+            ...(quoted.seed === undefined ? {} : { seed: quoted.seed }),
+            ...(quoted.templateId === undefined ? {} : { templateId: quoted.templateId }),
+            ...(quoted.steps === undefined ? {} : { steps: quoted.steps }),
+            ...(quoted.negativePrompt === undefined
+              ? {}
+              : { negativePrompt: quoted.negativePrompt }),
+            ...(quoted.loraPreset === undefined ? {} : { loraPreset: quoted.loraPreset }),
+            ...(quoted.startImageRef === undefined ? {} : { startImageRef: quoted.startImageRef }),
+            ...(quoted.referenceAssetRefs && quoted.referenceAssetRefs.length > 0
+              ? { referenceAssetRefs: quoted.referenceAssetRefs }
+              : {}),
+            ...(quoted.quote.known === true && quoted.quote.quoteId !== undefined
+              ? { quoteId: quoted.quote.quoteId }
+              : {}),
+            ...(quoted.quote.known === true && quoted.quote.estimatedCredits !== undefined
+              ? { estimatedCredits: quoted.quote.estimatedCredits }
+              : {}),
+            ...(quoted.quote.known === true && quoted.quote.pricingSource !== undefined
+              ? { pricingSource: quoted.quote.pricingSource }
+              : {}),
+            blocksCharge: quoted.quote.blocksCharge,
+            approvalDigest: quoted.approvalDigest,
+          };
+        } else {
+          submitPayload = {
+            durableJobId: req.durableJobId,
+            projectId: req.projectId,
+            approvedRootId: req.approvedRootId ?? 'default',
+            providerId: req.providerId,
+            accountRefId: req.accountRefId,
+            connectionGeneration: req.connectionGeneration,
+            modelId: req.modelId,
+            mediaKind: req.mediaKind,
+            prompt: req.prompt,
+            ...(req.durationSeconds === undefined ? {} : { durationSeconds: req.durationSeconds }),
+            ...(req.aspectRatio === undefined ? {} : { aspectRatio: req.aspectRatio }),
+            ...(req.resolution === undefined ? {} : { resolution: req.resolution }),
+            ...(req.fps === undefined ? {} : { fps: req.fps }),
+            ...(req.seed === undefined ? {} : { seed: req.seed }),
+            ...(req.templateId === undefined ? {} : { templateId: req.templateId }),
+            ...(req.steps === undefined ? {} : { steps: req.steps }),
+            ...(req.negativePrompt === undefined ? {} : { negativePrompt: req.negativePrompt }),
+            ...(req.loraPreset === undefined ? {} : { loraPreset: req.loraPreset }),
+            ...(req.startAssetId === undefined ? {} : { startImageRef: req.startAssetId }),
+            ...(req.referenceAssetIds && req.referenceAssetIds.length > 0
+              ? { referenceAssetRefs: req.referenceAssetIds }
+              : {}),
+            ...(req.quote?.known === true && req.quote.quoteId !== undefined
+              ? { quoteId: req.quote.quoteId }
+              : {}),
+            ...(req.quote?.known === true && req.quote.estimatedCredits !== undefined
+              ? { estimatedCredits: req.quote.estimatedCredits }
+              : {}),
+            ...(req.quote?.known === true && req.quote.pricingSource !== undefined
+              ? { pricingSource: req.quote.pricingSource }
+              : {}),
+            ...(req.quote?.blocksCharge === undefined
+              ? {}
+              : { blocksCharge: req.quote.blocksCharge }),
+            approvalDigest: req.approvalDigest ?? '',
+          };
+        }
+        const job = await personalGenerationOrchestrator.submitApproved(submitPayload);
         if (req.awaitCompletion === true) {
           const deadline = Date.now() + 120_000;
           while (!signal.aborted && Date.now() < deadline) {
@@ -1591,6 +1718,7 @@ if (invalidManagedProfile) {
     personalMcpService,
     personalGenerationOrchestrator,
     localBridgesStore,
+    isLocalOnly: isLocalOnlyMode,
     providerSignIn: (provider, context, call) => signInRunner(provider, context, call),
     openExternal: (url) => shell.openExternal(url),
     signInAttempts,

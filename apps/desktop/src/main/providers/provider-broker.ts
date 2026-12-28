@@ -278,6 +278,10 @@ export interface ProviderBrokerDeps {
     readonly strataComplete?: number;
     readonly strataIdle?: number;
   };
+  /** Optional DPAPI fallback key reader for keyless-placeholder `strata` profiles (`localBridgesStore.getStrataApiKey()`). */
+  readonly getStrataApiKeyFallback?: (() => Promise<string | undefined>) | undefined;
+  /** Optional Main-process `local-only` privacy flag; blocks non-loopback endpoints when true. */
+  readonly isLocalOnly?: (() => boolean) | undefined;
   /** The clock for ChatGPT token expiry. Production uses the system clock. */
   readonly now?: () => number;
 }
@@ -671,6 +675,12 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       allowExplicitLanBridge: profile.allowExplicitLanBridge === true,
     });
     if (!verdict.allowed) throw new BrokerError('ENDPOINT_REFUSED', verdict.reason);
+    if (deps.isLocalOnly?.() === true && verdict.kind !== 'loopback') {
+      throw new BrokerError(
+        'ENDPOINT_REFUSED',
+        'Local-only privacy mode is enabled; only loopback endpoints are permitted.',
+      );
+    }
     const expected = endpointBindingDigest(profile.id, verdict.origin, verdict.basePath);
     if (profile.bindingDigest !== expected) {
       throw new BrokerError('BINDING_MISMATCH', 'Enter the key again to confirm this connection.');
@@ -765,7 +775,15 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
         };
       }
     }
-    const apiKey = usableKey(stored, profile.provider);
+    let apiKey = usableKey(stored, profile.provider);
+    if (
+      apiKey === undefined &&
+      profile.provider === 'strata' &&
+      deps.getStrataApiKeyFallback !== undefined
+    ) {
+      const fallback = await deps.getStrataApiKeyFallback();
+      apiKey = usableKey(fallback, profile.provider);
+    }
     if (apiKey === undefined && verdict.kind === 'registry') {
       throw new BrokerError('CREDENTIAL_UNAVAILABLE', 'The provider key is no longer available');
     }
@@ -794,6 +812,12 @@ export function createProviderBroker(deps: ProviderBrokerDeps): ProviderBroker {
       allowExplicitLanBridge: draft.allowExplicitLanBridge === true,
     });
     if (!verdict.allowed) throw new BrokerError('ENDPOINT_REFUSED', verdict.reason);
+    if (deps.isLocalOnly?.() === true && verdict.kind !== 'loopback') {
+      throw new BrokerError(
+        'ENDPOINT_REFUSED',
+        'Local-only privacy mode is enabled; only loopback endpoints are permitted.',
+      );
+    }
     const hostname = new URL(draft.baseUrl).hostname;
     if (verdict.kind === 'loopback') await assertLoopbackHost(hostname, resolveHost);
     if (verdict.kind === 'public') {

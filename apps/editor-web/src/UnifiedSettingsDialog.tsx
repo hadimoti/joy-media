@@ -76,6 +76,7 @@ export interface UnifiedSettingsDialogProps {
   readonly projectId?: string | undefined;
   readonly onRevealLibraryAsset?: ((libraryAssetId: string) => void) | undefined;
   readonly onPlaceOnTimeline?: ((libraryAssetId: string) => void) | undefined;
+  readonly onSlotsChanged?: (() => void) | undefined;
   readonly onClose: () => void;
 }
 
@@ -133,6 +134,7 @@ export function UnifiedSettingsDialog({
   projectId,
   onRevealLibraryAsset,
   onPlaceOnTimeline,
+  onSlotsChanged,
   onClose,
 }: UnifiedSettingsDialogProps) {
   const resolvedRoute = useMemo(
@@ -610,6 +612,7 @@ export function UnifiedSettingsDialog({
                         projectId={projectId ?? 'active-editor-project'}
                         approvedRootId={libraryDirectory}
                         providers={livePersonalProviders}
+                        privacyMode={draftPolicy.privacyMode}
                         onRevealLibraryAsset={onRevealLibraryAsset}
                         onPlaceOnTimeline={onPlaceOnTimeline}
                       />
@@ -797,7 +800,7 @@ export function UnifiedSettingsDialog({
                   pendingTaskIntent={resolvedRoute.pendingTaskIntent}
                   onJobCancelled={onRuntimeJobCancelled}
                 />
-                <LocalBridgesSection />
+                <LocalBridgesSection onSlotsChanged={onSlotsChanged} />
               </>
             )}
 

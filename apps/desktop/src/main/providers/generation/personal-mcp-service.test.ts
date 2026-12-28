@@ -473,4 +473,93 @@ describe('personal-mcp-service (Runway & Kling OAuth 2.1 + PKCE + DCR + MCP)', (
     expect(callRes.ok).toBe(true);
     expect(dcrRegistrations).toBe(2);
   });
+
+  it('uses getProviderMcpUrl for dynamic WanGP port, refreshes via getValidAccessToken, and recovers 401 via recoverUnauthorized', async () => {
+    const { database, secretStore } = createMemoryDeps();
+    const base = 'http://127.0.0.1:7866';
+    let clockMs = Date.parse('2026-12-28T00:00:00.000Z');
+    let dcrCalls = 0;
+    let refreshCalls = 0;
+
+    const dynamicFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url === `${base}/.well-known/oauth-protected-resource/mcp`) {
+        return new Response(
+          JSON.stringify({ resource: `${base}/mcp`, authorization_servers: [base] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === `${base}/.well-known/oauth-authorization-server`) {
+        return new Response(
+          JSON.stringify({
+            issuer: base,
+            authorization_endpoint: `${base}/authorize`,
+            token_endpoint: `${base}/token`,
+            registration_endpoint: `${base}/register`,
+            code_challenge_methods_supported: ['S256'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === `${base}/register`) {
+        dcrCalls += 1;
+        return new Response(JSON.stringify({ client_id: `dyn_wgp_${dcrCalls}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === `${base}/token`) {
+        refreshCalls += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: `tok_${refreshCalls}`,
+            refresh_token: `ref_${refreshCalls}`,
+            expires_in: 300,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === `${base}/mcp`) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { protocolVersion: '2025-03-26', capabilities: {}, tools: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const service = createPersonalMcpService({
+      database,
+      secretStore,
+      isSecureStorageAvailable: () => true,
+      getProviderMcpUrl: (id) => (id === 'wangp' ? `${base}/mcp` : undefined),
+      fetch: dynamicFetch as never,
+      now: () => clockMs,
+      openAuthorizationUrl: async (authorizationUrl) => {
+        const parsed = new URL(authorizationUrl);
+        expect(parsed.origin).toBe(base);
+        const redirectUri = parsed.searchParams.get('redirect_uri')!;
+        const state = parsed.searchParams.get('state')!;
+        await fetch(`${redirectUri}?code=code_7866&state=${encodeURIComponent(state)}`);
+      },
+    });
+
+    const connected = await service.connect('wangp');
+    expect(connected.status).toBe('connected');
+    expect(dcrCalls).toBe(1);
+    expect(await service.getValidAccessToken('wangp')).toBe('tok_1');
+
+    // Advance past near-expiry threshold -> automatic refresh
+    clockMs += 200_000;
+    expect(await service.getValidAccessToken('wangp')).toBe('tok_2');
+
+    // Simulate HTTP 401 -> recoverUnauthorized triggers DCR + refresh
+    expect(await service.recoverUnauthorized('wangp')).toBe(true);
+    expect(dcrCalls).toBe(2);
+    expect(await service.getValidAccessToken('wangp')).toBe('tok_3');
+  });
 });

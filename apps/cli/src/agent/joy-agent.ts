@@ -24,7 +24,9 @@ import type { StockDownloadResult } from '@joy-media/project-persistence/stock-p
 import { c } from '../utils/logger.js';
 import { CliJoyAgentToolBridge, type StagedOperationsSummary } from './bridge.js';
 import { createAgentOutput, type AgentOutput } from './output.js';
+import { readCliLocalBridgesConfig } from '../commands/bridges-cmd.js';
 import { loadAgentSlot } from './agent-slots.js';
+import { createAgentLocalVisualTools } from './local-visual-tools.js';
 import { createAgentStockTools } from './stock-tools.js';
 import {
   createModelFromConfig,
@@ -328,6 +330,13 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
       }),
     );
   }
+  const wangpEnabled = readCliLocalBridgesConfig().config.wangp.enabled;
+  if (wangpEnabled) {
+    Object.assign(
+      bridge,
+      createAgentLocalVisualTools({ libraryDirectory: options.libraryDirectory }),
+    );
+  }
   const unifiedPolicy = resolveJoyAgentPolicy(options.budgetPolicy);
   const unifiedPermissionPolicy =
     options.permissionPolicy ??
@@ -341,13 +350,19 @@ export async function runJoyAgent(options: RunAgentOptions): Promise<RunAgentOut
     policy: unifiedPolicy,
     permissionPolicy: unifiedPermissionPolicy,
     // CLI proposal tools only stage operations in memory; stock tools save only into the local
-    // Asset Library (and remain denied in local-only mode by policy). Disk project writes are
-    // gated explicitly by --apply after full schema & project validation.
+    // Asset Library (and remain denied in local-only mode by policy); local_visual_* tools talk
+    // only to the configured local WanGP bridge and stage outputs outside project folders.
+    // Disk project writes are gated explicitly by --apply after full schema & project validation.
     isApproved: ({ toolId }) =>
       toolId === 'propose_timeline_operations' ||
       toolId === 'propose_document_operations' ||
       toolId === 'submit_plan' ||
-      (options.timeline !== undefined && (toolId === 'stock_search' || toolId === 'stock_import')),
+      (options.timeline !== undefined &&
+        (toolId === 'stock_search' || toolId === 'stock_import')) ||
+      (wangpEnabled &&
+        (toolId === 'local_visual_models' ||
+          toolId === 'local_visual_generate' ||
+          toolId === 'local_visual_status')),
     onEvent: eventLogger,
     ...(slotSettings === undefined ? {} : { slot: slotSettings }),
   });

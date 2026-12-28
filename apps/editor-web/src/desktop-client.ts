@@ -1304,7 +1304,7 @@ export async function listDesktopPersonalProviders(): Promise<
 }
 
 export async function connectDesktopPersonalProvider(
-  providerId: 'runway' | 'kling',
+  providerId: 'runway' | 'kling' | 'wangp',
 ): Promise<DesktopPersonalProviderEntry> {
   return (await requireBridge().invoke('desktop.personal-providers.connect', {
     providerId,
@@ -1342,7 +1342,7 @@ export async function switchDesktopPersonalProviderAccount(
 }
 
 export async function disconnectDesktopPersonalProvider(
-  providerId: 'runway' | 'kling',
+  providerId: 'runway' | 'kling' | 'wangp',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
   return (await requireBridge().invoke('desktop.personal-providers.disconnect', {
@@ -1386,6 +1386,7 @@ export interface DesktopPersonalGenerationPreflightMeta {
 
 export interface DesktopPersonalGenerationQuote {
   readonly durableJobId: string;
+  readonly approvedRootId?: string | undefined;
   readonly providerId: DesktopPersonalGenerationProviderId;
   readonly accountRefId: string;
   readonly connectionGeneration: number;

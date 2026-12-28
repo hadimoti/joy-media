@@ -1,11 +1,26 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLocalBridgesConfig } from '@joy-media/provider-sdk';
 import { writeCliLocalBridgesConfig, type BridgeFetch } from './bridges-cmd.js';
-import { handleGenerateCommand, runGenerateWorkflow } from './generate-cmd.js';
+import {
+  handleGenerateCommand,
+  isSafeLocalPathSyntax,
+  resolveProjectBaseDir,
+  resolveSafeOutputPath,
+  resolveStartImageSafe,
+  runGenerateWorkflow,
+} from './generate-cmd.js';
 
 const tempDirs: string[] = [];
 
@@ -297,5 +312,229 @@ describe('generate-cmd', () => {
     expect(await handleGenerateCommand([], { json: true, provider: 'wangp', kind: 'video' })).toBe(
       2,
     );
+  });
+
+  it('enforces 3-layer path guard: UNC, device prefix, DOS names, trailing dot/space, ADS, symlinks, magic bytes, and confinement', () => {
+    // Layer 1 syntax checks
+    for (const bad of [
+      '\\\\attacker\\share\\img.png',
+      '//attacker/share/img.png',
+      '\\\\?\\C:\\temp\\img.png',
+      '\\\\.\\pipe\\test',
+      'C:\\temp\\CON.png',
+      'C:\\temp\\nul',
+      'C:\\temp\\COM1.png',
+      'C:\\temp\\lpt9.jpg',
+      'C:\\temp\\img.png.',
+      'C:\\temp\\img.png ',
+      'C:\\temp\\img.png:stream',
+      'C:\\temp\\bad\0.png',
+      'C:relative.png',
+    ]) {
+      expect(isSafeLocalPathSyntax(bad).ok, `expected refused: ${bad}`).toBe(false);
+      expect(resolveStartImageSafe(bad).ok, `expected startImage refused: ${bad}`).toBe(false);
+    }
+
+    const root = makeTempDir('joy-gen-sec-');
+    const allowed = join(root, 'allowed');
+    const outside = join(root, 'outside');
+    mkdirSync(allowed, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    // Layer 2: symlink/junction parent dir on both startImagePath and outputPath
+    const linkedDir = join(allowed, 'linked-parent');
+    const outsideImg = join(outside, 'valid.png');
+    writeFileSync(outsideImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    symlinkSync(outside, linkedDir, 'junction');
+    expect(resolveStartImageSafe(join(linkedDir, 'valid.png'), [allowed])).toMatchObject({
+      ok: false,
+      code: 'START_IMAGE_SYMLINK_REFUSED',
+    });
+    expect(
+      resolveSafeOutputPath(join(linkedDir, 'out.mp4'), { allowedRoots: [allowed] }),
+    ).toMatchObject({ ok: false, code: 'OUTPUT_SYMLINK_REFUSED' });
+
+    // Layer 3: extension, magic bytes, and root confinement
+    const fakeTxt = join(allowed, 'fake.txt');
+    writeFileSync(fakeTxt, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    expect(resolveStartImageSafe(fakeTxt, [allowed])).toMatchObject({
+      ok: false,
+      code: 'START_IMAGE_TYPE_INVALID',
+    });
+
+    const fakePng = join(allowed, 'fake.png');
+    writeFileSync(fakePng, Buffer.from('NOT AN IMAGE'));
+    expect(resolveStartImageSafe(fakePng, [allowed])).toMatchObject({
+      ok: false,
+      code: 'START_IMAGE_TYPE_INVALID',
+    });
+
+    expect(resolveStartImageSafe(outsideImg, [allowed])).toMatchObject({
+      ok: false,
+      code: 'PATH_CONFINEMENT_VIOLATION',
+    });
+    expect(
+      resolveSafeOutputPath(join(outside, 'escape.mp4'), { allowedRoots: [allowed] }),
+    ).toMatchObject({ ok: false, code: 'PATH_CONFINEMENT_VIOLATION' });
+
+    const joyprojOut = join(allowed, 'demo.joyproj', 'generated.mp4');
+    expect(
+      resolveSafeOutputPath(joyprojOut, { allowedRoots: [allowed], forbidJoyproj: true }),
+    ).toMatchObject({ ok: false, code: 'PATH_CONFINEMENT_VIOLATION' });
+
+    const validPng = join(allowed, 'good.png');
+    writeFileSync(validPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    expect(resolveStartImageSafe(validPng, [allowed]).ok).toBe(true);
+  });
+
+  it('resolves --project for .sqlite files, .joyproj dirs, and rejects unknown IDs before GPU work', async () => {
+    const root = makeTempDir('joy-gen-proj-');
+    const sqliteFile = join(root, 'catalog.sqlite');
+    const joyprojDir = join(root, 'reel.joyproj');
+    mkdirSync(joyprojDir, { recursive: true });
+    writeFileSync(sqliteFile, '');
+
+    expect(resolveProjectBaseDir(sqliteFile, sqliteFile)).toEqual({ ok: true, dir: root });
+    expect(resolveProjectBaseDir(joyprojDir, sqliteFile)).toEqual({ ok: true, dir: joyprojDir });
+    expect(resolveProjectBaseDir('missing-proj-id-xyz', sqliteFile)).toMatchObject({
+      ok: false,
+      code: 'PROJECT_NOT_FOUND',
+    });
+
+    const fetchSpy = vi.fn();
+    const res = await runGenerateWorkflow({
+      kind: 'image',
+      prompt: 'test',
+      projectDir: 'missing-proj-id-xyz',
+      sqlitePath: sqliteFile,
+      fetchFn: fetchSpy,
+    });
+    expect(res).toMatchObject({ ok: false, code: 'PROJECT_NOT_FOUND' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(existsSync(join(process.cwd(), 'missing-proj-id-xyz'))).toBe(false);
+  });
+
+  it('accepts full uint32 seed bounds (-1..4294967295) and rejects out-of-range seeds', async () => {
+    const dir = makeTempDir('joy-gen-seed-');
+    const configPath = join(dir, 'local-bridges.json');
+    const cfg = createDefaultLocalBridgesConfig();
+    writeCliLocalBridgesConfig(
+      { ...cfg, wangp: { ...cfg.wangp, enabled: true, mcpUrl: 'http://127.0.0.1:8000/mcp' } },
+      configPath,
+    );
+
+    const tooLow = await runGenerateWorkflow({
+      kind: 'image',
+      prompt: 'x',
+      seed: -2,
+      configPath,
+    });
+    const tooHigh = await runGenerateWorkflow({
+      kind: 'image',
+      prompt: 'x',
+      seed: 4_294_967_296,
+      configPath,
+    });
+    expect(tooLow).toMatchObject({ ok: false, code: 'INVALID_SEED' });
+    expect(tooHigh).toMatchObject({ ok: false, code: 'INVALID_SEED' });
+
+    const seenSeeds: number[] = [];
+    for (const seed of [-1, 0, 4_294_967_295]) {
+      const res = await runGenerateWorkflow({
+        kind: 'image',
+        prompt: 'x',
+        seed,
+        awaitCompletion: false,
+        configPath,
+        fetchFn: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            id?: number;
+            method: string;
+            params?: { name?: string; arguments?: Record<string, unknown> };
+          };
+          if (body.method === 'initialize')
+            return mcpOk(body.id, { protocolVersion: '2025-03-26' });
+          if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+          if (body.params?.name === 'wangp_validate') {
+            seenSeeds.push(
+              Number((body.params.arguments?.settings as Record<string, unknown>).seed),
+            );
+            return mcpOk(body.id, { valid: true });
+          }
+          if (body.params?.name === 'wangp_generate')
+            return mcpOk(body.id, { job_id: `j-${seed}` });
+          return new Response('unexpected', { status: 500 });
+        },
+      });
+      expect(res.ok).toBe(true);
+    }
+    expect(seenSeeds).toEqual([-1, 0, 4_294_967_295]);
+  });
+
+  it('defers Strata reload when awaitCompletion=false with deferStrataRestore=true, and skips yield when no tracker is attached', async () => {
+    const dir = makeTempDir('joy-gen-defer-');
+    const configPath = join(dir, 'local-bridges.json');
+    const cfg = createDefaultLocalBridgesConfig();
+    writeCliLocalBridgesConfig(
+      {
+        ...cfg,
+        strata: { ...cfg.strata, enabled: true, gpuCoexistenceMode: 'unload-during-visual' },
+        wangp: { ...cfg.wangp, enabled: true, mcpUrl: 'http://127.0.0.1:8000/mcp' },
+      },
+      configPath,
+    );
+
+    const strataCalls: string[] = [];
+    const makeFetch = (): BridgeFetch => async (url, init) => {
+      if (url === 'http://127.0.0.1:8080/v1/unload?wait=1') {
+        strataCalls.push('unload');
+        return new Response('{}', { status: 200 });
+      }
+      if (url === 'http://127.0.0.1:8080/v1/load') {
+        strataCalls.push('load');
+        return new Response('{}', { status: 200 });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        id?: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (body.method === 'initialize') return mcpOk(body.id, { protocolVersion: '2025-03-26' });
+      if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+      if (body.params?.name === 'wangp_validate') return mcpOk(body.id, { valid: true });
+      if (body.params?.name === 'wangp_generate') return mcpOk(body.id, { job_id: 'async-1' });
+      return new Response('unexpected', { status: 500 });
+    };
+
+    const deferred = await runGenerateWorkflow({
+      kind: 'video',
+      prompt: 'Async deferred',
+      awaitCompletion: false,
+      deferStrataRestore: true,
+      configPath,
+      fetchFn: makeFetch(),
+    });
+    expect(deferred.ok).toBe(true);
+    if (deferred.ok) {
+      expect(deferred.status).toBe('running');
+      expect(deferred.strataYielded).toBe(true);
+      expect(deferred.strataRestoreAction).toBe('load');
+    }
+    expect(strataCalls).toEqual(['unload']);
+
+    strataCalls.length = 0;
+    const fireAndForget = await runGenerateWorkflow({
+      kind: 'video',
+      prompt: 'Fire and forget',
+      awaitCompletion: false,
+      configPath,
+      fetchFn: makeFetch(),
+    });
+    expect(fireAndForget.ok).toBe(true);
+    if (fireAndForget.ok) {
+      expect(fireAndForget.status).toBe('running');
+      expect(fireAndForget.strataYielded).toBe(false);
+    }
+    expect(strataCalls).toEqual([]);
   });
 });

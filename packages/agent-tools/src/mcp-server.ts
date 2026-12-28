@@ -506,6 +506,8 @@ export interface JoyMcpGenerationStatusInput {
   readonly jobId?: string;
   readonly action?: 'get' | 'list' | 'cancel';
   readonly limit?: number;
+  readonly outputPath?: string;
+  readonly downloadOnComplete?: boolean;
 }
 
 export interface JoyMcpBridgeToolHandlers {
@@ -898,6 +900,35 @@ export function validateConfinedPathSyntax(
       'protocol',
       -32602,
     );
+  }
+  const bodyAfterDrive = isWindowsDrivePrefix(rawPath) ? rawPath.slice(2) : rawPath;
+  if (bodyAfterDrive.includes(':')) {
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+      'NTFS alternate data streams are not permitted in filesystem paths.',
+      'protocol',
+      -32602,
+    );
+  }
+  for (const segment of bodyAfterDrive.split(/[\\/]+/u)) {
+    if (!segment || segment === '.') continue;
+    if (/[. ]$/u.test(segment)) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        'Trailing dots or spaces are not permitted in path segments.',
+        'protocol',
+        -32602,
+      );
+    }
+    const baseName = segment.split('.')[0]?.trim() ?? '';
+    if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/iu.test(baseName)) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        'Reserved DOS device names are not permitted in filesystem paths.',
+        'protocol',
+        -32602,
+      );
+    }
   }
   if (allowedRoots.length === 0) {
     throw new JoyMcpError(
@@ -1957,7 +1988,7 @@ const GENERATION_SUBMIT_TOOL_DEFINITION: JoyMcpToolDefinition = {
       resolution: { type: 'string', minLength: 3, maxLength: 32 },
       durationSeconds: { type: 'number', minimum: 0.5, maximum: 120 },
       fps: { type: 'number', minimum: 1, maximum: 120 },
-      seed: { type: 'integer' },
+      seed: { type: 'integer', minimum: -1, maximum: 4_294_967_295 },
       steps: { type: 'integer', minimum: 1, maximum: 200 },
       negativePrompt: { type: 'string', maxLength: 4000 },
       startImagePath: { type: 'string', minLength: 1, maxLength: 4096 },
@@ -1981,7 +2012,7 @@ const GENERATION_SUBMIT_TOOL_DEFINITION: JoyMcpToolDefinition = {
 const GENERATION_STATUS_TOOL_DEFINITION: JoyMcpToolDefinition = {
   name: 'joy_generation_status',
   description:
-    'Poll a local WanGP generation job by jobId, list active/recent jobs, or cancel a job by jobId.',
+    'Poll a local WanGP generation job by jobId, list active/recent jobs, or cancel a job by jobId. When status is "done" and downloadOnComplete is not false, downloads and SHA-256 verifies the final output into a confined outputPath.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1989,6 +2020,8 @@ const GENERATION_STATUS_TOOL_DEFINITION: JoyMcpToolDefinition = {
       jobId: { type: 'string', minLength: 1, maxLength: 256 },
       action: { enum: ['get', 'list', 'cancel'] },
       limit: { type: 'integer', minimum: 1, maximum: 100 },
+      outputPath: { type: 'string', minLength: 1, maxLength: 4096 },
+      downloadOnComplete: { type: 'boolean' },
     },
     additionalProperties: false,
   },
@@ -2997,6 +3030,20 @@ export function createJoyMcpServer(
             -32002,
           );
         }
+        const combinedReadRoots = [...adapter.allowedProjectRoots, ...adapter.allowedOutputRoots];
+        const rawStartImagePath =
+          typeof args.startImagePath === 'string' ? args.startImagePath : undefined;
+        if (rawStartImagePath !== undefined) {
+          validateConfinedPathSyntax(rawStartImagePath, combinedReadRoots, 'project');
+        }
+        const rawProjectPath = typeof args.projectPath === 'string' ? args.projectPath : undefined;
+        if (rawProjectPath !== undefined) {
+          validateConfinedPathSyntax(rawProjectPath, combinedReadRoots, 'project');
+        }
+        const rawOutputPath = typeof args.outputPath === 'string' ? args.outputPath : undefined;
+        if (rawOutputPath !== undefined) {
+          validateConfinedPathSyntax(rawOutputPath, adapter.allowedOutputRoots, 'output');
+        }
         return await generationSubmitHandler({
           providerId: 'wangp',
           kind: args.kind as 'video' | 'image',
@@ -3014,12 +3061,10 @@ export function createJoyMcpServer(
           ...(typeof args.negativePrompt === 'string'
             ? { negativePrompt: args.negativePrompt }
             : {}),
-          ...(typeof args.startImagePath === 'string'
-            ? { startImagePath: args.startImagePath }
-            : {}),
-          ...(typeof args.outputPath === 'string' ? { outputPath: args.outputPath } : {}),
+          ...(rawStartImagePath !== undefined ? { startImagePath: rawStartImagePath } : {}),
+          ...(rawOutputPath !== undefined ? { outputPath: rawOutputPath } : {}),
           ...(typeof args.projectId === 'string' ? { projectId: args.projectId } : {}),
-          ...(typeof args.projectPath === 'string' ? { projectPath: args.projectPath } : {}),
+          ...(rawProjectPath !== undefined ? { projectPath: rawProjectPath } : {}),
           ...(typeof args.idempotencyKey === 'string'
             ? { idempotencyKey: args.idempotencyKey }
             : {}),
@@ -3052,11 +3097,19 @@ export function createJoyMcpServer(
             -32602,
           );
         }
+        const rawOutputPath = typeof args.outputPath === 'string' ? args.outputPath : undefined;
+        if (rawOutputPath !== undefined) {
+          validateConfinedPathSyntax(rawOutputPath, adapter.allowedOutputRoots, 'output');
+        }
         return await generationStatusHandler({
           providerId: 'wangp',
           action,
           ...(jobId === undefined ? {} : { jobId }),
           ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+          ...(rawOutputPath !== undefined ? { outputPath: rawOutputPath } : {}),
+          ...(typeof args.downloadOnComplete === 'boolean'
+            ? { downloadOnComplete: args.downloadOnComplete }
+            : {}),
         });
       }
       default:

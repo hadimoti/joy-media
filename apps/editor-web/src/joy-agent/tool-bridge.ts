@@ -554,6 +554,42 @@ export interface JoyAgentPlanStep {
   readonly status: 'pending' | 'in_progress' | 'done' | 'failed';
 }
 
+export interface JoyAgentLocalVisualToolAdapter {
+  listLocalVisualModels(
+    input: {
+      readonly kind?: 'all' | 'image' | 'video' | undefined;
+      readonly query?: string | undefined;
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>;
+  generateLocalVisual(
+    input: {
+      readonly mediaKind: 'image' | 'video';
+      readonly prompt: string;
+      readonly modelId?: string | undefined;
+      readonly templateId?: string | undefined;
+      readonly aspectRatio?: string | undefined;
+      readonly resolution?: string | undefined;
+      readonly durationSeconds?: number | undefined;
+      readonly fps?: number | undefined;
+      readonly seed?: number | undefined;
+      readonly negativePrompt?: string | undefined;
+      readonly steps?: number | undefined;
+      readonly startAssetId?: string | undefined;
+      readonly endAssetId?: string | undefined;
+      readonly referenceAssetIds?: readonly string[] | undefined;
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>;
+  getLocalVisualStatus(
+    input: {
+      readonly jobId?: string | undefined;
+      readonly action?: 'status' | 'list' | 'cancel' | undefined;
+    },
+    signal: AbortSignal,
+  ): Promise<unknown>;
+}
+
 export interface JoyAgentHostToolBridgeOptions {
   /** Frozen, sanitized project facts retained only on the trusted main thread. */
   readonly context: JoyAgentPagedContext;
@@ -588,6 +624,8 @@ export interface JoyAgentHostToolBridgeOptions {
   readonly generation?: JoyAgentGenerationToolAdapter;
   /** Available on Desktop host for cloud stock search & library/timeline import. */
   readonly stock?: JoyAgentStockToolAdapter;
+  /** Available on Desktop host for local WanGP visual bridge tools (0 credits). */
+  readonly localVisual?: JoyAgentLocalVisualToolAdapter;
   /**
    * Private host notification after a bounded source observation completes.
    * It is never serialized through Host RPC and cannot widen the model tool
@@ -2243,6 +2281,200 @@ function createStockHostRpcMethods(
   };
 }
 
+function parseOptionalBoundedString(
+  record: { readonly [key: string]: HostRpcJson },
+  field: string,
+  maxLength: number,
+  allowEmpty = false,
+): string | undefined {
+  const val = record[field];
+  if (val === undefined) return undefined;
+  if (typeof val !== 'string') invalidObservationRequest(field);
+  const trimmed = val.trim();
+  if ((!allowEmpty && trimmed.length === 0) || trimmed.length > maxLength) {
+    invalidObservationRequest(field);
+  }
+  return trimmed;
+}
+
+function createLocalVisualHostRpcMethods(
+  adapter: JoyAgentLocalVisualToolAdapter,
+): Readonly<
+  Record<
+    'local_visual_models' | 'local_visual_generate' | 'local_visual_status',
+    HostRpcMethod<unknown, unknown>
+  >
+> {
+  const listModels: HostRpcMethod<
+    { readonly kind?: 'all' | 'image' | 'video' | undefined; readonly query?: string | undefined },
+    HostRpcJson
+  > = {
+    parseArgs: (value) => {
+      const record = readObservationRecord(value, [], ['kind', 'query']);
+      const kind = record.kind;
+      if (kind !== undefined && kind !== 'all' && kind !== 'image' && kind !== 'video') {
+        invalidObservationRequest('kind');
+      }
+      const query = parseOptionalBoundedString(record, 'query', 120);
+      return Object.freeze({
+        ...(kind === undefined ? {} : { kind }),
+        ...(query === undefined ? {} : { query }),
+      });
+    },
+    execute: async (input, context) => {
+      context.signal.throwIfAborted();
+      const res = await adapter.listLocalVisualModels(input, context.signal);
+      context.signal.throwIfAborted();
+      return res as HostRpcJson;
+    },
+    parseResult: parseStockResult,
+  };
+  const generate: HostRpcMethod<
+    Parameters<JoyAgentLocalVisualToolAdapter['generateLocalVisual']>[0],
+    HostRpcJson
+  > = {
+    parseArgs: (value) => {
+      const record = readObservationRecord(
+        value,
+        ['mediaKind', 'prompt'],
+        [
+          'modelId',
+          'templateId',
+          'aspectRatio',
+          'resolution',
+          'durationSeconds',
+          'fps',
+          'seed',
+          'negativePrompt',
+          'steps',
+          'startAssetId',
+          'endAssetId',
+          'referenceAssetIds',
+        ],
+      );
+      if (record.mediaKind !== 'image' && record.mediaKind !== 'video') {
+        invalidObservationRequest('mediaKind');
+      }
+      if (typeof record.prompt !== 'string') invalidObservationRequest('prompt');
+      const prompt = record.prompt.trim();
+      if (prompt.length === 0 || prompt.length > GENERATION_PROMPT_MAX_CHARS) {
+        invalidObservationRequest('prompt');
+      }
+      const modelId = parseOptionalBoundedString(record, 'modelId', 160);
+      const templateId = parseOptionalBoundedString(record, 'templateId', 160);
+      const aspectRatio = parseOptionalBoundedString(record, 'aspectRatio', 32);
+      const resolution = parseOptionalBoundedString(record, 'resolution', 32);
+      const negativePrompt = parseOptionalBoundedString(
+        record,
+        'negativePrompt',
+        GENERATION_PROMPT_MAX_CHARS,
+        true,
+      );
+      const startAssetId = parseOptionalBoundedString(record, 'startAssetId', 256);
+      const endAssetId = parseOptionalBoundedString(record, 'endAssetId', 256);
+      const durationSeconds = record.durationSeconds;
+      if (
+        durationSeconds !== undefined &&
+        (typeof durationSeconds !== 'number' ||
+          !Number.isFinite(durationSeconds) ||
+          durationSeconds < 1 ||
+          durationSeconds > 60)
+      ) {
+        invalidObservationRequest('durationSeconds');
+      }
+      const fps = record.fps;
+      if (
+        fps !== undefined &&
+        (typeof fps !== 'number' || !Number.isFinite(fps) || fps < 1 || fps > 60)
+      ) {
+        invalidObservationRequest('fps');
+      }
+      const seed = record.seed;
+      if (
+        seed !== undefined &&
+        (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 4_294_967_295)
+      ) {
+        invalidObservationRequest('seed');
+      }
+      const steps = record.steps;
+      if (
+        steps !== undefined &&
+        (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1 || steps > 200)
+      ) {
+        invalidObservationRequest('steps');
+      }
+      let referenceAssetIds: readonly string[] | undefined;
+      if (record.referenceAssetIds !== undefined) {
+        if (
+          !Array.isArray(record.referenceAssetIds) ||
+          record.referenceAssetIds.length > 8 ||
+          !record.referenceAssetIds.every(
+            (id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 256,
+          )
+        ) {
+          invalidObservationRequest('referenceAssetIds');
+        }
+        referenceAssetIds = record.referenceAssetIds.map((id) => (id as string).trim());
+      }
+      return Object.freeze({
+        mediaKind: record.mediaKind,
+        prompt,
+        ...(modelId === undefined ? {} : { modelId }),
+        ...(templateId === undefined ? {} : { templateId }),
+        ...(aspectRatio === undefined ? {} : { aspectRatio }),
+        ...(resolution === undefined ? {} : { resolution }),
+        ...(durationSeconds === undefined ? {} : { durationSeconds }),
+        ...(fps === undefined ? {} : { fps }),
+        ...(seed === undefined ? {} : { seed }),
+        ...(negativePrompt === undefined ? {} : { negativePrompt }),
+        ...(steps === undefined ? {} : { steps }),
+        ...(startAssetId === undefined ? {} : { startAssetId }),
+        ...(endAssetId === undefined ? {} : { endAssetId }),
+        ...(referenceAssetIds === undefined ? {} : { referenceAssetIds }),
+      });
+    },
+    execute: async (input, context) => {
+      context.signal.throwIfAborted();
+      const res = await adapter.generateLocalVisual(input, context.signal);
+      context.signal.throwIfAborted();
+      return res as HostRpcJson;
+    },
+    parseResult: parseStockResult,
+  };
+  const status: HostRpcMethod<
+    {
+      readonly jobId?: string | undefined;
+      readonly action?: 'status' | 'list' | 'cancel' | undefined;
+    },
+    HostRpcJson
+  > = {
+    parseArgs: (value) => {
+      const record = readObservationRecord(value, [], ['jobId', 'action']);
+      const jobId = parseOptionalBoundedString(record, 'jobId', 160);
+      const action = record.action;
+      if (action !== undefined && action !== 'status' && action !== 'list' && action !== 'cancel') {
+        invalidObservationRequest('action');
+      }
+      return Object.freeze({
+        ...(jobId === undefined ? {} : { jobId }),
+        ...(action === undefined ? {} : { action }),
+      });
+    },
+    execute: async (input, context) => {
+      context.signal.throwIfAborted();
+      const res = await adapter.getLocalVisualStatus(input, context.signal);
+      context.signal.throwIfAborted();
+      return res as HostRpcJson;
+    },
+    parseResult: parseStockResult,
+  };
+  return {
+    local_visual_models: listModels as HostRpcMethod<unknown, unknown>,
+    local_visual_generate: generate as HostRpcMethod<unknown, unknown>,
+    local_visual_status: status as HostRpcMethod<unknown, unknown>,
+  };
+}
+
 /**
  * Build the production host method map. The Worker sees only the returned
  * JSON pages and prepared identities; the full frozen project and canonical
@@ -2448,6 +2680,9 @@ export function createJoyAgentHostRpcMethods(
     ...(options.prepareLook === undefined ? {} : createLookHostRpcMethods(options.prepareLook)),
     ...(options.generation === undefined ? {} : createGenerationHostRpcMethods(options.generation)),
     ...(options.stock === undefined ? {} : createStockHostRpcMethods(options.stock)),
+    ...(options.localVisual === undefined
+      ? {}
+      : createLocalVisualHostRpcMethods(options.localVisual)),
   } as const;
   const observation = options.observation;
   if (observation === undefined) return baseMethods as HostRpcMethods;
@@ -2587,6 +2822,7 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
   generation?: JoyAgentHostToolBridgeOptions['generation'],
   stock?: JoyAgentHostToolBridgeOptions['stock'],
   onPlanSteps?: JoyAgentHostToolBridgeOptions['onPlanSteps'],
+  localVisual?: JoyAgentHostToolBridgeOptions['localVisual'],
 ): HostRpcMethods {
   return createJoyAgentHostRpcMethods({
     context: createJoyAgentPagedContext(input),
@@ -2598,5 +2834,6 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
     ...(generation === undefined ? {} : { generation }),
     ...(stock === undefined ? {} : { stock }),
     ...(onPlanSteps === undefined ? {} : { onPlanSteps }),
+    ...(localVisual === undefined ? {} : { localVisual }),
   });
 }

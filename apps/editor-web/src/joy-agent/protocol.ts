@@ -92,13 +92,14 @@ export type JoyAgentProvider =
   'joy-hosted' | 'openrouter' | 'openai-compatible' | 'kilo' | 'custom';
 
 /** Real provider identity preserved independently of transport (6A-08). */
-export type JoyAgentProviderId = RegistryProviderId | 'openai-compatible' | 'custom';
+export type JoyAgentProviderId = RegistryProviderId | 'openai-compatible' | 'custom' | 'strata';
 export type JoyAgentReasoningEffort = AgentReasoningEffort;
 
 const ALL_PROVIDER_IDS: ReadonlySet<string> = new Set<string>([
   ...REGISTRY_PROVIDER_IDS,
   'openai-compatible',
   'custom',
+  'strata',
 ]);
 
 export function isJoyAgentProviderId(value: unknown): value is JoyAgentProviderId {
@@ -133,6 +134,10 @@ export interface ByokSessionConfig {
   readonly profileId: string;
   /** Real reasoning effort forwarded to provider adapters on real agent turns (6A-08). */
   readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
+  /** Optional detected context length for local bridge models (e.g. Strata). */
+  readonly contextLength?: number | undefined;
+  /** Optional model-advertised max output token cap (allows Strata to scale up to 32,768). */
+  readonly maxOutputTokens?: number | undefined;
   /** The agent slot the session runs in, when it runs in one. It stays on the main thread; the Worker never sees it. */
   readonly slot?: AgentSlotId | undefined;
 }
@@ -149,6 +154,8 @@ export interface ByokSessionStatus {
   readonly profileName?: string | undefined;
   readonly modelId: string;
   readonly reasoningEffort?: JoyAgentReasoningEffort | undefined;
+  readonly contextLength?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
   readonly capability: 'untested' | 'tool-loop' | 'plan-only' | 'incompatible';
   readonly message?: string;
   /** Why the connection stopped, when the provider named it: its usage limit was reached. */
@@ -453,6 +460,16 @@ function isSafeStatus(value: unknown): value is ByokSessionStatus {
     value.modelId.length <= 256 &&
     (value.reasoningEffort === undefined ||
       parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
+    (value.contextLength === undefined ||
+      (typeof value.contextLength === 'number' &&
+        Number.isSafeInteger(value.contextLength) &&
+        value.contextLength >= 1 &&
+        value.contextLength <= 4_000_000)) &&
+    (value.maxOutputTokens === undefined ||
+      (typeof value.maxOutputTokens === 'number' &&
+        Number.isSafeInteger(value.maxOutputTokens) &&
+        value.maxOutputTokens >= 1 &&
+        value.maxOutputTokens <= 131_072)) &&
     typeof value.capability === 'string' &&
     CAPABILITIES.has(value.capability) &&
     (value.message === undefined ||
@@ -465,6 +482,8 @@ function isSafeStatus(value: unknown): value is ByokSessionStatus {
       ...(value.providerId === undefined ? [] : ['providerId']),
       ...(value.profileName === undefined ? [] : ['profileName']),
       ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
+      ...(value.contextLength === undefined ? [] : ['contextLength']),
+      ...(value.maxOutputTokens === undefined ? [] : ['maxOutputTokens']),
       ...(value.message === undefined ? [] : ['message']),
       ...(value.reason === undefined ? [] : ['reason']),
     ])
@@ -510,6 +529,16 @@ function isSafeConfig(value: unknown): value is ByokSessionConfig {
     (value.profileName === undefined || isSafeProfileName(value.profileName)) &&
     (value.reasoningEffort === undefined ||
       parseAgentReasoningEffort(value.reasoningEffort) !== undefined) &&
+    (value.contextLength === undefined ||
+      (typeof value.contextLength === 'number' &&
+        Number.isSafeInteger(value.contextLength) &&
+        value.contextLength >= 1 &&
+        value.contextLength <= 4_000_000)) &&
+    (value.maxOutputTokens === undefined ||
+      (typeof value.maxOutputTokens === 'number' &&
+        Number.isSafeInteger(value.maxOutputTokens) &&
+        value.maxOutputTokens >= 1 &&
+        value.maxOutputTokens <= 131_072)) &&
     typeof value.baseUrl === 'string' &&
     value.baseUrl.length > 0 &&
     value.baseUrl.length <= 2_048 &&
@@ -524,6 +553,8 @@ function isSafeConfig(value: unknown): value is ByokSessionConfig {
       ...(value.providerId === undefined ? [] : ['providerId']),
       ...(value.profileName === undefined ? [] : ['profileName']),
       ...(value.reasoningEffort === undefined ? [] : ['reasoningEffort']),
+      ...(value.contextLength === undefined ? [] : ['contextLength']),
+      ...(value.maxOutputTokens === undefined ? [] : ['maxOutputTokens']),
     ])
   );
 }

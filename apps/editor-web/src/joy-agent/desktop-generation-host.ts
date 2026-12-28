@@ -161,7 +161,7 @@ export function createDesktopLocalVisualToolHost(options: {
       const job = await submitDesktopPersonalGeneration({
         durableJobId: quoted.durableJobId,
         projectId: options.projectId,
-        approvedRootId: options.approvedRootId ?? 'default-library',
+        approvedRootId: quoted.approvedRootId ?? options.approvedRootId ?? 'default-library',
         providerId: 'wangp',
         accountRefId: quoted.accountRefId,
         connectionGeneration: quoted.connectionGeneration,

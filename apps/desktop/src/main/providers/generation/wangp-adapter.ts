@@ -76,6 +76,9 @@ export const WANGP_ADAPTER_CAPABILITIES: GenerationAdapterCapabilities = Object.
 const DEFAULT_SYNC_FALLBACK_TIMEOUT_SECONDS = 600;
 const MAX_UPLOAD_INPUT_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 3;
+const MAX_RESULT_VAULT_ENTRIES = 128;
+const MAX_SYNC_TASKS_ENTRIES = 128;
+const CACHE_ENTRY_TTL_MS = 60 * 60 * 1000;
 
 const ASPECT_RATIO_RESOLUTIONS: Readonly<
   Record<GenerationMediaKind, Readonly<Record<string, string>>>
@@ -131,6 +134,7 @@ interface StoredWanGpResultRef {
   readonly mcpUrl: string;
   readonly allowLan: boolean;
   readonly filename?: string | undefined;
+  readonly createdAtMs: number;
 }
 
 interface SyncFallbackTaskEntry {
@@ -143,6 +147,7 @@ interface SyncFallbackTaskEntry {
   progressPercent?: number | undefined;
   message?: string | undefined;
   resultRefs?: readonly string[] | undefined;
+  updatedAtMs: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -633,6 +638,43 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
   // Internal tracked background tasks for standalone `--mcp` sync-only fallback.
   const syncTasks = new Map<string, SyncFallbackTaskEntry>();
 
+  function pruneResultVault(): void {
+    const cutoff = now() - CACHE_ENTRY_TTL_MS;
+    for (const [key, value] of resultVault) {
+      if (value.createdAtMs < cutoff) {
+        resultVault.delete(key);
+      }
+    }
+    while (resultVault.size >= MAX_RESULT_VAULT_ENTRIES) {
+      const oldestKey = resultVault.keys().next().value;
+      if (oldestKey === undefined) break;
+      resultVault.delete(oldestKey);
+    }
+  }
+
+  function pruneSyncTasks(): void {
+    const cutoff = now() - CACHE_ENTRY_TTL_MS;
+    for (const [key, value] of syncTasks) {
+      if (value.state !== 'running' && value.updatedAtMs < cutoff) {
+        syncTasks.delete(key);
+      }
+    }
+    while (syncTasks.size >= MAX_SYNC_TASKS_ENTRIES) {
+      let evictKey: string | undefined;
+      for (const [key, value] of syncTasks) {
+        if (value.state !== 'running') {
+          evictKey = key;
+          break;
+        }
+      }
+      if (evictKey === undefined) {
+        evictKey = syncTasks.keys().next().value;
+      }
+      if (evictKey === undefined) break;
+      syncTasks.delete(evictKey);
+    }
+  }
+
   function getRuntimeEndpoint():
     | {
         readonly ok: true;
@@ -708,7 +750,9 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
     endpoint: { readonly mcpUrl: string; readonly allowLan: boolean },
     finals: readonly { readonly mediaId: string; readonly filename?: string | undefined }[],
   ): readonly string[] {
+    const createdAtMs = now();
     return finals.map((item, idx) => {
+      pruneResultVault();
       const ref = `wgp_res_${durableJobId}_${idx}_${createHash('sha256')
         .update(`${item.mediaId}:${idx}`)
         .digest('hex')
@@ -720,6 +764,7 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
         mcpUrl: endpoint.mcpUrl,
         allowLan: endpoint.allowLan,
         ...(item.filename ? { filename: item.filename } : {}),
+        createdAtMs,
       });
       return ref;
     });
@@ -926,7 +971,19 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
   return {
     providerId: 'wangp',
     capabilities: WANGP_ADAPTER_CAPABILITIES,
-    allowedDownloadHosts: WANGP_ALLOWED_DOWNLOAD_HOSTS,
+    get allowedDownloadHosts(): readonly string[] {
+      const endpoint = getRuntimeEndpoint();
+      if (!endpoint.ok) return WANGP_ALLOWED_DOWNLOAD_HOSTS;
+      try {
+        const host = new URL(endpoint.pinnedOrigin).hostname.toLowerCase();
+        if (host === '127.0.0.1' || host === 'localhost') {
+          return WANGP_ALLOWED_DOWNLOAD_HOSTS;
+        }
+        return Object.freeze([host]);
+      } catch {
+        return WANGP_ALLOWED_DOWNLOAD_HOSTS;
+      }
+    },
 
     async discover({ accountRefId, connectionGeneration }) {
       const endpoint = getRuntimeEndpoint();
@@ -1138,7 +1195,9 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
               controller,
               state: 'running',
               phase: 'generating (sync fallback)',
+              updatedAtMs: now(),
             };
+            pruneSyncTasks();
             syncTasks.set(remoteJobId, entry);
 
             void (async () => {
@@ -1147,6 +1206,7 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
                 await syncClient.initialize();
                 if (controller.signal.aborted) {
                   entry.state = 'cancelled';
+                  entry.updatedAtMs = now();
                   return;
                 }
                 const syncRes = await syncClient.callToolDetailed('wangp_generate', {
@@ -1157,17 +1217,20 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
                 });
                 if (controller.signal.aborted) {
                   entry.state = 'cancelled';
+                  entry.updatedAtMs = now();
                   return;
                 }
                 if (syncRes.isError) {
                   entry.state = 'failed';
                   entry.message = sanitizeSafeText(syncRes.text || 'WanGP generation failed.');
+                  entry.updatedAtMs = now();
                   return;
                 }
                 const finals = extractFinalGalleryMediaIds(syncRes.parsed);
                 if (finals.length === 0) {
                   entry.state = 'failed';
                   entry.message = 'WanGP sync generation completed without final gallery items.';
+                  entry.updatedAtMs = now();
                   return;
                 }
                 entry.resultRefs = storeFinalResultRefs(
@@ -1179,9 +1242,11 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
                 );
                 entry.progressPercent = 100;
                 entry.state = 'succeeded';
+                entry.updatedAtMs = now();
               } catch (syncErr) {
                 if (controller.signal.aborted) {
                   entry.state = 'cancelled';
+                  entry.updatedAtMs = now();
                   return;
                 }
                 entry.state = 'failed';
@@ -1189,6 +1254,7 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
                   syncErr instanceof Error ? syncErr.message : String(syncErr),
                   180,
                 );
+                entry.updatedAtMs = now();
               }
             })();
 
@@ -1386,6 +1452,7 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
       if (syncEntry) {
         syncEntry.controller.abort();
         syncEntry.state = 'cancelled';
+        syncEntry.updatedAtMs = now();
         const outcome: GenerationCancelOutcome = {
           durableJobId: request.durableJobId,
           providerTaskRef: request.providerTaskRef,
@@ -1432,8 +1499,63 @@ export function createWanGpPersonalAdapter(deps: WanGpAdapterDeps): PersonalMcpG
       }
     },
 
-    async download({ accountRefId, connectionGeneration, resultRef, mediaKind, signal }) {
-      const entry = resultVault.get(resultRef);
+    async download({
+      durableJobId,
+      accountRefId,
+      connectionGeneration,
+      resultRef,
+      mediaKind,
+      providerTaskRef,
+      signal,
+    }) {
+      let entry = resultVault.get(resultRef);
+      if (!entry) {
+        // Attempt restart-safe re-hydration from WanGP get_job before failing.
+        const rehydrateEndpoint = getRuntimeEndpoint();
+        if (rehydrateEndpoint.ok) {
+          try {
+            const client = makeClient(rehydrateEndpoint);
+            await client.initialize();
+            const res = await client.callToolDetailed('wangp_session', {
+              action: 'get_job',
+              arguments: {
+                job_id: providerTaskRef ?? durableJobId,
+                event_limit: 0,
+              },
+            });
+            const status = isRecord(res.parsed)
+              ? (asNonEmptyString(res.parsed.status)?.toLowerCase() ?? '')
+              : '';
+            if (
+              !res.isError &&
+              (status === 'done' || status === 'completed' || status === 'succeeded')
+            ) {
+              const finals = extractFinalGalleryMediaIds(res.parsed);
+              if (finals.length > 0) {
+                const refs = storeFinalResultRefs(
+                  durableJobId,
+                  accountRefId,
+                  connectionGeneration,
+                  rehydrateEndpoint,
+                  finals,
+                );
+                entry = resultVault.get(resultRef);
+                if (!entry) {
+                  const idxMatch = resultRef.match(/_(\d+)_[0-9a-f]{12}$/iu);
+                  const idx = idxMatch ? Number(idxMatch[1]) : 0;
+                  const fallbackRef =
+                    refs[Number.isInteger(idx) && idx >= 0 && idx < refs.length ? idx : 0];
+                  if (fallbackRef) {
+                    entry = resultVault.get(fallbackRef);
+                  }
+                }
+              }
+            }
+          } catch {
+            /* fall through to EXPIRED_RESULT */
+          }
+        }
+      }
       if (!entry) {
         return {
           status: 'failed',

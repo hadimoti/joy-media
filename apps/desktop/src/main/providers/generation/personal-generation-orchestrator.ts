@@ -13,6 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { evaluateEndpoint } from '@joy-media/provider-sdk';
 import type { LocalDatabase } from '../../../store/local-database.js';
 import type {
   GenerationCreditQuote,
@@ -20,6 +21,7 @@ import type {
   GenerationMediaKind,
 } from './adapter-contract.js';
 import {
+  collectOpaqueInputRefs,
   computeBoundedPollDelayMs,
   computeGenerationApprovalDigest,
   DurableGenerationJobQueue,
@@ -108,6 +110,7 @@ interface PersistedPersonalGenState {
 
 export interface PersonalGenerationQuotePayload {
   readonly durableJobId: string;
+  readonly approvedRootId: string;
   readonly providerId: PersonalMcpProviderId;
   readonly accountRefId: string;
   readonly connectionGeneration: number;
@@ -179,6 +182,9 @@ export interface PersonalGenerationOrchestratorDeps {
   readonly probeMedia: PersonalMediaProbe;
   readonly defaultLibraryRoot: () => string;
   readonly localGpuHandoff?: LocalGpuHandoffCoordinator | undefined;
+  readonly isLocalOnly?: (() => boolean) | undefined;
+  readonly getWanGpEndpoint?:
+    (() => { readonly mcpUrl: string; readonly allowLan: boolean }) | undefined;
   readonly registerImportedAsset?: (input: {
     readonly rootDir: string;
     readonly filePath: string;
@@ -201,12 +207,62 @@ function defaultLibraryAssetId(
   return `pa_lib_${providerId}_${createHash('sha256').update(`${durableJobId}:${outputIndex}:${sha256}`).digest('hex').slice(0, 16)}`;
 }
 
+const QUOTE_CACHE_TTL_MS = 15 * 60 * 1000;
+const QUOTE_CACHE_MAX_ENTRIES = 256;
+
+interface RecordedQuoteEntry {
+  readonly approvalDigest: string;
+  readonly approvedRootId: string;
+  readonly quote: GenerationCreditQuote;
+  readonly expiresAtMs: number;
+}
+
 export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrchestratorDeps) {
   const now = deps.now ?? (() => Date.now());
   const queue = new DurableGenerationJobQueue({ nowMs: now });
   const jobsMap = new Map<string, PersonalGenerationJobPublic>();
+  const quotedJobs = new Map<string, RecordedQuoteEntry>();
   const activePollers = new Set<string>();
   const gpuRestoreCallbacks = new Map<string, () => Promise<void>>();
+
+  function pruneQuoteCache(currentMs: number): void {
+    for (const [key, entry] of quotedJobs) {
+      if (entry.expiresAtMs <= currentMs) {
+        quotedJobs.delete(key);
+      }
+    }
+    while (quotedJobs.size >= QUOTE_CACHE_MAX_ENTRIES) {
+      const oldestKey = quotedJobs.keys().next().value;
+      if (oldestKey === undefined) break;
+      quotedJobs.delete(oldestKey);
+    }
+  }
+
+  function recordQuote(durableJobId: string, entry: RecordedQuoteEntry): void {
+    const currentMs = now();
+    pruneQuoteCache(currentMs);
+    quotedJobs.set(durableJobId, entry);
+  }
+
+  function assertLocalOnlyAllowed(providerId: PersonalMcpProviderId): void {
+    if (deps.isLocalOnly?.() !== true) return;
+    if (providerId !== 'wangp') {
+      throw new Error(
+        `Local-only privacy mode is enabled; remote ${providerId} generation is blocked.`,
+      );
+    }
+    if (deps.getWanGpEndpoint) {
+      const ep = deps.getWanGpEndpoint();
+      const verdict = evaluateEndpoint('wangp', ep.mcpUrl, {
+        allowExplicitLanBridge: ep.allowLan,
+      });
+      if (!verdict.allowed || verdict.kind !== 'loopback') {
+        throw new Error(
+          'Local-only privacy mode is enabled; only loopback WanGP endpoints are permitted.',
+        );
+      }
+    }
+  }
 
   function getAdapter(providerId: PersonalMcpProviderId): PersonalMcpGenerationAdapter {
     const adapter = deps.adapters[providerId];
@@ -232,20 +288,6 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       return { accountRefId: 'local_wangp', connectionGeneration: 1 };
     }
     throw new Error(`${providerId} personal account is not connected.`);
-  }
-
-  function collectOpaqueInputRefs(input: {
-    readonly startImageRef?: string | undefined;
-    readonly endImageRef?: string | undefined;
-    readonly referenceAssetRefs?: readonly string[] | undefined;
-  }): readonly string[] {
-    const refs: string[] = [];
-    if (input.startImageRef) refs.push(`start:${input.startImageRef}`);
-    if (input.endImageRef) refs.push(`end:${input.endImageRef}`);
-    if (input.referenceAssetRefs) {
-      for (const r of input.referenceAssetRefs) refs.push(r);
-    }
-    return refs;
   }
 
   function isFreeLocalWanGpSubmission(payload: {
@@ -383,6 +425,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         connectionGeneration: current.originalConnectionGeneration,
         resultRef,
         mediaKind: current.mediaKind,
+        ...(current.providerTaskRef ? { providerTaskRef: current.providerTaskRef } : {}),
       });
 
       if (dl.status !== 'succeeded') {
@@ -586,6 +629,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
     },
 
     async discover(providerId: PersonalMcpProviderId): Promise<GenerationDiscoverySnapshot> {
+      assertLocalOnlyAllowed(providerId);
       const bound = resolveAccountBinding(providerId);
       const res = await getAdapter(providerId).discover({
         accountRefId: bound.accountRefId,
@@ -621,6 +665,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       readonly endImageRef?: string | undefined;
       readonly referenceAssetRefs?: readonly string[] | undefined;
     }): Promise<PersonalGenerationQuotePayload> {
+      assertLocalOnlyAllowed(input.providerId);
       const bound = resolveAccountBinding(input.providerId);
       const durableJobId = `pajob_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
       const approvedRootId = input.approvedRootId ?? deps.defaultLibraryRoot();
@@ -669,13 +714,35 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         quantity: 1,
         ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
         ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+        ...(input.resolution ? { resolution: input.resolution } : {}),
+        ...(input.fps !== undefined ? { fps: input.fps } : {}),
+        ...(input.seed !== undefined ? { seed: input.seed } : {}),
+        ...(input.templateId ? { templateId: input.templateId } : {}),
+        ...(input.steps !== undefined ? { steps: input.steps } : {}),
+        ...(input.negativePrompt !== undefined ? { negativePrompt: input.negativePrompt } : {}),
+        ...(input.loraPreset ? { loraPreset: input.loraPreset } : {}),
         ...(quoteRes.data.known
           ? { quoteId: quoteRes.data.quoteId, estimatedCredits: quoteRes.data.estimatedCredits }
           : {}),
       });
 
+      const currentMs = now();
+      const quoteExpiresMs =
+        quoteRes.data.known &&
+        quoteRes.data.expiresAt !== undefined &&
+        Number.isFinite(Date.parse(quoteRes.data.expiresAt))
+          ? Math.min(currentMs + QUOTE_CACHE_TTL_MS, Date.parse(quoteRes.data.expiresAt))
+          : currentMs + QUOTE_CACHE_TTL_MS;
+      recordQuote(durableJobId, {
+        approvalDigest,
+        approvedRootId,
+        quote: quoteRes.data,
+        expiresAtMs: quoteExpiresMs,
+      });
+
       return {
         durableJobId,
+        approvedRootId,
         providerId: input.providerId,
         accountRefId: bound.accountRefId,
         connectionGeneration: bound.connectionGeneration,
@@ -709,13 +776,41 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         return existing;
       }
 
+      assertLocalOnlyAllowed(payload.providerId);
+
       const isFreeLocal = isFreeLocalWanGpSubmission(payload);
       // Fail-closed PA-Q spend gate for paid cloud providers (Runway & Kling).
       // Local 0-credit WanGP jobs bypass the paid-credit block.
-      if (!isFreeLocal && payload.blocksCharge === true) {
-        throw new Error(
-          `Refused chargeable ${payload.providerId} generation: credit quote blocks charge.`,
-        );
+      if (payload.providerId !== 'wangp') {
+        if (payload.blocksCharge !== false) {
+          throw new Error(
+            `Refused chargeable ${payload.providerId} generation: credit quote must explicitly confirm blocksCharge=false.`,
+          );
+        }
+        const recorded = quotedJobs.get(payload.durableJobId);
+        if (!recorded || recorded.expiresAtMs <= now()) {
+          if (recorded) quotedJobs.delete(payload.durableJobId);
+          throw new Error(
+            `Refused chargeable ${payload.providerId} generation: missing or expired Main-issued quote.`,
+          );
+        }
+        if (
+          !recorded.quote.known ||
+          recorded.quote.blocksCharge !== false ||
+          !Number.isFinite(recorded.quote.estimatedCredits) ||
+          recorded.quote.estimatedCredits < 0
+        ) {
+          throw new Error(
+            `Refused chargeable ${payload.providerId} generation: Main-issued quote does not authorize charge.`,
+          );
+        }
+        if (payload.approvalDigest !== recorded.approvalDigest) {
+          throw new Error(
+            'Approval digest mismatch: request parameters changed after user approval.',
+          );
+        }
+      } else if (!isFreeLocal && payload.blocksCharge === true) {
+        throw new Error(`Refused ${payload.providerId} generation: credit quote blocks charge.`);
       }
 
       const opaqueInputAssetRefs = collectOpaqueInputRefs(payload);
@@ -735,6 +830,13 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           ? { durationSeconds: payload.durationSeconds }
           : {}),
         ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
+        ...(payload.resolution ? { resolution: payload.resolution } : {}),
+        ...(payload.fps !== undefined ? { fps: payload.fps } : {}),
+        ...(payload.seed !== undefined ? { seed: payload.seed } : {}),
+        ...(payload.templateId ? { templateId: payload.templateId } : {}),
+        ...(payload.steps !== undefined ? { steps: payload.steps } : {}),
+        ...(payload.negativePrompt !== undefined ? { negativePrompt: payload.negativePrompt } : {}),
+        ...(payload.loraPreset ? { loraPreset: payload.loraPreset } : {}),
         ...(payload.quoteId ? { quoteId: payload.quoteId } : {}),
         ...(payload.estimatedCredits !== undefined
           ? { estimatedCredits: payload.estimatedCredits }
@@ -745,6 +847,8 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           'Approval digest mismatch: request parameters changed after user approval.',
         );
       }
+
+      quotedJobs.delete(payload.durableJobId);
 
       const createdAt = new Date(now()).toISOString();
       const initialJob = saveJob({

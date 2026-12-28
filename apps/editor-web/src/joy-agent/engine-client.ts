@@ -327,6 +327,20 @@ export function normalizeSessionConfig(
       ? input.profileName.trim()
       : undefined;
   const reasoningEffort = parseAgentReasoningEffort(input.reasoningEffort);
+  const contextLength =
+    typeof input.contextLength === 'number' &&
+    Number.isSafeInteger(input.contextLength) &&
+    input.contextLength >= 1 &&
+    input.contextLength <= 4_000_000
+      ? input.contextLength
+      : undefined;
+  const maxOutputTokens =
+    typeof input.maxOutputTokens === 'number' &&
+    Number.isSafeInteger(input.maxOutputTokens) &&
+    input.maxOutputTokens >= 1 &&
+    input.maxOutputTokens <= 131_072
+      ? input.maxOutputTokens
+      : undefined;
   if (
     !isSupportedProvider(provider) ||
     baseUrl.length === 0 ||
@@ -344,6 +358,8 @@ export function normalizeSessionConfig(
     ...(providerId === undefined ? {} : { providerId }),
     ...(profileName === undefined ? {} : { profileName }),
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(contextLength === undefined ? {} : { contextLength }),
+    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
   });
 }
 
@@ -1287,6 +1303,8 @@ export function createSingleWorkerEngineClient(
         ...(safe.profileName === undefined ? {} : { profileName: safe.profileName }),
         modelId: safe.modelId,
         ...(safe.reasoningEffort === undefined ? {} : { reasoningEffort: safe.reasoningEffort }),
+        ...(safe.contextLength === undefined ? {} : { contextLength: safe.contextLength }),
+        ...(safe.maxOutputTokens === undefined ? {} : { maxOutputTokens: safe.maxOutputTokens }),
         capability: 'untested',
       };
       const result = await requestStatus('configure', {

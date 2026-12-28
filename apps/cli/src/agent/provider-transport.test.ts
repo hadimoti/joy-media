@@ -252,4 +252,44 @@ describe('CLI strata builtin provider', () => {
       rmSync(tempHome, { recursive: true, force: true });
     }
   });
+
+  it('marks opted-in Strata LAN bridge as local: false while still allowing keyless access (P1-1)', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'joy-cli-strata-lan-'));
+    const prevHome = process.env.JOY_MEDIA_HOME;
+    const prevKey = process.env.STRATA_API_KEY;
+    try {
+      process.env.JOY_MEDIA_HOME = tempHome;
+      delete process.env.STRATA_API_KEY;
+      writeFileSync(
+        join(tempHome, 'local-bridges.json'),
+        JSON.stringify({
+          version: 1,
+          strata: {
+            enabled: true,
+            baseUrl: 'http://10.99.99.2:8080',
+            allowLan: true,
+            defaultModelId: 'lan-model',
+          },
+          wangp: { enabled: false, mcpUrl: 'http://127.0.0.1:8000/mcp' },
+        }),
+        'utf8',
+      );
+
+      const settings = resolveProviderSettings({ provider: 'strata' });
+      expect(settings).toMatchObject({
+        providerName: 'strata',
+        baseUrl: 'http://10.99.99.2:8080/v1',
+        modelId: 'lan-model',
+        apiKey: undefined,
+        apiKeySource: 'none',
+        local: false,
+      });
+    } finally {
+      if (prevHome === undefined) delete process.env.JOY_MEDIA_HOME;
+      else process.env.JOY_MEDIA_HOME = prevHome;
+      if (prevKey === undefined) delete process.env.STRATA_API_KEY;
+      else process.env.STRATA_API_KEY = prevKey;
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
 });

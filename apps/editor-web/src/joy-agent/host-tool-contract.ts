@@ -21,6 +21,10 @@ export const JOY_AGENT_HOST_TOOL_NAMES = [
   // for the user; `attach_generated_media` places a job this run completed.
   'generate_media',
   'attach_generated_media',
+  // Local open-weight visual bridge tools (WanGP, v1.2.3).
+  'local_visual_models',
+  'local_visual_generate',
+  'local_visual_status',
   // Living Look intent tools (R2 / GAP 5). Deterministic host tools like
   // `validate_proposal`: the model supplies intent (which pack, which controls,
   // which instance) and the trusted host compiles the exact Look plan, stages a

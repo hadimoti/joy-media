@@ -462,6 +462,24 @@ describe('6B.1-03 C03: expiring approval clock, 5-class permissions, and ReadCon
       privacyMode: 'local-only',
     });
     expect(evaluateJoyAgentPermission(localOnlyAuto, 'local-generation').decision).toBe('allow');
+    expect(
+      evaluateJoyAgentPermission(localOnlyAuto, 'local-generation', { isLanBridge: false })
+        .decision,
+    ).toBe('allow');
+    expect(
+      evaluateJoyAgentPermission(localOnlyAuto, 'local-generation', { isLanBridge: true }),
+    ).toMatchObject({
+      decision: 'deny',
+      code: 'JOY_AGENT_PERMISSION_DENIED',
+      reason: 'local-only-blocks-lan-generation',
+    });
+    expect(
+      evaluateJoyAgentPermission(localOnlyAuto, 'local-generation', { dataLeavesDevice: true }),
+    ).toMatchObject({
+      decision: 'deny',
+      code: 'JOY_AGENT_PERMISSION_DENIED',
+      reason: 'local-only-blocks-lan-generation',
+    });
 
     expect(() => assertJoyAgentPermission(DEFAULT_PREVIEW_PERMISSION_POLICY, 'edit')).toThrow(
       'JOY_AGENT_PERMISSION_DENIED',

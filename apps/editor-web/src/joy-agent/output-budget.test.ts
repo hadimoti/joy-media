@@ -49,4 +49,29 @@ describe('outputTokenBudget', () => {
     expect(outputTokenBudget({ baseUrl: '' })).toBe(16_384);
     expect(outputTokenBudget({ baseUrl: 'not a url' })).toBe(16_384);
   });
+
+  it('uses strata-local (16K base, up to 32K advertised) instead of local-loopback 4K for Strata', () => {
+    expect(
+      inferJoyAgentAdapterKind({ baseUrl: 'http://127.0.0.1:8080/v1', providerId: 'strata' }),
+    ).toBe('strata-local');
+    expect(outputTokenBudget({ baseUrl: 'http://127.0.0.1:8080/v1', providerId: 'strata' })).toBe(
+      16_384,
+    );
+    expect(
+      outputTokenBudget({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        providerId: 'strata',
+        requestedMaxOutputTokens: 32_768,
+        modelMaxOutputTokens: 32_768,
+      }),
+    ).toBe(32_768);
+    expect(
+      outputTokenBudget({
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        providerId: 'strata',
+        requestedMaxOutputTokens: 65_536,
+        modelMaxOutputTokens: 65_536,
+      }),
+    ).toBe(32_768);
+  });
 });

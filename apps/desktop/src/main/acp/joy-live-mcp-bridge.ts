@@ -53,7 +53,10 @@ import {
   type DesktopWorkspaceState,
 } from '../agent-skill-session.js';
 import type { GenerationCreditQuote } from '../providers/generation/adapter-contract.js';
-import { computeGenerationApprovalDigest } from '../providers/generation/durable-job-queue.js';
+import {
+  collectOpaqueInputRefs,
+  computeGenerationApprovalDigest,
+} from '../providers/generation/durable-job-queue.js';
 import type { AcpMcpServerDescriptor } from './vendor/openfilm/agents.js';
 import { listenLocal } from './vendor/openfilm/listen-local.js';
 
@@ -137,6 +140,7 @@ export interface LiveEditorChargeableSubmitRequest {
   readonly templateId?: string | undefined;
   readonly steps?: number | undefined;
   readonly negativePrompt?: string | undefined;
+  readonly loraPreset?: string | undefined;
   readonly resolution?: string | undefined;
   readonly fps?: number | undefined;
   readonly quantity?: number | undefined;
@@ -181,6 +185,9 @@ export interface LiveEditorRpcAdapter {
     signal: AbortSignal,
   ): Promise<{
     readonly durableJobId: string;
+    readonly approvedRootId?: string | undefined;
+    readonly accountRefId?: string | undefined;
+    readonly connectionGeneration?: number | undefined;
     readonly quote: GenerationCreditQuote;
     readonly approvalDigest: string;
   }>;
@@ -417,10 +424,21 @@ export function evaluatePaQSpendGate(
     modelId: request.modelId,
     mediaKind: request.mediaKind,
     prompt: request.prompt,
-    opaqueInputAssetRefs: request.opaqueInputAssetRefs ?? [],
+    opaqueInputAssetRefs: collectOpaqueInputRefs({
+      opaqueInputAssetRefs: request.opaqueInputAssetRefs,
+      startImageRef: request.startAssetId,
+      referenceAssetRefs: request.referenceAssetIds,
+    }),
     quantity: request.quantity ?? 1,
     ...(request.durationSeconds === undefined ? {} : { durationSeconds: request.durationSeconds }),
     ...(request.aspectRatio === undefined ? {} : { aspectRatio: request.aspectRatio }),
+    ...(request.resolution === undefined ? {} : { resolution: request.resolution }),
+    ...(request.fps === undefined ? {} : { fps: request.fps }),
+    ...(request.seed === undefined ? {} : { seed: request.seed }),
+    ...(request.templateId === undefined ? {} : { templateId: request.templateId }),
+    ...(request.steps === undefined ? {} : { steps: request.steps }),
+    ...(request.negativePrompt === undefined ? {} : { negativePrompt: request.negativePrompt }),
+    ...(request.loraPreset === undefined ? {} : { loraPreset: request.loraPreset }),
     ...(quote.quoteId ? { quoteId: quote.quoteId } : {}),
     estimatedCredits: quote.estimatedCredits,
   });
@@ -870,6 +888,9 @@ export async function startJoyLiveMcpBridge(
         ...(typeof rawArgs['negativePrompt'] === 'string'
           ? { negativePrompt: rawArgs['negativePrompt'] }
           : {}),
+        ...(typeof rawArgs['loraPreset'] === 'string' && rawArgs['loraPreset'].trim().length > 0
+          ? { loraPreset: rawArgs['loraPreset'].trim() }
+          : {}),
         ...(typeof rawArgs['resolution'] === 'string' && rawArgs['resolution'].trim().length > 0
           ? { resolution: rawArgs['resolution'].trim() }
           : {}),
@@ -883,12 +904,12 @@ export async function startJoyLiveMcpBridge(
         ...(typeof rawArgs['accountRefId'] === 'string'
           ? { accountRefId: rawArgs['accountRefId'] }
           : isLocalWanGp
-            ? { accountRefId: 'local-wangp' }
+            ? { accountRefId: 'local_wangp' }
             : {}),
         ...(typeof rawArgs['connectionGeneration'] === 'number'
           ? { connectionGeneration: rawArgs['connectionGeneration'] }
           : isLocalWanGp
-            ? { connectionGeneration: 0 }
+            ? { connectionGeneration: 1 }
             : {}),
         ...(typeof rawArgs['modelId'] === 'string' ? { modelId: rawArgs['modelId'] } : {}),
         ...(rawArgs['mediaKind'] === 'image' || rawArgs['mediaKind'] === 'video'

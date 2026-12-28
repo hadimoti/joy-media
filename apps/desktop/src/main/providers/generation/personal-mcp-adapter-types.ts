@@ -63,6 +63,7 @@ export interface PersonalMcpGenerationAdapter {
     readonly connectionGeneration: number;
     readonly resultRef: string;
     readonly mediaKind: GenerationMediaKind;
+    readonly providerTaskRef?: string | undefined;
     readonly signal?: AbortSignal | undefined;
   }): Promise<GenerationAdapterResult<PersonalMcpDownloadedArtifact>>;
 }

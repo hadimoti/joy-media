@@ -224,6 +224,7 @@ import {
   type JoyAgentGenerationToolAdapter,
   type JoyAgentGenerationJobSnapshot,
   type JoyAgentStockToolAdapter,
+  type JoyAgentLocalVisualToolAdapter,
 } from './joy-agent/tool-bridge.js';
 import type { JoyAgentObservationAdapterFactory } from './joy-agent/observation-host-factory.js';
 import type {
@@ -1004,6 +1005,7 @@ function resolveActiveUsageRouteInfo(input: {
         readonly category?: unknown;
         readonly routeKind?: unknown;
         readonly connectionId?: unknown;
+        readonly isLanBridge?: unknown;
       })
     | undefined;
   const snapshot = readConnectionsHubSnapshotSafe(input.storage);
@@ -1107,9 +1109,11 @@ function resolveActiveUsageRouteInfo(input: {
     rawCategory === 'local-endpoint' ||
     rawRouteKind === 'local-loopback' ||
     rawRouteKind === 'local-worker';
+  const isLanBridge = statusRecord?.isLanBridge === true;
   const hostIsLoopback = rawBaseUrl !== undefined && isLoopbackOrLocalHost(host);
   const isLocalEndpoint =
-    (declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) || hostIsLoopback;
+    !isLanBridge &&
+    ((declaredLocal && (rawBaseUrl === undefined || hostIsLoopback)) || hostIsLoopback);
   if (isLocalEndpoint) {
     return { connectionId, host, isLocalEndpoint: true, routeKind: 'local' };
   }
@@ -1166,6 +1170,7 @@ export function AgentPanel({
   generatedMedia,
   generationAdapter,
   createStockAdapter,
+  localVisualAdapter,
   onSeek,
   composerDraftStore,
   contextualPause,
@@ -1246,6 +1251,8 @@ export function AgentPanel({
   readonly createStockAdapter?: (
     assets: Map<string, VerifiedStockAsset>,
   ) => JoyAgentStockToolAdapter;
+  /** Present on Desktop host for local WanGP visual bridge tools (0 credits). */
+  readonly localVisualAdapter?: JoyAgentLocalVisualToolAdapter;
   /** Moves the editor playhead (microseconds). A QC report card's timecodes call it. */
   readonly onSeek?: (timeUs: number) => void;
   /** Optional shared composer draft/caret/bidi store across dock & floating hosts (`6C-02`). */
@@ -1425,7 +1432,16 @@ export function AgentPanel({
   const engineStatus = joyAgentEngineClient?.getStatus();
   const capability = engineStatus?.capability;
   const privacyMode = settings.privacyMode;
-  const isEditReady = capability === 'tool-loop' && privacyMode !== 'local-only';
+  const activeRoutePrivacy = resolveActiveUsageRouteInfo({
+    status: engineStatus,
+    storage,
+    activeConnectionRoute,
+  });
+  const isStrictlyLoopbackActiveRoute = activeRoutePrivacy.isLocalEndpoint;
+  const isStrictlyLoopbackActiveRouteRef = useRef(isStrictlyLoopbackActiveRoute);
+  isStrictlyLoopbackActiveRouteRef.current = isStrictlyLoopbackActiveRoute;
+  const localOnlyBlocksActiveModel = privacyMode === 'local-only' && !isStrictlyLoopbackActiveRoute;
+  const isEditReady = capability === 'tool-loop' && !localOnlyBlocksActiveModel;
   const isDisconnected = !isEditReady;
   let readinessText = '';
   if (capability === undefined) {
@@ -1439,9 +1455,9 @@ export function AgentPanel({
   } else if (capability === 'plan-only') {
     readinessText =
       'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run natural-language edits.';
-  } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
+  } else if (capability === 'tool-loop' && localOnlyBlocksActiveModel) {
     readinessText =
-      'Local-only privacy mode prevents natural-language edits. Change privacy in Joy Code Settings.';
+      'Local-only privacy mode blocks remote or LAN models. Switch to a loopback model or change privacy in Joy Code Settings.';
   } else {
     readinessText =
       'Edit readiness requires a tool-loop capable model. Configure a model in Joy Code Settings.';
@@ -3890,7 +3906,8 @@ export function AgentPanel({
       scope.runId === recipeRunScopeRef.current?.runId &&
       scope.runId === recipeInvocationRef.current?.scope.runId &&
       recipeInvocationRef.current.controller.signal.aborted === false &&
-      latestSettingsRef.current.privacyMode !== 'local-only' &&
+      (latestSettingsRef.current.privacyMode !== 'local-only' ||
+        isStrictlyLoopbackActiveRouteRef.current) &&
       scope.projectId === project.id &&
       scope.revision === latestSessionRef.current.projectRevisionId &&
       (activeModelRunIdRef.current === undefined || activeModelRunIdRef.current === scope.runId),
@@ -3985,9 +4002,9 @@ export function AgentPanel({
   } else if (capability === 'plan-only') {
     recipeReadinessText =
       'This model supports Creative Brief only. Connect a model with JOY edit tools in Joy Code Settings to run recipes.';
-  } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
+  } else if (capability === 'tool-loop' && localOnlyBlocksActiveModel) {
     recipeReadinessText =
-      'Local-only privacy mode prevents recipe model runs. Change privacy in Joy Code Settings.';
+      'Local-only privacy mode blocks remote or LAN recipe model runs. Switch to a loopback model or change privacy in Joy Code Settings.';
   } else {
     recipeReadinessText =
       'Recipes require a tool-loop capable model. Configure one in Joy Code Settings.';
@@ -4013,9 +4030,9 @@ export function AgentPanel({
   } else if (capability === 'plan-only') {
     lookReadinessText =
       'This model supports Creative Brief only. Ask JOY for Looks needs a model with JOY edit tools.';
-  } else if (capability === 'tool-loop' && privacyMode === 'local-only') {
+  } else if (capability === 'tool-loop' && localOnlyBlocksActiveModel) {
     lookReadinessText =
-      'Local-only privacy mode prevents Ask JOY for Looks. Change privacy in Joy Code Settings.';
+      'Local-only privacy mode blocks remote or LAN Ask JOY for Looks. Switch to a loopback model or change privacy in Joy Code Settings.';
   } else {
     lookReadinessText =
       'Ask JOY for Looks requires a tool-loop capable model. Configure one in Joy Code Settings.';
@@ -4715,7 +4732,7 @@ export function AgentPanel({
   appendFailureRef.current = appendFailure;
 
   useEffect(() => {
-    if (settings.privacyMode !== 'local-only') return;
+    if (settings.privacyMode !== 'local-only' || isStrictlyLoopbackActiveRoute) return;
     const sourceRunId = activeModelRunIdRef.current;
     const current = runController.getSnapshot().run;
     if (
@@ -4797,6 +4814,7 @@ export function AgentPanel({
     runLifecycle.run,
     scheduleTrackedHandoff,
     settings.privacyMode,
+    isStrictlyLoopbackActiveRoute,
   ]);
 
   useEffect(() => {
@@ -5430,11 +5448,15 @@ export function AgentPanel({
     const intentId =
       legacyRecipesEnabled || body.startsWith('/') ? matchJoyCodeIntentId(body) : undefined;
     const intent = AGENT_INTENTS.find((candidate) => candidate.id === intentId);
-    if (intent === undefined && settings.privacyMode === 'local-only') {
+    if (
+      intent === undefined &&
+      settings.privacyMode === 'local-only' &&
+      !isStrictlyLoopbackActiveRouteRef.current
+    ) {
       appendMessage(
         threadId,
         'assistant',
-        'Local-only mode is enabled. Turn it off in Joy Code Settings under Safety and limits to use model-assisted edits. Your draft has been kept.',
+        'Local-only mode is enabled and blocks remote or LAN models. Use a loopback model or turn off Local-only mode in Joy Code Settings under Safety and limits. Your draft has been kept.',
       );
       return;
     }
@@ -6338,9 +6360,16 @@ export function AgentPanel({
       const connectionStatus = joyAgentEngineClient.getStatus();
       const planOnlyGenerationRequest =
         generationAdapter?.enqueue !== undefined && isExplicitGenerationPrompt(body);
-      const inferContextWindowTokens = (modelId: string | undefined, isLocal: boolean): number =>
-        inferModelContextWindowTokens(modelId, { isLocalEndpoint: isLocal }) ??
-        (isLocal ? 8_192 : 128_000);
+      const inferContextWindowTokens = (modelId: string | undefined, isLocal: boolean): number => {
+        const statusNow = joyAgentEngineClient.getStatus();
+        if (statusNow?.contextLength !== undefined && statusNow.contextLength > 0) {
+          return statusNow.contextLength;
+        }
+        return (
+          inferModelContextWindowTokens(modelId, { isLocalEndpoint: isLocal }) ??
+          (statusNow?.providerId === 'strata' ? 32_768 : isLocal ? 8_192 : 128_000)
+        );
+      };
       const buildPlanOnlyConstrainedMenu = (
         allowedKinds: readonly JoyCodeOperationKind[],
       ):
@@ -7141,9 +7170,14 @@ export function AgentPanel({
               if (activeModelRunIdRef.current !== runId) return;
               setLivePlanSteps(steps);
             },
+            localVisualAdapter,
           );
+          const allowLocalVisualTools = localVisualAdapter !== undefined && !isReadOnlyRouted;
           const host =
-            !structured && generationRpcAdapter === undefined && stockAdapter === undefined
+            !structured &&
+            generationRpcAdapter === undefined &&
+            stockAdapter === undefined &&
+            localVisualAdapter === undefined
               ? undefined
               : {
                   methods: instrumentJoyAgentHostRpcMethods(rawHostMethods, {
@@ -7191,6 +7225,13 @@ export function AgentPanel({
                           ...(!allowGenerationTools
                             ? []
                             : (['generate_media', 'attach_generated_media'] as const)),
+                          ...(!allowLocalVisualTools
+                            ? []
+                            : ([
+                                'local_visual_models',
+                                'local_visual_generate',
+                                'local_visual_status',
+                              ] as const)),
                           ...(!allowStockTools ? [] : (['stock_search', 'stock_import'] as const)),
                         ],
                         ...(scopedOperationKinds === undefined

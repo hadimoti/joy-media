@@ -18,7 +18,9 @@ import {
   RUNWAY_DEFAULT_ISSUER,
   RUNWAY_MCP_URL,
   WANGP_DEFAULT_MCP_URL,
+  evaluateEndpoint,
   isLoopbackHostname,
+  normalizeWanGpMcpUrl,
 } from '@joy-media/provider-sdk';
 import {
   createPkcePair,
@@ -255,6 +257,10 @@ export interface PersonalMcpServiceDeps {
     expectedAuthorizationEndpoint: string,
   ) => Promise<void>;
   readonly onCallbackReceived?: () => void;
+  /** Optional dynamic MCP URL resolver (e.g. WanGP configured port `:7866/mcp`). */
+  readonly getProviderMcpUrl?: (providerId: PersonalMcpProviderId) => string | undefined;
+  /** Optional dynamic LAN bridge opt-in resolver for WanGP endpoint validation. */
+  readonly getProviderAllowLan?: (providerId: PersonalMcpProviderId) => boolean | undefined;
   readonly fetch?: FetchLike;
   readonly now?: () => number;
   readonly callbackTimeoutMs?: number;
@@ -1127,6 +1133,101 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
     };
   }
 
+  function resolveProviderConfig(providerId: PersonalMcpProviderId): PersonalMcpProviderConfig {
+    const base = PERSONAL_MCP_PROVIDERS[providerId];
+    if (providerId !== 'wangp') return base;
+    const rawConfigured = deps.getProviderMcpUrl?.('wangp')?.trim();
+    if (!rawConfigured) return base;
+    const normalized = normalizeWanGpMcpUrl(rawConfigured);
+    const allowLan = deps.getProviderAllowLan?.('wangp') === true;
+    const verdict = evaluateEndpoint('wangp', normalized, {
+      allowExplicitLanBridge: allowLan,
+    });
+    if (!verdict.allowed) {
+      throw new Error(verdict.reason);
+    }
+    return {
+      ...base,
+      mcpUrl: normalized,
+      defaultIssuer: verdict.origin,
+    };
+  }
+
+  async function attemptWanGpDcrRecoveryForPayload(
+    accountRefId: string,
+    tokenPayload: EncryptedPersonalTokenPayload,
+  ): Promise<EncryptedPersonalTokenPayload | undefined> {
+    try {
+      const handle = secretHandleFor('wangp', accountRefId);
+      const regEndpoint =
+        tokenPayload.registrationEndpoint ??
+        (
+          await discoverMcpOAuthMetadata(
+            {
+              ...PERSONAL_MCP_PROVIDERS.wangp,
+              mcpUrl: tokenPayload.mcpUrl,
+              defaultIssuer: tokenPayload.issuer,
+            },
+            fetchFn,
+            { allowLoopbackHttp: true },
+          )
+        ).registrationEndpoint;
+      if (!regEndpoint) return undefined;
+      const nextClientId = await registerDynamicPublicClient(
+        regEndpoint,
+        'http://127.0.0.1/callback',
+        tokenPayload.scopes,
+        fetchFn,
+      );
+      let nextPayload: EncryptedPersonalTokenPayload = {
+        ...tokenPayload,
+        clientId: nextClientId,
+        registrationEndpoint: regEndpoint,
+      };
+      if (tokenPayload.refreshToken) {
+        const refreshBody = new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: tokenPayload.refreshToken,
+          client_id: nextClientId,
+          resource: tokenPayload.mcpUrl,
+        });
+        const refreshRes = await fetchFn(tokenPayload.tokenEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: refreshBody.toString(),
+        });
+        if (!refreshRes.ok) {
+          await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+          return undefined;
+        }
+        const refreshedJson = (await refreshRes.json()) as unknown;
+        if (!isRecord(refreshedJson) || !asNonEmptyString(refreshedJson.access_token)) {
+          await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+          return undefined;
+        }
+        const nextExpiresIn =
+          typeof refreshedJson.expires_in === 'number' ? refreshedJson.expires_in : undefined;
+        nextPayload = {
+          ...nextPayload,
+          accessToken: asNonEmptyString(refreshedJson.access_token)!,
+          ...(asNonEmptyString(refreshedJson.refresh_token)
+            ? { refreshToken: asNonEmptyString(refreshedJson.refresh_token)! }
+            : {}),
+          ...(nextExpiresIn !== undefined ? { expiresAtMs: now() + nextExpiresIn * 1000 } : {}),
+        };
+        await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+        return nextPayload;
+      }
+      await deps.secretStore.set(handle, JSON.stringify(nextPayload));
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function runConnectFlow(
     providerId: PersonalMcpProviderId,
   ): Promise<PersonalProviderAccountEntryPublic> {
@@ -1136,7 +1237,7 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       );
     }
 
-    const cfg = PERSONAL_MCP_PROVIDERS[providerId];
+    const cfg = resolveProviderConfig(providerId);
     const allowLoopbackHttp = providerId === 'wangp';
     const metadata = await discoverMcpOAuthMetadata(cfg, fetchFn, { allowLoopbackHttp });
     const pkce = createPkcePair();
@@ -1592,76 +1693,10 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
       let activeTokenPayload = tokenResult.payload;
       const attemptWanGpDcrRecovery = async (): Promise<boolean> => {
         if (providerId !== 'wangp') return false;
-        try {
-          const handle = secretHandleFor(providerId, accountRefId);
-          const regEndpoint =
-            activeTokenPayload.registrationEndpoint ??
-            (
-              await discoverMcpOAuthMetadata(
-                {
-                  ...PERSONAL_MCP_PROVIDERS.wangp,
-                  mcpUrl: activeTokenPayload.mcpUrl,
-                  defaultIssuer: activeTokenPayload.issuer,
-                },
-                fetchFn,
-                { allowLoopbackHttp: true },
-              )
-            ).registrationEndpoint;
-          if (!regEndpoint) return false;
-          const nextClientId = await registerDynamicPublicClient(
-            regEndpoint,
-            'http://127.0.0.1/callback',
-            activeTokenPayload.scopes,
-            fetchFn,
-          );
-          let nextPayload: EncryptedPersonalTokenPayload = {
-            ...activeTokenPayload,
-            clientId: nextClientId,
-            registrationEndpoint: regEndpoint,
-          };
-          if (activeTokenPayload.refreshToken) {
-            const refreshBody = new URLSearchParams({
-              grant_type: 'refresh_token',
-              refresh_token: activeTokenPayload.refreshToken,
-              client_id: nextClientId,
-              resource: activeTokenPayload.mcpUrl,
-            });
-            const refreshRes = await fetchFn(activeTokenPayload.tokenEndpoint, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Accept: 'application/json',
-              },
-              body: refreshBody.toString(),
-            });
-            if (!refreshRes.ok) {
-              await deps.secretStore.set(handle, JSON.stringify(nextPayload));
-              return false;
-            }
-            const refreshedJson = (await refreshRes.json()) as unknown;
-            if (!isRecord(refreshedJson) || !asNonEmptyString(refreshedJson.access_token)) {
-              await deps.secretStore.set(handle, JSON.stringify(nextPayload));
-              return false;
-            }
-            const nextExpiresIn =
-              typeof refreshedJson.expires_in === 'number' ? refreshedJson.expires_in : undefined;
-            nextPayload = {
-              ...nextPayload,
-              accessToken: asNonEmptyString(refreshedJson.access_token)!,
-              ...(asNonEmptyString(refreshedJson.refresh_token)
-                ? { refreshToken: asNonEmptyString(refreshedJson.refresh_token)! }
-                : {}),
-              ...(nextExpiresIn !== undefined ? { expiresAtMs: now() + nextExpiresIn * 1000 } : {}),
-            };
-            await deps.secretStore.set(handle, JSON.stringify(nextPayload));
-            activeTokenPayload = nextPayload;
-            return true;
-          }
-          await deps.secretStore.set(handle, JSON.stringify(nextPayload));
-          return false;
-        } catch {
-          return false;
-        }
+        const recovered = await attemptWanGpDcrRecoveryForPayload(accountRefId, activeTokenPayload);
+        if (!recovered) return false;
+        activeTokenPayload = recovered;
+        return true;
       };
       try {
         const client = createStreamableHttpMcpClient({
@@ -1697,6 +1732,42 @@ export function createPersonalMcpService(deps: PersonalMcpServiceDeps) {
           uncertain: isNetwork,
         };
       }
+    },
+
+    async getValidAccessToken(providerId: PersonalMcpProviderId): Promise<string | undefined> {
+      const state = loadState();
+      const targetRef = state.activeByProvider[providerId];
+      const meta = targetRef
+        ? state.accounts.find((a) => a.providerId === providerId && a.accountRefId === targetRef)
+        : state.accounts.find((a) => a.providerId === providerId);
+      if (!meta) return undefined;
+      const tokenResult = await acquireValidTokenPayload(
+        providerId,
+        meta.accountRefId,
+        meta.connectionGeneration,
+      );
+      return tokenResult.ok ? tokenResult.payload.accessToken : undefined;
+    },
+
+    async recoverUnauthorized(providerId: PersonalMcpProviderId): Promise<boolean> {
+      if (providerId !== 'wangp' || !deps.isSecureStorageAvailable()) return false;
+      const state = loadState();
+      const targetRef = state.activeByProvider[providerId];
+      const meta = targetRef
+        ? state.accounts.find((a) => a.providerId === providerId && a.accountRefId === targetRef)
+        : state.accounts.find((a) => a.providerId === providerId);
+      if (!meta) return false;
+      const handle = secretHandleFor(providerId, meta.accountRefId);
+      const acquired = await deps.secretStore.acquireOrReason(handle);
+      if (!acquired.ok) return false;
+      let payload: EncryptedPersonalTokenPayload;
+      try {
+        payload = JSON.parse(acquired.secret) as EncryptedPersonalTokenPayload;
+      } catch {
+        return false;
+      }
+      const recovered = await attemptWanGpDcrRecoveryForPayload(meta.accountRefId, payload);
+      return recovered !== undefined;
     },
 
     async fetchAuthorizedDownload(

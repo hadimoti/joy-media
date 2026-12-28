@@ -315,6 +315,8 @@ export interface IpcHandlerDeps {
   readonly controlStrataModelFn?: (
     options: ControlStrataModelOptions,
   ) => Promise<StrataControlResult>;
+  /** Optional Main-process `local-only` privacy flag; blocks non-loopback local bridge probes/controls. */
+  readonly isLocalOnly?: (() => boolean) | undefined;
   /** External ACP coding-agent harness bridge (WP-1.2). Absent means ACP harness is unavailable. */
   readonly acpBridge?: JoyAcpBridge;
   /** Desktop-local Telegram continuation gateway (off by default). Absent means unavailable. */
@@ -3372,6 +3374,36 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
             .join('; '),
         };
       }
+      // Keep linked Strata ProviderProfile baseUrl and bindingDigest in sync with Local Bridges config.
+      const strataVerdict = evaluateEndpoint(STRATA_PROVIDER_ID, saved.value.strata.baseUrl, {
+        allowExplicitLanBridge: saved.value.strata.allowLan,
+      });
+      if (strataVerdict.allowed) {
+        const nowIso = new Date().toISOString();
+        for (const profile of deps.localDatabase.listProviderProfiles()) {
+          if (profile.provider !== STRATA_PROVIDER_ID) continue;
+          const nextDigest = endpointBindingDigest(
+            profile.id,
+            strataVerdict.origin,
+            strataVerdict.basePath,
+          );
+          if (
+            profile.baseUrl !== saved.value.strata.baseUrl ||
+            profile.bindingDigest !== nextDigest
+          ) {
+            deps.localDatabase.saveProviderProfile({
+              ...profile,
+              baseUrl: saved.value.strata.baseUrl,
+              bindingDigest: nextDigest,
+              bindingSecretDigest:
+                profile.bindingSecretDigest ??
+                deps.localDatabase.secretVersion(profile.secretHandleId),
+              updatedAt: nowIso,
+            });
+            agentRequests.retireAccount(profile.id);
+          }
+        }
+      }
       const [hasStrataApiKey, hasWangpBearerToken] = await Promise.all([
         deps.localBridgesStore.hasStrataApiKey(),
         deps.localBridgesStore.hasWanGpBearerToken(),
@@ -3450,6 +3482,23 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
           : config.strata.baseUrl;
       const allowLan =
         typeof rec?.['allowLan'] === 'boolean' ? rec['allowLan'] : config.strata.allowLan;
+      const localOnlyActive =
+        deps.isLocalOnly?.() === true ||
+        deps.telegramGateway?.getStatus().localOnly === true ||
+        (deps.profileId !== undefined &&
+          deps.localDatabase.telegramState.getBotConfig(deps.profileId)?.localOnly === true);
+      if (localOnlyActive) {
+        const verdict = evaluateEndpoint(STRATA_PROVIDER_ID, baseUrl, {
+          allowExplicitLanBridge: allowLan,
+        });
+        if (!verdict.allowed || verdict.kind !== 'loopback') {
+          return {
+            ok: false,
+            error:
+              'Local-only privacy mode is enabled; only loopback Strata endpoints are permitted.',
+          };
+        }
+      }
       const apiKey = await deps.localBridgesStore.getStrataApiKey();
       const inspectFn = deps.inspectStrataBridgeFn ?? inspectStrataBridge;
       const result = await inspectFn({ baseUrl, apiKey, allowLan });
@@ -3506,6 +3555,23 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return { ok: false, error: 'Invalid Strata control action.' };
       }
       const config = deps.localBridgesStore.getConfig();
+      const localOnlyActive =
+        deps.isLocalOnly?.() === true ||
+        deps.telegramGateway?.getStatus().localOnly === true ||
+        (deps.profileId !== undefined &&
+          deps.localDatabase.telegramState.getBotConfig(deps.profileId)?.localOnly === true);
+      if (localOnlyActive) {
+        const verdict = evaluateEndpoint(STRATA_PROVIDER_ID, config.strata.baseUrl, {
+          allowExplicitLanBridge: config.strata.allowLan,
+        });
+        if (!verdict.allowed || verdict.kind !== 'loopback') {
+          return {
+            ok: false,
+            error:
+              'Local-only privacy mode is enabled; only loopback Strata endpoints are permitted.',
+          };
+        }
+      }
       const apiKey = await deps.localBridgesStore.getStrataApiKey();
       const reserveMib =
         typeof rec?.['reserveMib'] === 'number' && Number.isInteger(rec['reserveMib'])

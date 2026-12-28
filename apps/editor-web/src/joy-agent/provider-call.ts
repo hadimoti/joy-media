@@ -45,7 +45,9 @@ export function sessionProviderFor(
   provider: string,
 ): 'openrouter' | 'openai-compatible' | undefined {
   if (provider === 'openrouter') return 'openrouter';
-  if (provider === 'openai-compatible' || provider === 'custom') return 'openai-compatible';
+  if (provider === 'openai-compatible' || provider === 'custom' || provider === 'strata') {
+    return 'openai-compatible';
+  }
   // A registry provider is reached through the broker; the session only names the chat transport.
   if (findRegistryProvider(provider) !== undefined) return 'openai-compatible';
   return undefined;

@@ -1,4 +1,14 @@
 import { findRegistryRegion } from '@joy-media/provider-sdk';
+import { isLoopbackOrLocalHost } from './joy-agent/transfer-controls.js';
+
+function isLoopbackEndpointUrl(baseUrl: string): boolean {
+  try {
+    const parsed = new URL(baseUrl);
+    return isLoopbackOrLocalHost(parsed.host);
+  } catch {
+    return false;
+  }
+}
 
 /** Session-scoped consent for sending credentials or requests to custom URLs. */
 export type CustomEndpointIdentity = {
@@ -19,9 +29,11 @@ export function normalizeProviderBaseUrl(baseUrl: string): string {
 
 /**
  * A registry provider at one of its own region URLs is a fixed, known origin, so it needs no
- * acknowledgement (PLAN-v4 §6c). Every other endpoint needs one.
+ * acknowledgement (PLAN-v4 §6c). Loopback Strata bridge endpoints also need no custom-endpoint
+ * acknowledgement. Every other endpoint needs one.
  */
 export function requiresCustomEndpointConsent(provider: string, baseUrl: string): boolean {
+  if (provider === 'strata' && isLoopbackEndpointUrl(baseUrl)) return false;
   return findRegistryRegion(provider, baseUrl) === undefined;
 }
 
@@ -91,6 +103,7 @@ export function assertCustomEndpointConsentHolds(
 
 /** Startup restoration must not even ask the desktop vault for a custom key until consent exists. */
 export function mayRestoreProviderProfile(profile: CustomEndpointIdentity): boolean {
+  if (profile.provider === 'strata') return true;
   return (
     !requiresCustomEndpointConsent(profile.provider, profile.baseUrl) ||
     isCustomEndpointAcknowledged({ ...profile, provider: 'custom' })

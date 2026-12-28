@@ -24,7 +24,18 @@ import {
   type GenerationJobRecoveryView,
 } from './GenerationJobRecoveryBar.js';
 import { ProviderLogo } from './joy-agent/ui/ProviderLogo.js';
+import { isLoopbackOrLocalHost } from './joy-agent/transfer-controls.js';
 import './PersonalGenerationStudio.css';
+
+const MAX_UINT32_SEED = 4_294_967_295;
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    return isLoopbackOrLocalHost(new URL(rawUrl).host);
+  } catch {
+    return false;
+  }
+}
 
 export interface GenerationLibraryImageOption {
   readonly refId: string;
@@ -36,6 +47,7 @@ export interface PersonalGenerationStudioProps {
   readonly approvedRootId?: string | undefined;
   readonly providers?: readonly DesktopPersonalProviderEntry[] | undefined;
   readonly standalone?: boolean | undefined;
+  readonly privacyMode?: 'ask-before-remote' | 'local-only' | undefined;
   readonly libraryImageAssets?: readonly GenerationLibraryImageOption[] | undefined;
   readonly onCaptureMonitorFrame?:
     (() => Promise<GenerationLibraryImageOption | undefined>) | undefined;
@@ -76,6 +88,7 @@ export function PersonalGenerationStudio({
   approvedRootId,
   providers: providersProp,
   standalone = false,
+  privacyMode = 'ask-before-remote',
   libraryImageAssets = [],
   onCaptureMonitorFrame,
   onOpenLocalBridgesSettings,
@@ -86,6 +99,8 @@ export function PersonalGenerationStudio({
     providersProp ?? [],
   );
   const [wangpEnabled, setWangpEnabled] = useState(false);
+  const [wangpAllowLan, setWangpAllowLan] = useState(false);
+  const [wangpMcpUrl, setWangpMcpUrl] = useState('');
   const [defaultWangpVideoModel, setDefaultWangpVideoModel] = useState<string>('');
   const [defaultWangpImageModel, setDefaultWangpImageModel] = useState<string>('');
 
@@ -113,6 +128,8 @@ export function PersonalGenerationStudio({
       .then((snap) => {
         if (cancelled) return;
         setWangpEnabled(snap.config.wangp.enabled);
+        setWangpAllowLan(snap.config.wangp.allowLan);
+        setWangpMcpUrl(snap.config.wangp.mcpUrl);
         setDefaultWangpVideoModel(snap.config.wangp.defaultVideoModelId ?? '');
         setDefaultWangpImageModel(snap.config.wangp.defaultImageModelId ?? '');
       })
@@ -193,6 +210,9 @@ export function PersonalGenerationStudio({
   }, [jobs, refreshJobs]);
 
   const isLocalWanGp = selectedProviderId === 'wangp';
+  const wangpIsStrictlyLoopback = !wangpAllowLan && isLoopbackUrl(wangpMcpUrl);
+  const blockedByLocalOnly =
+    privacyMode === 'local-only' && (!isLocalWanGp || !wangpIsStrictlyLoopback);
   const activeDiscovery = discoveryByProvider[selectedProviderId];
   const filteredModels = useMemo(
     () => (activeDiscovery?.models ?? []).filter((m) => m.mediaKind === mediaKind),
@@ -257,11 +277,24 @@ export function PersonalGenerationStudio({
     const trimmed = seedInput.trim();
     if (!trimmed) return undefined;
     const num = Number(trimmed);
-    return Number.isInteger(num) && num >= 0 ? num : undefined;
+    return Number.isInteger(num) && num >= 0 && num <= MAX_UINT32_SEED ? num : undefined;
   };
 
   const handleGenerateOrQuote = async () => {
     if (!isDesktopHost() || !prompt.trim()) return;
+    if (blockedByLocalOnly) {
+      setError(
+        isLocalWanGp
+          ? 'Local-only privacy mode blocks LAN WanGP bridges. Switch WanGP to loopback (127.0.0.1 / localhost) or turn off Local-only mode.'
+          : 'Local-only privacy mode blocks remote generation providers (Runway / Kling).',
+      );
+      return;
+    }
+    const rawSeed = seedInput.trim();
+    if (rawSeed.length > 0 && resolveParsedSeed() === undefined) {
+      setError(`Seed must be an integer between 0 and ${MAX_UINT32_SEED}.`);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -301,7 +334,7 @@ export function PersonalGenerationStudio({
         await submitDesktopPersonalGeneration({
           durableJobId: quoted.durableJobId,
           projectId,
-          approvedRootId: approvedRootId ?? 'default-library',
+          approvedRootId: quoted.approvedRootId ?? approvedRootId ?? 'default-library',
           providerId: 'wangp',
           accountRefId: quoted.accountRefId,
           connectionGeneration: quoted.connectionGeneration,
@@ -341,7 +374,7 @@ export function PersonalGenerationStudio({
       await submitDesktopPersonalGeneration({
         durableJobId: pendingQuote.durableJobId,
         projectId,
-        approvedRootId: approvedRootId ?? 'default-library',
+        approvedRootId: pendingQuote.approvedRootId ?? approvedRootId ?? 'default-library',
         providerId: pendingQuote.providerId,
         accountRefId: pendingQuote.accountRefId,
         connectionGeneration: pendingQuote.connectionGeneration,
@@ -598,7 +631,19 @@ export function PersonalGenerationStudio({
               placeholder="Random"
               aria-label="Seed"
               data-testid="pa-gen-seed"
-              onChange={(e) => setSeedInput(e.target.value.replaceAll(/[^\d]/gu, ''))}
+              onChange={(e) => {
+                const digits = e.target.value.replaceAll(/[^\d]/gu, '');
+                if (digits === '') {
+                  setSeedInput('');
+                  return;
+                }
+                const parsed = Number(digits);
+                setSeedInput(
+                  Number.isFinite(parsed) && parsed > MAX_UINT32_SEED
+                    ? String(MAX_UINT32_SEED)
+                    : digits,
+                );
+              }}
             />
           </label>
         )}
@@ -650,12 +695,20 @@ export function PersonalGenerationStudio({
           type="button"
           className="pa-gen-primary-btn"
           data-testid={isLocalWanGp ? 'pa-gen-local-btn' : 'pa-gen-quote-btn'}
-          disabled={busy || prompt.trim().length === 0}
+          disabled={busy || blockedByLocalOnly || prompt.trim().length === 0}
           onClick={() => void handleGenerateOrQuote()}
         >
           {isLocalWanGp ? 'Generate Locally (0 credits)' : 'Quote & Approve'}
         </button>
       </div>
+
+      {blockedByLocalOnly && (
+        <div className="pa-gen-error" role="alert" dir="auto" data-testid="pa-gen-privacy-block">
+          {isLocalWanGp
+            ? 'Local-only privacy mode blocks LAN WanGP bridges. Use a loopback address (127.0.0.1 / localhost) or turn off Local-only mode.'
+            : 'Local-only privacy mode blocks remote generation providers (Runway / Kling).'}
+        </div>
+      )}
 
       {error && (
         <div className="pa-gen-error" role="alert" dir="auto" data-testid="pa-gen-error">

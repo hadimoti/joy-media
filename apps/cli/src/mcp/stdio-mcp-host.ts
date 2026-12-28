@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import {
   basename,
   dirname,
@@ -110,15 +120,23 @@ import {
   runWithSqliteBusyRetrySync,
 } from '../utils/sqlite-busy-retry.js';
 import {
+  controlStrataVram,
   createCliWanGpMcpClient,
+  downloadVerifiedWanGpFile,
   extractWanGpFinalMediaIds,
   extractWanGpJobProgress,
+  MAX_GENERATED_IMAGE_BYTES,
+  MAX_GENERATED_VIDEO_BYTES,
   probeStrataServer,
   probeWanGpServer,
   readCliLocalBridgesConfig,
   type BridgeFetch,
 } from '../commands/bridges-cmd.js';
-import { runGenerateWorkflow } from '../commands/generate-cmd.js';
+import {
+  resolveSafeOutputPath,
+  runGenerateWorkflow,
+  suggestGeneratedExtension,
+} from '../commands/generate-cmd.js';
 import { HeadlessRenderError, renderSavedProjectArtifact } from './headless-project-render.js';
 
 export interface JoyStdioMcpHostOptions {
@@ -139,6 +157,16 @@ interface ActiveRenderJob {
   readonly isFilmJob?: boolean;
   status: 'running' | 'completed' | 'canceled' | 'failed';
 }
+
+interface TrackedGenerationJob {
+  readonly jobId: string;
+  readonly kind: 'video' | 'image';
+  readonly plannedOutputPath?: string | undefined;
+  readonly strataRestoreAction?: 'load' | 'vram-restore' | undefined;
+  readonly createdAt: number;
+}
+
+const MAX_TRACKED_GENERATION_JOBS = 128;
 
 function stableJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -1878,6 +1906,110 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     return roots;
   };
   const activeJobs = new Map<string, ActiveRenderJob>();
+  const trackedGenerationJobs = new Map<string, TrackedGenerationJob>();
+
+  const recordTrackedGenerationJob = (entry: TrackedGenerationJob): void => {
+    if (trackedGenerationJobs.has(entry.jobId)) {
+      trackedGenerationJobs.delete(entry.jobId);
+    }
+    while (trackedGenerationJobs.size >= MAX_TRACKED_GENERATION_JOBS) {
+      const oldestKey = trackedGenerationJobs.keys().next().value;
+      if (oldestKey === undefined) break;
+      trackedGenerationJobs.delete(oldestKey);
+    }
+    trackedGenerationJobs.set(entry.jobId, entry);
+  };
+
+  const restoreStrataForGenerationJob = async (
+    jobId: string,
+    strataCfg: ReturnType<typeof readCliLocalBridgesConfig>['config']['strata'],
+  ): Promise<boolean> => {
+    const tracked = trackedGenerationJobs.get(jobId);
+    if (!tracked?.strataRestoreAction) return false;
+    const action = tracked.strataRestoreAction;
+    // Clear action before awaiting so concurrent/repeated polls only restore once.
+    trackedGenerationJobs.set(jobId, { ...tracked, strataRestoreAction: undefined });
+    try {
+      const restored = await controlStrataVram(strataCfg, action, {
+        fetchFn: options.bridgeFetch,
+      });
+      return restored.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const resolveConfinedGenerationProjectDir = (
+    projectId: string | undefined,
+    projectPath: string | undefined,
+  ): string | undefined => {
+    const readRoots = [...resolveEffectiveProjectRoots(), ...allowedOutputRoots];
+    if (projectPath !== undefined) {
+      return resolveConfinedNodePath(projectPath, readRoots, 'project');
+    }
+    if (projectId === undefined) return undefined;
+    const hostDb = ensureHostSqlite(sqlitePath);
+    try {
+      const mapped = hostDb
+        .prepare('SELECT folder_root FROM mcp_opened_folders WHERE project_id = ?')
+        .get(projectId) as { readonly folder_root?: string } | undefined;
+      const catalogFolder = locateFolderProject(sqlitePath, projectId);
+      const candidateFolder = mapped?.folder_root ?? catalogFolder;
+      if (candidateFolder !== undefined) {
+        return resolveConfinedNodePath(candidateFolder, readRoots, 'project');
+      }
+      const headTable = hostDb
+        .prepare(
+          `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'project_heads'`,
+        )
+        .get() as { readonly ok?: number } | undefined;
+      if (headTable !== undefined) {
+        const headRow = hostDb
+          .prepare('SELECT 1 AS ok FROM project_heads WHERE project_id = ? LIMIT 1')
+          .get(projectId) as { readonly ok?: number } | undefined;
+        if (headRow !== undefined) {
+          return dirname(sqlitePath);
+        }
+      }
+    } finally {
+      hostDb.close();
+    }
+    throw new JoyMcpError(
+      JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
+      `Project "${projectId}" was not found in the catalog or opened folders.`,
+      'tool',
+      -32002,
+    );
+  };
+
+  const assertConfinedGenerationOutputPath = (rawOutputPath: string): string => {
+    const confined = resolveConfinedNodePath(rawOutputPath, allowedOutputRoots, 'output');
+    if (
+      confined
+        .split(/[\\/]+/u)
+        .some((seg) => seg.length > 0 && seg.toLowerCase().endsWith('.joyproj'))
+    ) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        'Generated outputs cannot be written inside a .joyproj folder.',
+        'protocol',
+        -32602,
+      );
+    }
+    const safeCheck = resolveSafeOutputPath(confined, {
+      allowedRoots: allowedOutputRoots,
+      forbidJoyproj: true,
+    });
+    if (!safeCheck.ok) {
+      throw new JoyMcpError(
+        JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION,
+        safeCheck.message,
+        'protocol',
+        -32602,
+      );
+    }
+    return safeCheck.outputPath;
+  };
 
   interface ReadOnlyProjectHeadStore {
     readHead(id: string): ProjectHead | undefined;
@@ -3839,13 +3971,33 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
     },
 
     async generationSubmit(input): Promise<Record<string, unknown>> {
+      const readRoots = [...resolveEffectiveProjectRoots(), ...allowedOutputRoots];
+      const confinedStartImagePath =
+        input.startImagePath !== undefined
+          ? resolveConfinedNodePath(input.startImagePath, readRoots, 'project')
+          : undefined;
+      const confinedProjectDir = resolveConfinedGenerationProjectDir(
+        input.projectId,
+        input.projectPath,
+      );
+      let confinedOutputPath: string | undefined;
+      if (input.outputPath !== undefined) {
+        confinedOutputPath = assertConfinedGenerationOutputPath(input.outputPath);
+      } else {
+        // Validate the default output directory inside allowedOutputRoots and outside .joyproj.
+        assertConfinedGenerationOutputPath(
+          join(allowedOutputRoots[0]!, 'generated', `.joy-gen-probe-${input.kind}`),
+        );
+      }
+
       const result = await runGenerateWorkflow({
         providerId: input.providerId ?? 'wangp',
         kind: input.kind,
         prompt: input.prompt,
         modelId: input.modelId,
         templateId: input.templateId,
-        projectDir: input.projectPath,
+        projectDir: confinedProjectDir,
+        sqlitePath,
         aspectRatio: input.aspectRatio,
         resolution: input.resolution,
         durationSeconds: input.durationSeconds,
@@ -3853,28 +4005,53 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         seed: input.seed,
         steps: input.steps,
         negativePrompt: input.negativePrompt,
-        startImagePath: input.startImagePath,
-        outputPath: input.outputPath,
+        startImagePath: confinedStartImagePath,
+        outputPath: confinedOutputPath,
+        allowedStartImageRoots: readRoots,
+        allowedOutputRoots,
+        forbidJoyprojOutput: true,
         idempotencyKey: input.idempotencyKey,
         awaitCompletion: input.awaitCompletion ?? false,
+        deferStrataRestore: true,
         configPath: options.bridgeConfigPath,
         fetchFn: options.bridgeFetch,
       });
       if (!result.ok) {
+        const isPathError =
+          result.code === 'PATH_CONFINEMENT_VIOLATION' ||
+          result.code === 'INVALID_START_IMAGE' ||
+          result.code === 'INVALID_OUTPUT_PATH' ||
+          result.code === 'START_IMAGE_SYMLINK_REFUSED' ||
+          result.code === 'OUTPUT_SYMLINK_REFUSED';
         throw new JoyMcpError(
-          result.code === 'ENDPOINT_REFUSED'
-            ? JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS
-            : JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+          isPathError
+            ? JOY_MCP_ERROR_CODES.MCP_PATH_CONFINEMENT_VIOLATION
+            : result.code === 'ENDPOINT_REFUSED'
+              ? JOY_MCP_ERROR_CODES.MCP_INVALID_ARGUMENTS
+              : JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
           result.message,
-          'tool',
-          -32002,
+          isPathError ? 'protocol' : 'tool',
+          isPathError ? -32602 : -32002,
           result.details ? { code: result.code, details: result.details } : { code: result.code },
         );
+      }
+      if (result.status === 'running') {
+        recordTrackedGenerationJob({
+          jobId: result.jobId,
+          kind: input.kind,
+          plannedOutputPath: confinedOutputPath,
+          strataRestoreAction: result.strataRestoreAction,
+          createdAt: Date.now(),
+        });
       }
       return { ...result };
     },
 
     async generationStatus(input): Promise<Record<string, unknown>> {
+      const explicitOutputPath =
+        input.outputPath !== undefined
+          ? assertConfinedGenerationOutputPath(input.outputPath)
+          : undefined;
       const loaded = readCliLocalBridgesConfig(options.bridgeConfigPath);
       const created = createCliWanGpMcpClient(loaded.config.wangp, {
         fetchFn: options.bridgeFetch,
@@ -3905,12 +4082,17 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
               -32002,
             );
           }
+          const strataRestored = input.jobId
+            ? await restoreStrataForGenerationJob(input.jobId, loaded.config.strata)
+            : false;
+          if (input.jobId) trackedGenerationJobs.delete(input.jobId);
           return {
             ok: true,
             providerId: 'wangp',
             action: 'cancel',
             jobId: input.jobId,
             status: 'cancelled',
+            ...(strataRestored ? { strataRestored: true } : {}),
             result: res.parsed ?? res.text,
           };
         }
@@ -3943,27 +4125,140 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             jobs,
           };
         }
+        const jobId = input.jobId!;
         const res = await client.callTool('wangp_session', {
           action: 'get_job',
-          arguments: { job_id: input.jobId, event_limit: 0 },
+          arguments: { job_id: jobId, event_limit: 0 },
         });
         if (res.isError) {
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.JOB_NOT_FOUND,
-            res.text || `WanGP job "${input.jobId}" was not found.`,
+            res.text || `WanGP job "${jobId}" was not found.`,
             'tool',
             -32002,
           );
         }
         const info = extractWanGpJobProgress(res.parsed);
         const finals = extractWanGpFinalMediaIds(res.parsed);
+        const tracked = trackedGenerationJobs.get(jobId);
+        const isDone =
+          info.status === 'done' || info.status === 'succeeded' || info.status === 'completed';
+        const isTerminal =
+          isDone ||
+          info.status === 'failed' ||
+          info.status === 'error' ||
+          info.status === 'cancelled' ||
+          info.status === 'canceled';
+
+        let materialized:
+          | {
+              readonly outputPath: string;
+              readonly sha256: string;
+              readonly bytes: number;
+              readonly mediaId: string;
+            }
+          | undefined;
+        let strataRestored = false;
+        try {
+          if (isDone && finals.length > 0 && input.downloadOnComplete !== false) {
+            const finalItem = finals[0]!;
+            const dlRes = await client.callTool('wangp_session', {
+              action: 'create_file_download',
+              arguments: { source: finalItem.mediaId, include_sha256: true },
+            });
+            if (dlRes.isError) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                dlRes.text || 'WanGP create_file_download failed.',
+                'tool',
+                -32002,
+              );
+            }
+            const dlObj =
+              dlRes.parsed && typeof dlRes.parsed === 'object' && !Array.isArray(dlRes.parsed)
+                ? (dlRes.parsed as Record<string, unknown>)
+                : {};
+            const downloadUrl =
+              typeof dlObj.download_url === 'string' && dlObj.download_url.trim().length > 0
+                ? dlObj.download_url.trim()
+                : typeof dlObj.url === 'string' && dlObj.url.trim().length > 0
+                  ? dlObj.url.trim()
+                  : undefined;
+            const expectedSha256 =
+              typeof dlObj.sha256 === 'string' && dlObj.sha256.trim().length > 0
+                ? dlObj.sha256.trim()
+                : undefined;
+            if (!downloadUrl) {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.OPERATION_VALIDATION_FAILED,
+                'WanGP create_file_download did not return a download_url.',
+                'tool',
+                -32002,
+              );
+            }
+            const inferredKind: 'video' | 'image' =
+              tracked?.kind ??
+              (finalItem.filename && /\.(?:mp4|webm|mov|mkv)$/iu.test(finalItem.filename)
+                ? 'video'
+                : 'image');
+            const maxBytes =
+              inferredKind === 'video' ? MAX_GENERATED_VIDEO_BYTES : MAX_GENERATED_IMAGE_BYTES;
+            const downloaded = await downloadVerifiedWanGpFile(downloadUrl, client.pinnedOrigin, {
+              expectedSha256,
+              maxBytes,
+              headers: client.getAuthHeaders(),
+              fetchFn: options.bridgeFetch,
+            });
+            const effectiveKind: 'video' | 'image' =
+              tracked?.kind ??
+              (downloaded.contentType.toLowerCase().includes('video') ? 'video' : inferredKind);
+            const ext = suggestGeneratedExtension(
+              effectiveKind,
+              downloaded.contentType,
+              finalItem.filename,
+            );
+            const safeJob = jobId.replace(/[^A-Za-z0-9._-]+/gu, '-').slice(0, 48) || 'output';
+            const rawTarget =
+              explicitOutputPath ??
+              tracked?.plannedOutputPath ??
+              join(allowedOutputRoots[0]!, 'generated', `wangp-${effectiveKind}-${safeJob}${ext}`);
+            const targetPath = assertConfinedGenerationOutputPath(rawTarget);
+            mkdirSync(dirname(targetPath), { recursive: true });
+            const verifiedTarget = assertConfinedGenerationOutputPath(targetPath);
+            const partPath = `${verifiedTarget}.${process.pid}.${Date.now().toString(36)}.part`;
+            try {
+              writeFileSync(partPath, downloaded.bytes);
+              renameSync(partPath, verifiedTarget);
+            } catch (writeErr) {
+              try {
+                unlinkSync(partPath);
+              } catch {
+                // ignore cleanup failure
+              }
+              throw writeErr;
+            }
+            materialized = {
+              outputPath: verifiedTarget,
+              sha256: downloaded.sha256,
+              bytes: downloaded.bytes.byteLength,
+              mediaId: finalItem.mediaId,
+            };
+          }
+        } finally {
+          if (isTerminal) {
+            strataRestored = await restoreStrataForGenerationJob(jobId, loaded.config.strata);
+          }
+        }
+
         return {
           ok: true,
           providerId: 'wangp',
           action: 'get',
-          jobId: input.jobId,
+          jobId,
           ...info,
           finals,
+          ...(materialized ?? {}),
+          ...(strataRestored ? { strataRestored: true } : {}),
           raw: res.parsed ?? res.text,
         };
       } catch (error) {

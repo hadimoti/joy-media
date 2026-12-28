@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -981,5 +990,233 @@ describe('stdio MCP local bridges & WanGP generation parity (v1.2.3)', () => {
     expect(parsePayload(22).status).toBe('running');
     expect(parsePayload(23).progressPercent).toBe(30);
     expect(parsePayload(24).status).toBe('cancelled');
+  });
+
+  it('enforces strict path confinement on joy_generation_submit (P0-3)', async () => {
+    const root = makeTempDir();
+    const projectsDir = join(root, 'projects');
+    const outputsDir = join(root, 'outputs');
+    const outsideDir = join(root, 'outside');
+    mkdirSync(projectsDir, { recursive: true });
+    mkdirSync(outputsDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const outsideImg = join(outsideDir, 'img.png');
+    writeFileSync(outsideImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+    const linkedParent = join(outputsDir, 'linked');
+    symlinkSync(outsideDir, linkedParent, 'junction');
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let text = '';
+    output.on('data', (chunk: Buffer) => {
+      text += chunk.toString('utf8');
+    });
+    const done = serveMcp(input, output, {
+      sqlitePath: join(root, 'profile.sqlite'),
+      allowedProjectRoots: [projectsDir],
+      allowedOutputRoots: [outputsDir],
+      bridgeConfigPath: join(root, 'local-bridges.json'),
+      bridgeFetch: async () => {
+        throw new Error('WanGP must never be called for rejected paths.');
+      },
+    });
+
+    const badCalls = [
+      { id: 30, args: { kind: 'image', prompt: 'x', outputPath: join(outsideDir, 'esc.png') } },
+      {
+        id: 31,
+        args: { kind: 'image', prompt: 'x', outputPath: join(outputsDir, 'p.joyproj', 'a.png') },
+      },
+      { id: 32, args: { kind: 'image', prompt: 'x', startImagePath: outsideImg } },
+      {
+        id: 33,
+        args: { kind: 'image', prompt: 'x', startImagePath: '\\\\attacker\\share\\a.png' },
+      },
+      { id: 34, args: { kind: 'image', prompt: 'x', startImagePath: '//attacker/share/a.png' } },
+      {
+        id: 35,
+        args: { kind: 'image', prompt: 'x', startImagePath: join(linkedParent, 'img.png') },
+      },
+      { id: 36, args: { kind: 'image', prompt: 'x', outputPath: join(linkedParent, 'out.png') } },
+      { id: 37, args: { kind: 'image', prompt: 'x', outputPath: join(outputsDir, 'CON.png') } },
+      { id: 38, args: { kind: 'image', prompt: 'x', projectPath: outsideDir } },
+    ];
+    input.end(
+      frame(initialize) +
+        frame(initialized) +
+        badCalls
+          .map((c) =>
+            frame({
+              jsonrpc: '2.0',
+              id: c.id,
+              method: 'tools/call',
+              params: { name: 'joy_generation_submit', arguments: c.args },
+            }),
+          )
+          .join('') +
+        frame({
+          jsonrpc: '2.0',
+          id: 39,
+          method: 'tools/call',
+          params: {
+            name: 'joy_generation_submit',
+            arguments: { kind: 'image', prompt: 'x', projectId: 'unknown-proj-xyz' },
+          },
+        }),
+    );
+    await done;
+    const replies = text
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    for (const c of badCalls) {
+      const reply = replies.find((r) => r.id === c.id);
+      expect(reply?.error?.data?.code, `call ${c.id} should fail confinement`).toBe(
+        'MCP_PATH_CONFINEMENT_VIOLATION',
+      );
+    }
+    const unknownProjReply = replies.find((r) => r.id === 39);
+    const unknownProjText = JSON.parse(unknownProjReply?.result?.content?.[0]?.text ?? '{}');
+    expect(unknownProjText.code).toBe('PROJECT_NOT_FOUND');
+  });
+
+  it('defers Strata VRAM reload until terminal status and materializes SHA-256 verified output on done (P1-2 & P2-1)', async () => {
+    const root = makeTempDir();
+    const outputsDir = join(root, 'outputs');
+    mkdirSync(outputsDir, { recursive: true });
+    const bridgeConfigPath = join(root, 'local-bridges.json');
+    const plannedOut = join(outputsDir, 'clip.mp4');
+    const mediaBytes = Buffer.from('STDIO-VERIFIED-MP4-BYTES');
+    const mediaSha256 = createHash('sha256').update(mediaBytes).digest('hex');
+
+    writeFileSync(
+      bridgeConfigPath,
+      JSON.stringify({
+        version: 1,
+        strata: {
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          gpuCoexistenceMode: 'unload-during-visual',
+        },
+        wangp: {
+          enabled: true,
+          mcpUrl: 'http://127.0.0.1:8000/mcp',
+        },
+      }),
+      'utf8',
+    );
+
+    const strataEvents: string[] = [];
+    let pollCount = 0;
+    const mockFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url === 'http://127.0.0.1:8080/v1/unload?wait=1') {
+        strataEvents.push('unload');
+        return new Response('{}', { status: 200 });
+      }
+      if (url === 'http://127.0.0.1:8080/v1/load') {
+        strataEvents.push('load');
+        return new Response('{}', { status: 200 });
+      }
+      if (url === 'http://127.0.0.1:8000/download/final.mp4') {
+        return new Response(mediaBytes, {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        });
+      }
+      if (url === 'http://127.0.0.1:8000/mcp') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (body.method === 'initialize') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { protocolVersion: '2025-03-26' },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+        const wrap = (payload: unknown) =>
+          new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        const name = body.params?.name;
+        const args = body.params?.arguments ?? {};
+        if (name === 'wangp_validate') return wrap({ valid: true });
+        if (name === 'wangp_generate') return wrap({ job_id: 'defer-job-1' });
+        if (name === 'wangp_session' && args.action === 'get_job') {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return wrap({ status: 'running', progress: { current_step: 2, total_steps: 4 } });
+          }
+          return wrap({
+            status: 'done',
+            gallery_items: [{ role: 'final', media_id: 'final-9', filename: 'final.mp4' }],
+          });
+        }
+        if (name === 'wangp_session' && args.action === 'create_file_download') {
+          return wrap({ download_url: '/download/final.mp4', sha256: mediaSha256 });
+        }
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const adapter = createNodeJoyMcpAdapter({
+      sqlitePath: join(root, 'profile.sqlite'),
+      allowedProjectRoots: [join(root, 'projects')],
+      allowedOutputRoots: [outputsDir],
+      bridgeConfigPath,
+      bridgeFetch: mockFetch,
+    });
+
+    const submitted = await adapter.generationSubmit!({
+      kind: 'video',
+      prompt: 'Neon ocean',
+      outputPath: plannedOut,
+      seed: 4_294_967_295,
+      awaitCompletion: false,
+    });
+    expect(submitted.status).toBe('running');
+    expect(submitted.strataYielded).toBe(true);
+    expect(strataEvents).toEqual(['unload']);
+
+    const runningPoll = await adapter.generationStatus!({
+      jobId: 'defer-job-1',
+      action: 'get',
+    });
+    expect(runningPoll.status).toBe('running');
+    expect(strataEvents).toEqual(['unload']);
+
+    const donePoll = await adapter.generationStatus!({
+      jobId: 'defer-job-1',
+      action: 'get',
+    });
+    expect(donePoll.status).toBe('done');
+    expect(donePoll.outputPath).toBe(plannedOut);
+    expect(donePoll.sha256).toBe(mediaSha256);
+    expect(donePoll.bytes).toBe(mediaBytes.byteLength);
+    expect(donePoll.strataRestored).toBe(true);
+    expect(readFileSync(plannedOut).equals(mediaBytes)).toBe(true);
+    expect(strataEvents).toEqual(['unload', 'load']);
+
+    // Polling done again must NOT double-reload Strata.
+    const repeatPoll = await adapter.generationStatus!({
+      jobId: 'defer-job-1',
+      action: 'get',
+      downloadOnComplete: false,
+    });
+    expect(repeatPoll.status).toBe('done');
+    expect(repeatPoll.strataRestored).toBeUndefined();
+    expect(strataEvents).toEqual(['unload', 'load']);
   });
 });

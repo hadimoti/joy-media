@@ -202,4 +202,21 @@ describe('local bridges config contract (Strata + WanGP, v1.2.3)', () => {
     expect(parsed.config.wangp.enabled).toBe(true);
     expect(parsed.config.wangp.mcpUrl).toBe('http://127.0.0.1:7866/mcp');
   });
+
+  it('preserves a valid sibling section when SecretStore is passed and only non-secret validation fails', async () => {
+    const store = createMemorySecretStore();
+    await store.set('strata_key', 'secret-value-not-in-config-123');
+    const parsed = parseLocalBridgesConfig(
+      {
+        version: 1,
+        strata: { enabled: true, baseUrl: 'http://127.0.0.1:8080/v1', defaultModelId: 'strata-q4' },
+        wangp: { enabled: true, authMode: 'invalid-auth-mode' },
+      },
+      store,
+    );
+    expect(parsed.degraded).toBe(true);
+    expect(parsed.config.strata.enabled).toBe(true);
+    expect(parsed.config.strata.defaultModelId).toBe('strata-q4');
+    expect(parsed.config.wangp.enabled).toBe(false);
+  });
 });

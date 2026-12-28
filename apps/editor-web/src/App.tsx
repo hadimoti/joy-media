@@ -92,6 +92,8 @@ import type {
 import { emptyLookInstancesDocument, normalizePlaybackRate } from '@joy-media/project-schema';
 import { BUILT_IN_LOOK_PACKS } from '@joy-media/motion-core';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
+import { isJoyAgentProviderId } from './joy-agent/protocol.js';
+import { isLoopbackOrLocalHost } from './joy-agent/transfer-controls.js';
 import { sourceTimeForTransitionSample } from './transition-source-time.js';
 import { seekUsForSource, type SeekFrameTiming } from './export-seek-target.js';
 import { markOverridesFromCommittedKeys } from './joy-agent/look-instance-operations.js';
@@ -623,6 +625,7 @@ import {
   listDesktopAgentSlots,
   saveDesktopAgentSlot,
   listDesktopProviderProfiles,
+  getDesktopLocalBridges,
   isDesktopWindowMaximized,
   minimizeDesktopWindow,
   toggleMaximizeDesktopWindow,
@@ -1374,74 +1377,86 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   const [agentConnectionStatus, setAgentConnectionStatus] = useState<ByokSessionStatus | undefined>(
     () => joyAgentEngineClientRef.current?.getStatus(),
   );
+  const refreshWorkhorseSlotFromDesktop = useCallback(async (): Promise<void> => {
+    if (!isDesktopHost()) return;
+    try {
+      const profiles = await listDesktopProviderProfiles();
+      if (profiles.length === 0) return;
+      // Only an active profile whose key is confirmed restores. A legacy, unreadable or unbound one never
+      // connects (PLAN-V4 §9a, §6c).
+      const usable = profiles.filter((p) => {
+        const state = (p as { readonly state?: string }).state;
+        return (state === undefined || state === 'active') && p.bound !== false;
+      });
+      // The agent restores its Workhorse slot and nothing else. No provider is preferred by default (D17).
+      const workhorse = await listDesktopAgentSlots()
+        .then((slots) => slots.find((slot) => slot.id === 'workhorse'))
+        .catch(() => undefined);
+      if (
+        workhorse === undefined ||
+        !workhorse.ready ||
+        workhorse.profileId === null ||
+        workhorse.model === null
+      ) {
+        return;
+      }
+      const profile = usable.find((p) => p.id === workhorse.profileId);
+      if (!profile) return;
+      const provider = sessionProviderFor(profile.provider);
+      if (provider === undefined) return;
+      if (
+        !mayRestoreProviderProfile({
+          provider: profile.provider,
+          baseUrl: profile.baseUrl,
+          profileId: profile.id,
+        })
+      ) {
+        console.info(
+          'Custom provider restoration awaits endpoint acknowledgement in this session.',
+        );
+        return;
+      }
+      const client = joyAgentEngineClientRef.current;
+      if (!client) return;
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (profile.provider === 'strata') {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
+      // Consent is re-checked right before the session is configured. The key is never read here:
+      // the main process holds it and the calls go through the broker.
+      if (profile.provider !== 'strata') {
+        assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
+      }
+      const status = await client.configure({
+        provider,
+        ...(isJoyAgentProviderId(profile.provider) ? { providerId: profile.provider } : {}),
+        baseUrl: profile.baseUrl,
+        modelId: workhorse.model,
+        profileId: profile.id,
+        slot: workhorse.id,
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
+      });
+      setAgentConnectionStatus(status);
+    } catch (err) {
+      console.warn('Failed to restore desktop provider session:', err);
+    }
+  }, []);
   useEffect(() => {
     if (!isDesktopHost()) return;
     if (agentConnectionStatus !== undefined) return;
-    let cancelled = false;
-    void listDesktopProviderProfiles()
-      .then(async (profiles) => {
-        if (cancelled || profiles.length === 0) return;
-        // Only an active profile whose key is confirmed restores. A legacy, unreadable or unbound one never
-        // connects (PLAN-V4 §9a, §6c).
-        const usable = profiles.filter((p) => {
-          const state = (p as { readonly state?: string }).state;
-          return (state === undefined || state === 'active') && p.bound !== false;
-        });
-        // The agent restores its Workhorse slot and nothing else. No provider is preferred by default (D17).
-        const workhorse = await listDesktopAgentSlots()
-          .then((slots) => slots.find((slot) => slot.id === 'workhorse'))
-          .catch(() => undefined);
-        if (
-          workhorse === undefined ||
-          !workhorse.ready ||
-          workhorse.profileId === null ||
-          workhorse.model === null
-        ) {
-          return;
-        }
-        const profile = usable.find((p) => p.id === workhorse.profileId);
-        if (!profile) return;
-        const provider = sessionProviderFor(profile.provider);
-        if (provider === undefined) return;
-        if (
-          !mayRestoreProviderProfile({
-            provider: profile.provider,
-            baseUrl: profile.baseUrl,
-            profileId: profile.id,
-          })
-        ) {
-          console.info(
-            'Custom provider restoration awaits endpoint acknowledgement in this session.',
-          );
-          return;
-        }
-        try {
-          const client = joyAgentEngineClientRef.current;
-          if (cancelled || !client) return;
-          // Consent is re-checked right before the session is configured. The key is never read here:
-          // the main process holds it and the calls go through the broker.
-          assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
-          const status = await client.configure({
-            provider,
-            baseUrl: profile.baseUrl,
-            modelId: workhorse.model,
-            profileId: profile.id,
-            slot: workhorse.id,
-          });
-          if (!cancelled) {
-            setAgentConnectionStatus(status);
-          }
-        } catch (err) {
-          console.warn('Failed to restore desktop provider session:', err);
-        }
-      })
-      .catch((err) => {
-        console.warn('Failed to list desktop provider profiles:', err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentConnectionStatus]);
+    void refreshWorkhorseSlotFromDesktop();
+  }, [agentConnectionStatus, refreshWorkhorseSlotFromDesktop]);
   const getActiveAgentProfileId = useCallback(
     () => joyAgentEngineClientRef.current?.getConfiguredProfileId?.(),
     [],
@@ -3046,6 +3061,9 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       agentConnectionStatus={agentConnectionStatus}
       activeAgentRoute={activeAgentRoute}
       refreshAgentRoute={refreshAgentRoute}
+      onRefreshWorkhorseSlot={() => {
+        void refreshWorkhorseSlotFromDesktop().then(() => refreshAgentRoute());
+      }}
       setAgentConnectionStatus={setAgentConnectionStatus}
       joyCodeAttachmentChips={joyCodeAttachmentChips}
       joyCodeLastSessionByProject={joyCodeLastSessionByProject}
@@ -3180,6 +3198,7 @@ function EditorWorkspace({
   agentConnectionStatus,
   activeAgentRoute,
   refreshAgentRoute,
+  onRefreshWorkhorseSlot,
   setAgentConnectionStatus,
   joyCodeAttachmentChips,
   joyCodeLastSessionByProject,
@@ -3200,6 +3219,7 @@ function EditorWorkspace({
   readonly agentConnectionStatus: ByokSessionStatus | undefined;
   readonly activeAgentRoute: ActiveAgentConnectionRoute | undefined;
   readonly refreshAgentRoute: () => void;
+  readonly onRefreshWorkhorseSlot?: (() => void) | undefined;
   readonly setAgentConnectionStatus: (status: ByokSessionStatus | undefined) => void;
   readonly joyCodeAttachmentChips: JoyCodeAttachmentChips;
   readonly joyCodeLastSessionByProject: { current: Map<string, string> };
@@ -5212,7 +5232,16 @@ function EditorWorkspace({
   ]);
   const creativeBriefRunner = useCallback(
     (requestText: string, options?: CreativeBriefRunOptions) => {
-      if (agentPolicy.privacyMode === 'local-only')
+      const routeBaseUrl = activeAgentRoute?.baseUrl;
+      let isStrictlyLoopbackRoute = false;
+      if (routeBaseUrl !== undefined) {
+        try {
+          isStrictlyLoopbackRoute = isLoopbackOrLocalHost(new URL(routeBaseUrl).host);
+        } catch {
+          isStrictlyLoopbackRoute = false;
+        }
+      }
+      if (agentPolicy.privacyMode === 'local-only' && !isStrictlyLoopbackRoute)
         return Promise.reject(
           new Error('Remote JOY Agent processing is disabled by the Local only privacy policy.'),
         );
@@ -5256,6 +5285,7 @@ function EditorWorkspace({
     },
     [
       agentPolicy.privacyMode,
+      activeAgentRoute?.baseUrl,
       joyAgentEngineClient,
       session.projectRevisionId,
       session.timelineProject,
@@ -8122,6 +8152,80 @@ function EditorWorkspace({
     ],
   );
   libraryPlacementControllerRef.current = libraryPlacementController;
+  const handlePlaceGeneratedAssetOnTimeline = useCallback(
+    async (assetId: string): Promise<void> => {
+      notifyAssetLibraryChanged();
+      if (!isDesktopHost()) {
+        showToast(
+          `Generated asset ${assetId} is ready in Media Library to place on the timeline.`,
+          'info',
+        );
+        return;
+      }
+      const fence = libraryPlacementController.captureFence();
+      if (!fence.isCurrent()) return;
+      try {
+        const catalog = await getDesktopAssetLibraryCatalog();
+        if (!fence.isCurrent()) return;
+        const match = catalog.assets.find(
+          (candidate): candidate is BrowserAsset =>
+            isPlaceableCatalogBrowserAsset(candidate) && candidate.id === assetId,
+        );
+        if (match === undefined || !catalog.libraryWitness) {
+          showToast(
+            `Generated asset ${assetId} saved in Media Library (refresh Assets to place on timeline).`,
+            'info',
+          );
+          return;
+        }
+        await libraryPlacementController.resolve(
+          { witness: catalog.libraryWitness, asset: match },
+          {
+            toastOnError: true,
+            fence,
+            commitInQueue: async (resolved) => {
+              const activeFence = resolved.fence ?? fence;
+              if (!activeFence.isCurrent()) {
+                if (resolved.kind === 'resolved') await resolved.rollbackAttachment?.();
+                return;
+              }
+              if (resolved.kind === 'resolved') {
+                await resolved.prepareAttachment?.();
+                if (!activeFence.isCurrent()) {
+                  await resolved.rollbackAttachment?.();
+                  return;
+                }
+                try {
+                  libraryPlacementController.placeAtCapturedDestination(
+                    {
+                      assetId: resolved.asset.id,
+                      kind: resolved.asset.kind,
+                      displayName: resolved.asset.displayName,
+                      sha256: resolved.asset.sha256,
+                      bytes: resolved.asset.bytes,
+                      descriptor: resolved.asset.descriptor,
+                    },
+                    activeFence,
+                  );
+                } catch (placementError) {
+                  await resolved.rollbackAttachment?.();
+                  throw placementError;
+                }
+                resolved.markAttached?.();
+                showToast(`Placed ${resolved.asset.displayName} on the timeline.`, 'info');
+              }
+            },
+          },
+        );
+      } catch (error) {
+        showToast(
+          `Could not place generated asset: ${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        );
+      }
+    },
+    [libraryPlacementController, notifyAssetLibraryChanged, showToast],
+  );
   useEffect(() => {
     void libraryPlacementController.retryPendingCleanups().catch(() => undefined);
   }, [libraryPlacementController]);
@@ -16376,6 +16480,7 @@ function EditorWorkspace({
             : {
                 generationAdapter: desktopGenerationHost.adapter,
                 generatedMedia: desktopGenerationHost.generatedMedia,
+                localVisualAdapter: desktopGenerationHost.localVisual,
               })}
           {...(desktopStockHost === undefined ? {} : { createStockAdapter: desktopStockHost })}
           resolveAudioAssetUrl={resolveAudioAssetUrl}
@@ -16643,6 +16748,29 @@ function EditorWorkspace({
       return <PluginsPanel pluginHost={context.pluginHost} onChange={context.bumpPluginRevision} />;
     }
     if (effectivePanelId === 'generate') {
+      const libraryImageAssets = Object.values(context.session.visualProject.assets)
+        .filter((asset) => asset.kind === 'image')
+        .map((asset) => ({ refId: asset.id, label: asset.displayName }));
+      const captureMonitorFrame = async () => {
+        const canvas =
+          document.querySelector<HTMLCanvasElement>(
+            '.monitor-canvas-wrap canvas, .program-monitor canvas, canvas',
+          ) ?? null;
+        if (canvas === null) {
+          showToast('No active monitor frame canvas is available to capture.', 'error');
+          return undefined;
+        }
+        try {
+          const dataUrl = canvas.toDataURL('image/png');
+          return {
+            refId: dataUrl,
+            label: `Monitor Frame (${Math.round(stateRef.current.playheadUs / 1_000)}ms)`,
+          };
+        } catch {
+          showToast('Could not capture monitor frame (tainted canvas).', 'error');
+          return undefined;
+        }
+      };
       return withFeatureHub(
         <Suspense
           fallback={
@@ -16654,6 +16782,9 @@ function EditorWorkspace({
           <PersonalGenerationStudio
             projectId={controlPlaneProject.controlPlaneProjectId}
             standalone
+            privacyMode={agentPolicy.privacyMode}
+            libraryImageAssets={libraryImageAssets}
+            onCaptureMonitorFrame={captureMonitorFrame}
             onOpenLocalBridgesSettings={() => {
               setUnifiedSettingsEntry('runtime-whisper');
             }}
@@ -16662,11 +16793,7 @@ function EditorWorkspace({
               showToast(`Generated asset ${assetId} saved in Media Library.`, 'info');
             }}
             onPlaceOnTimeline={(assetId) => {
-              notifyAssetLibraryChanged();
-              showToast(
-                `Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`,
-                'info',
-              );
+              void handlePlaceGeneratedAssetOnTimeline(assetId);
             }}
           />
         </Suspense>,
@@ -17864,12 +17991,9 @@ function EditorWorkspace({
                   }}
                   onPlaceOnTimeline={(assetId) => {
                     setUnifiedSettingsEntry(null);
-                    notifyAssetLibraryChanged();
-                    showToast(
-                      `Generated asset ${assetId} is ready in Media Library to place on the timeline (Undoable).`,
-                      'info',
-                    );
+                    void handlePlaceGeneratedAssetOnTimeline(assetId);
                   }}
+                  onSlotsChanged={onRefreshWorkhorseSlot}
                   onClose={() => setUnifiedSettingsEntry(null)}
                 />
               </Suspense>

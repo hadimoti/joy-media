@@ -380,6 +380,132 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(submittedGen).toHaveLength(1);
   });
 
+  it('binds extended params and startAssetId/referenceAssetIds in evaluatePaQSpendGate and aligns WanGP defaults to local_wangp/gen=1', async () => {
+    const validQuote: GenerationCreditQuote = {
+      known: true,
+      quoteId: 'q-ext-1',
+      accountRefId: 'acc-ext',
+      connectionGeneration: 2,
+      estimatedCredits: 12,
+      unitLabel: 'credits',
+      quotedAt: '2026-12-28T00:00:00.000Z',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      blocksCharge: false,
+    };
+    const extDigest = computeGenerationApprovalDigest({
+      durableJobId: 'job-ext-1',
+      projectId: 'proj-live-1',
+      approvedRootId: 'root-a',
+      providerId: 'runway',
+      accountRefId: 'acc-ext',
+      connectionGeneration: 2,
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'City flyover',
+      opaqueInputAssetRefs: ['start:asset_start_1', 'asset_ref_2'],
+      quantity: 1,
+      resolution: '1280x720',
+      fps: 24,
+      seed: 123,
+      steps: 25,
+      templateId: 'tpl_cinematic',
+      negativePrompt: 'jitter',
+      loraPreset: 'film:0.4',
+      quoteId: 'q-ext-1',
+      estimatedCredits: 12,
+    });
+    expect(
+      evaluatePaQSpendGate(
+        {
+          providerId: 'runway',
+          projectId: 'proj-live-1',
+          durableJobId: 'job-ext-1',
+          approvedRootId: 'root-a',
+          accountRefId: 'acc-ext',
+          connectionGeneration: 2,
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'City flyover',
+          startAssetId: 'asset_start_1',
+          referenceAssetIds: ['asset_ref_2'],
+          resolution: '1280x720',
+          fps: 24,
+          seed: 123,
+          steps: 25,
+          templateId: 'tpl_cinematic',
+          negativePrompt: 'jitter',
+          loraPreset: 'film:0.4',
+          quote: validQuote,
+          approvalDigest: extDigest,
+        },
+        { isSpendDigestApproved: (d) => d === extDigest },
+      ).allowed,
+    ).toBe(true);
+
+    // Changing seed or loraPreset invalidates the PA-Q digest
+    expect(
+      evaluatePaQSpendGate(
+        {
+          providerId: 'runway',
+          projectId: 'proj-live-1',
+          durableJobId: 'job-ext-1',
+          approvedRootId: 'root-a',
+          accountRefId: 'acc-ext',
+          connectionGeneration: 2,
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'City flyover',
+          startAssetId: 'asset_start_1',
+          referenceAssetIds: ['asset_ref_2'],
+          resolution: '1280x720',
+          fps: 24,
+          seed: 999,
+          steps: 25,
+          templateId: 'tpl_cinematic',
+          negativePrompt: 'jitter',
+          loraPreset: 'film:0.4',
+          quote: validQuote,
+          approvalDigest: extDigest,
+        },
+        { isSpendDigestApproved: (d) => d === extDigest },
+      ).allowed,
+    ).toBe(false);
+
+    // Omitted WanGP defaults align with resolveAccountBinding('wangp') -> local_wangp / 1
+    const captured: Record<string, unknown>[] = [];
+    const { coordinator, rpc } = createHarness({
+      rpcOverrides: {
+        submitApprovedPersonalGeneration: vi.fn(async (req) => {
+          captured.push(req as unknown as Record<string, unknown>);
+          return { ok: true, durableJobId: req.durableJobId };
+        }),
+      },
+    });
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      writeApprovalPolicy: 'auto-apply-reversible',
+    });
+    bridges.push(bridge);
+    const resp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 23,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'wangp',
+          modelId: 'wan22_i2v_14b',
+          mediaKind: 'video',
+          prompt: 'Ocean waves',
+        },
+      },
+    });
+    expect(parseToolPayload(resp.json).isError).toBe(false);
+    expect(captured[0]?.['accountRefId']).toBe('local_wangp');
+    expect(captured[0]?.['connectionGeneration']).toBe(1);
+  });
+
   it('returns PROJECT_SESSION_CLOSED when window closes mid-call and REVISION_CONFLICT on stale CAS revision', async () => {
     const { coordinator, win, rpc } = createHarness({
       rpcOverrides: {

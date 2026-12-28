@@ -1893,7 +1893,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     template: str('template'),
     aspect: str('aspect'),
     resolution: str('resolution'),
-    seed: parseIntFlag('seed', v.seed, { min: -2_147_483_648, max: 2_147_483_647 }),
+    seed: parseIntFlag('seed', v.seed, { min: -1, max: 4_294_967_295 }),
     steps: parseIntFlag('steps', v.steps, { min: 1, max: 200 }),
     negativePrompt: str('negative-prompt'),
     startImage: str('start-image'),

@@ -807,16 +807,25 @@ export function createJoyAgentPermissionPolicy(
   });
 }
 
+export interface JoyAgentPermissionTarget {
+  /** True when a local bridge targets an RFC1918 LAN host rather than loopback. */
+  readonly isLanBridge?: boolean | undefined;
+  /** True when executing the operation sends data off this device. */
+  readonly dataLeavesDevice?: boolean | undefined;
+}
+
 /**
- * Evaluates a permission request against the 5-class model and execution mode:
+ * Evaluates a permission request against the 6-class model and execution mode:
  * - `suggest-only` (Suggest) permits inspection (`local-read`) and always denies `edit` and `generation`.
  * - `preview-and-approve` (Preview) always requires explicit approval for `edit` (when allowed) and
- *   keeps `local-read`, `upload`, `network`, `generation`, and `edit` independently gated.
- * - `local-only` privacy denies all remote-crossing classes (`upload`, `network`, `generation`).
+ *   keeps `local-read`, `local-generation`, `upload`, `network`, `generation`, and `edit` independently gated.
+ * - `local-only` privacy denies all remote-crossing classes (`upload`, `network`, `generation`) and
+ *   denies `local-generation` when targeting a LAN bridge (`isLanBridge` or `dataLeavesDevice`).
  */
 export function evaluateJoyAgentPermission(
   policy: JoyAgentPermissionPolicy,
   permissionClass: JoyAgentPermissionClass,
+  target?: JoyAgentPermissionTarget,
 ): JoyAgentPermissionDecision {
   if (!JOY_AGENT_PERMISSION_CLASSES.includes(permissionClass)) {
     return Object.freeze({
@@ -856,14 +865,28 @@ export function evaluateJoyAgentPermission(
       reason: 'class-not-allowed',
     });
   }
-  if (policy.privacyMode === 'local-only' && REMOTE_PERMISSION_CLASSES.has(permissionClass)) {
-    return Object.freeze({
-      permissionClass,
-      executionMode: policy.executionMode,
-      decision: 'deny',
-      code: 'JOY_AGENT_PERMISSION_DENIED',
-      reason: 'local-only-blocks-remote',
-    });
+  if (policy.privacyMode === 'local-only') {
+    if (REMOTE_PERMISSION_CLASSES.has(permissionClass)) {
+      return Object.freeze({
+        permissionClass,
+        executionMode: policy.executionMode,
+        decision: 'deny',
+        code: 'JOY_AGENT_PERMISSION_DENIED',
+        reason: 'local-only-blocks-remote',
+      });
+    }
+    if (
+      permissionClass === 'local-generation' &&
+      (target?.isLanBridge === true || target?.dataLeavesDevice === true)
+    ) {
+      return Object.freeze({
+        permissionClass,
+        executionMode: policy.executionMode,
+        decision: 'deny',
+        code: 'JOY_AGENT_PERMISSION_DENIED',
+        reason: 'local-only-blocks-lan-generation',
+      });
+    }
   }
   if (policy.executionMode === 'preview-and-approve' && permissionClass === 'edit') {
     return Object.freeze({
@@ -892,9 +915,13 @@ export function evaluateJoyAgentPermission(
 export function assertJoyAgentPermission(
   policy: JoyAgentPermissionPolicy,
   permissionClass: JoyAgentPermissionClass,
-  options?: { readonly approved?: boolean | undefined },
+  options?: {
+    readonly approved?: boolean | undefined;
+    readonly isLanBridge?: boolean | undefined;
+    readonly dataLeavesDevice?: boolean | undefined;
+  },
 ): JoyAgentPermissionDecision {
-  const result = evaluateJoyAgentPermission(policy, permissionClass);
+  const result = evaluateJoyAgentPermission(policy, permissionClass, options);
   if (result.decision === 'deny') {
     throw new JoyAgentPolicyError('JOY_AGENT_PERMISSION_DENIED', result.reason);
   }

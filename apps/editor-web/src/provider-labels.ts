@@ -5,6 +5,7 @@ const LABELS: Readonly<Record<string, string>> = {
   chatgpt: 'ChatGPT',
   kimi: 'Kimi',
   xai: 'xAI',
+  strata: 'Strata (Local)',
   'openai-compatible': 'Custom / Local',
   custom: 'Custom / Local',
 };

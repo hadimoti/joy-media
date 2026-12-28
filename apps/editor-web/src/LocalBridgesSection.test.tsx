@@ -20,6 +20,23 @@ describe('LocalBridgesSection (Strata LLM + WanGP Visuals)', () => {
     const config = createDefaultLocalBridgesConfig();
     invokeMock = vi.fn(async (channel: string, payload?: unknown) => {
       switch (channel) {
+        case 'desktop.personal-providers.list':
+          return [];
+        case 'desktop.personal-providers.connect':
+          return {
+            providerId: 'wangp',
+            displayName: 'WanGP',
+            status: 'connected',
+            activeAccountRefId: 'wangp-oauth-1',
+            accounts: [],
+          };
+        case 'desktop.personal-providers.disconnect':
+          return {
+            providerId: 'wangp',
+            displayName: 'WanGP',
+            status: 'disconnected',
+            accounts: [],
+          };
         case 'desktop.local-bridges.get':
           return {
             config,
@@ -123,6 +140,9 @@ describe('LocalBridgesSection (Strata LLM + WanGP Visuals)', () => {
 
     (window as unknown as { joyDesktop?: unknown }).joyDesktop = {
       channels: [
+        'desktop.personal-providers.list',
+        'desktop.personal-providers.connect',
+        'desktop.personal-providers.disconnect',
         'desktop.local-bridges.get',
         'desktop.local-bridges.save',
         'desktop.local-bridges.set-secret',
@@ -237,5 +257,38 @@ describe('LocalBridgesSection (Strata LLM + WanGP Visuals)', () => {
     );
     expect(container.querySelector('[data-testid="wangp-video-model-select"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="wangp-image-model-select"]')).not.toBeNull();
+
+    // Switching authMode to mcp-oauth renders Connect OAuth 2.1 button and wires connect/disconnect.
+    const authSelect = container.querySelector<HTMLSelectElement>(
+      '[data-testid="wangp-auth-mode-select"]',
+    )!;
+    await act(async () => {
+      authSelect.value = 'mcp-oauth';
+      authSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushMicrotasks();
+    });
+    const connectBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="wangp-oauth-connect-btn"]',
+    );
+    expect(connectBtn).not.toBeNull();
+    await act(async () => {
+      connectBtn!.click();
+      await flushMicrotasks();
+    });
+    expect(invokeMock).toHaveBeenCalledWith('desktop.personal-providers.connect', {
+      providerId: 'wangp',
+    });
+    const disconnectBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="wangp-oauth-disconnect-btn"]',
+    );
+    expect(disconnectBtn).not.toBeNull();
+    await act(async () => {
+      disconnectBtn!.click();
+      await flushMicrotasks();
+    });
+    expect(invokeMock).toHaveBeenCalledWith('desktop.personal-providers.disconnect', {
+      providerId: 'wangp',
+      accountRefId: 'wangp-oauth-1',
+    });
   });
 });
