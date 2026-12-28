@@ -822,14 +822,19 @@ if (invalidManagedProfile) {
   const guardProjectAssetCandidate = (
     projectRoot: string,
     relativeOrFile: string,
+    options?: { readonly requireAssetsPrefix?: boolean },
   ): string | undefined => {
     if (!relativeOrFile || relativeOrFile.includes('\0') || path.isAbsolute(relativeOrFile)) {
       return undefined;
     }
+    const requireAssetsPrefix = options?.requireAssetsPrefix !== false;
     const normalizedRel = relativeOrFile.replaceAll('\\', '/');
     if (
-      !normalizedRel.startsWith('assets/') ||
-      normalizedRel.split('/').some((seg) => seg === '..' || seg === '.' || seg.length === 0)
+      normalizedRel.startsWith('/') ||
+      (requireAssetsPrefix && !normalizedRel.startsWith('assets/')) ||
+      normalizedRel
+        .split('/')
+        .some((seg) => seg === '..' || seg === '.' || seg.length === 0 || seg.includes(':'))
     ) {
       return undefined;
     }
@@ -937,14 +942,17 @@ if (invalidManagedProfile) {
               (entry) =>
                 typeof entry['id'] === 'string' &&
                 entry['id'].toLowerCase() === normalizedId &&
-                entry['kind'] === 'image',
+                entry['kind'] === 'image' &&
+                entry['internal'] !== true,
             );
             if (match) {
               const rel =
                 typeof match['relativePath'] === 'string' && match['relativePath'].trim().length > 0
                   ? match['relativePath'].trim()
                   : `images/${normalizedId}`;
-              const guarded = guardProjectAssetCandidate(rootDir, rel);
+              const guarded = guardProjectAssetCandidate(rootDir, rel, {
+                requireAssetsPrefix: false,
+              });
               if (guarded) {
                 return {
                   path: guarded,
@@ -961,7 +969,9 @@ if (invalidManagedProfile) {
       } catch {
         /* ignore unreadable catalog.json */
       }
-      const fallbackGuarded = guardProjectAssetCandidate(rootDir, `images/${normalizedId}`);
+      const fallbackGuarded = guardProjectAssetCandidate(rootDir, `images/${normalizedId}`, {
+        requireAssetsPrefix: false,
+      });
       if (fallbackGuarded) {
         return { path: fallbackGuarded, displayName: path.basename(fallbackGuarded) };
       }
