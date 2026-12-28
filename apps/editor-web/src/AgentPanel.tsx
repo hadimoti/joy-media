@@ -559,6 +559,9 @@ const OBSERVATION_JOY_AGENT_TOOL_NAMES: readonly JoyAgentHostToolName[] = Object
       !isQcHostToolName(name) &&
       name !== 'generate_media' &&
       name !== 'attach_generated_media' &&
+      name !== 'local_visual_models' &&
+      name !== 'local_visual_generate' &&
+      name !== 'local_visual_status' &&
       name !== 'stock_search' &&
       name !== 'stock_import',
   ),

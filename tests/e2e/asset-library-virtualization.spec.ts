@@ -40,6 +40,10 @@ test('only mounts nearby local media while keeping every asset reachable', async
   }, ASSET_COUNT);
   await openPanel(page, 'Text');
   await openPanel(page, 'Assets');
+  await page
+    .getByRole('tablist', { name: 'Assets sections' })
+    .getByRole('tab', { name: /^Audio/ })
+    .click();
   await page.getByRole('button', { name: 'Large previews' }).click();
   const viewport = page.getByRole('region', { name: 'Local media library' });
   const cards = viewport.getByRole('listitem');
