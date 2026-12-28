@@ -2702,7 +2702,7 @@ h2 {
   align-items: center;
   gap: 0.15rem;
   padding: 0 0.2rem;
-  border-left: 1px solid var(--joy-border);
+  border-left: 1px solid var(--joy-border-strong);
   flex: none;
 }
 .monitor-time-btn {
@@ -2715,18 +2715,28 @@ h2 {
   padding: 0;
   border: 1px solid var(--joy-border);
   border-radius: 0.2rem;
-  background: transparent;
+  background: var(--joy-bg-inset);
   color: var(--joy-text-secondary);
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
 }
-.monitor-time-btn:hover {
+.monitor-time-btn:hover:not(:disabled) {
+  border-color: var(--joy-accent);
+  background: color-mix(in srgb, var(--joy-bg-inset) 72%, var(--joy-bg-control));
   color: var(--joy-text);
 }
-.monitor-time-btn[aria-pressed='true'] {
+.monitor-time-btn[aria-pressed='true']:not(:disabled) {
   color: var(--joy-accent);
   border-color: var(--joy-accent);
+  background: var(--joy-bg-inset);
+}
+.monitor-time-btn:disabled {
+  border-color: color-mix(in srgb, var(--joy-border) 55%, transparent);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-disabled);
+  opacity: 1;
+  cursor: not-allowed;
 }
 .monitor-timecode {
   width: 7.5rem;

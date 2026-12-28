@@ -44,3 +44,19 @@ it('renders crisp lighter vertical divider lines on the timeline toolbar', () =>
     /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-border-strong\)\s*;[^}]*opacity:\s*1\s*;/u,
   );
 });
+
+it('matches Program Monitor bottom transport button badges and divider to the timeline toolbar', () => {
+  expect(css).toMatch(
+    /\.monitor-time-group\s*\{[^}]*border-left:\s*1px solid var\(--joy-border-strong\)\s*;/u,
+  );
+  expect(css).toMatch(/\.monitor-time-btn\s*\{[^}]*background:\s*var\(--joy-bg-inset\)\s*;/u);
+  expect(css).toMatch(
+    /\.monitor-time-btn:hover:not\(:disabled\)\s*\{[^}]*border-color:\s*var\(--joy-accent\)\s*;[^}]*background:\s*color-mix\(in srgb,\s*var\(--joy-bg-inset\) 72%,\s*var\(--joy-bg-control\)\)\s*;/u,
+  );
+  expect(css).toMatch(
+    /\.monitor-time-btn\[aria-pressed='true'\]:not\(:disabled\)\s*\{[^}]*background:\s*var\(--joy-bg-inset\)\s*;/u,
+  );
+  expect(css).toMatch(
+    /\.monitor-time-btn:disabled\s*\{[^}]*background:\s*var\(--joy-bg-inset\)\s*;[^}]*color:\s*var\(--joy-text-disabled\)\s*;[^}]*opacity:\s*1\s*;/u,
+  );
+});
