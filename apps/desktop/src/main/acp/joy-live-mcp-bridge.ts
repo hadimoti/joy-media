@@ -861,8 +861,9 @@ export async function startJoyLiveMcpBridge(
           typeof rawArgs['durableJobId'] === 'string' && rawArgs['durableJobId'].trim().length > 0
             ? rawArgs['durableJobId'].trim()
             : randomUUID(),
-        ...(typeof rawArgs['approvedRootId'] === 'string'
-          ? { approvedRootId: rawArgs['approvedRootId'] }
+        ...(typeof rawArgs['approvedRootId'] === 'string' &&
+        rawArgs['approvedRootId'].trim().length > 0
+          ? { approvedRootId: rawArgs['approvedRootId'].trim() }
           : {}),
         ...(Array.isArray(rawArgs['opaqueInputAssetRefs'])
           ? {

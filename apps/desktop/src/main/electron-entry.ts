@@ -917,6 +917,57 @@ if (invalidManagedProfile) {
     }
     return undefined;
   };
+  const resolveCatalogImageAsset = (
+    refId: string,
+  ): { readonly path: string; readonly displayName: string } | undefined => {
+    const trimmed = refId.trim();
+    if (!/^joylib-[a-f0-9]{64}$/i.test(trimmed)) return undefined;
+    const normalizedId = trimmed.toLowerCase();
+    const roots = localDatabase.getAssetLibraryDirectories();
+    for (const rootDir of roots) {
+      if (!rootDir || !isSafeLocalPathSyntax(rootDir)) continue;
+      const catalogPath = path.join(rootDir, 'catalog.json');
+      try {
+        if (existsSync(catalogPath) && !lstatSync(catalogPath).isSymbolicLink()) {
+          const parsed = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
+            readonly assets?: readonly Record<string, unknown>[];
+          };
+          if (Array.isArray(parsed.assets)) {
+            const match = parsed.assets.find(
+              (entry) =>
+                typeof entry['id'] === 'string' &&
+                entry['id'].toLowerCase() === normalizedId &&
+                entry['kind'] === 'image',
+            );
+            if (match) {
+              const rel =
+                typeof match['relativePath'] === 'string' && match['relativePath'].trim().length > 0
+                  ? match['relativePath'].trim()
+                  : `images/${normalizedId}`;
+              const guarded = guardProjectAssetCandidate(rootDir, rel);
+              if (guarded) {
+                return {
+                  path: guarded,
+                  displayName:
+                    typeof match['displayName'] === 'string' &&
+                    match['displayName'].trim().length > 0
+                      ? match['displayName'].trim()
+                      : path.basename(guarded),
+                };
+              }
+            }
+          }
+        }
+      } catch {
+        /* ignore unreadable catalog.json */
+      }
+      const fallbackGuarded = guardProjectAssetCandidate(rootDir, `images/${normalizedId}`);
+      if (fallbackGuarded) {
+        return { path: fallbackGuarded, displayName: path.basename(fallbackGuarded) };
+      }
+    }
+    return undefined;
+  };
   const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
     database: localDatabase,
     mcpService: personalMcpService,
@@ -969,6 +1020,15 @@ if (invalidManagedProfile) {
               displayName: projectAsset.displayName,
             };
           }
+          const catalogAsset = resolveCatalogImageAsset(refId);
+          if (catalogAsset) {
+            cacheOpaqueLocalPath(refId, catalogAsset.path);
+            return {
+              id: refId,
+              kind: 'local-file',
+              displayName: catalogAsset.displayName,
+            };
+          }
           return undefined;
         },
         fetch: (url, init) => fetch(url, init),
@@ -995,6 +1055,23 @@ if (invalidManagedProfile) {
     registerImportedAsset: async (input) => {
       const libraryAssetId = `joylib-${input.sha256}`;
       const sizeBytes = existsSync(input.filePath) ? statSync(input.filePath).size : 0;
+      const ext = path.extname(input.filePath).toLowerCase();
+      const mimeType =
+        input.mediaKind === 'video'
+          ? ext === '.webm'
+            ? 'video/webm'
+            : ext === '.mov'
+              ? 'video/quicktime'
+              : ext === '.mkv'
+                ? 'video/x-matroska'
+                : 'video/mp4'
+          : ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : ext === '.gif'
+                ? 'image/gif'
+                : 'image/png';
       localDatabase.localAssets.registerStored(
         {
           id: libraryAssetId,
@@ -1003,6 +1080,7 @@ if (invalidManagedProfile) {
           sha256: input.sha256,
           bytes: sizeBytes,
           descriptor: {
+            mimeType,
             source: 'personal-ai-generation',
             providerId: input.providerId,
             modelId: input.modelId,

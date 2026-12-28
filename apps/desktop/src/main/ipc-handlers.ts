@@ -3425,13 +3425,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         tmpPath = undefined;
         const ref = deps.fileRegistry.registerSelection(filePath, safeLabel);
         return { ok: true, data: { refId: ref.id, label: ref.displayName } };
-      } catch (error) {
+      } catch {
         if (tmpPath) {
           await fs.promises.unlink(tmpPath).catch(() => undefined);
         }
         return {
           ok: false,
-          error: error instanceof Error ? error.message : 'Could not stage monitor frame PNG.',
+          error: 'Could not stage monitor frame PNG.',
         };
       }
     },

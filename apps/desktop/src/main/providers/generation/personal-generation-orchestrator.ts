@@ -471,6 +471,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
         continue;
       }
 
+      assertLocalOnlyAllowed(current.providerId);
       const dl = await adapter.download({
         durableJobId: current.durableJobId,
         accountRefId: current.originalAccountRefId,
@@ -588,6 +589,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           return current;
         }
 
+        assertLocalOnlyAllowed(current.providerId);
         const adapter = getAdapter(current.providerId);
         const pollRes = await adapter.poll({
           durableJobId: current.durableJobId,
@@ -1079,6 +1081,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
     async retryDownload(durableJobId: string): Promise<PersonalGenerationJobPublic> {
       const current = jobsMap.get(durableJobId);
       if (!current) throw new Error('Generation job not found.');
+      assertLocalOnlyAllowed(current.providerId);
       if (!current.providerTaskRef) {
         throw new Error('No provider task reference exists; refusing to regenerate media.');
       }
@@ -1110,6 +1113,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           current.phase === 'downloading' ||
           current.phase === 'importing')
       ) {
+        assertLocalOnlyAllowed(current.providerId);
         return await pollUntilTerminal(durableJobId);
       }
       return current;
