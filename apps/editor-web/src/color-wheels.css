@@ -83,8 +83,8 @@
 }
 
 .cw-master {
+  --joy-range-track-bg: var(--joy-range-track-inset);
   inline-size: 100%;
-  accent-color: var(--joy-accent);
 }
 
 .cw-numbers {

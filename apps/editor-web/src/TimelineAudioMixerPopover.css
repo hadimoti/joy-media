@@ -158,9 +158,9 @@
 }
 
 .timeline-mixer-slider {
+  --joy-range-track-bg: var(--joy-range-track-inset);
   flex: 1 1 auto;
   min-width: 0;
-  accent-color: var(--joy-accent, #ffd568);
   cursor: pointer;
 }
 

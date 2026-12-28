@@ -219,8 +219,8 @@
 }
 
 .chsl-control input[type='range'] {
+  --joy-range-track-bg: var(--joy-range-track-inset);
   width: 100%;
-  accent-color: var(--joy-accent);
 }
 
 .chsl-number {
