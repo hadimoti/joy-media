@@ -36,6 +36,9 @@ const CONNECTED: ByokSessionStatus = {
 const NOT_OFFERED_IN_THIS_PANEL = [
   'generate_media',
   'attach_generated_media',
+  'local_visual_models',
+  'local_visual_generate',
+  'local_visual_status',
   'stock_search',
   'stock_import',
   'qc_report_read',
@@ -196,5 +199,44 @@ describe('AgentPanel: host tools offered to the model', () => {
         (name) => !(NOT_OFFERED_IN_THIS_PANEL as readonly string[]).includes(name),
       ),
     );
+  });
+
+  it('on the observation path offers local_visual_* exactly once without duplicates when localVisualAdapter is wired', async () => {
+    const { client, captured } = recordingClient();
+    const project = buildReferenceSpikeProject();
+    const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
+    const localVisualAdapter = {
+      listLocalVisualModels: vi.fn(),
+      generateLocalVisual: vi.fn(),
+      getLocalVisualStatus: vi.fn(),
+    } as never;
+    renderInto(
+      <AgentPanel
+        project={project}
+        selectedClipIds={[]}
+        playheadUs={0}
+        agentContext={buildEditorContext(project)}
+        onUndo={() => undefined}
+        session={session}
+        settings={DEFAULT_AGENT_POLICY}
+        storage={memoryStorage() as never}
+        joyAgentEngineClient={client}
+        observationAdapterFactory={observationFactory()}
+        localVisualAdapter={localVisualAdapter}
+        creativeBriefOptedIn
+        creativeBriefRunner={() => new Promise(() => undefined)}
+        onOpenSettings={() => undefined}
+      />,
+    );
+
+    typeIntoComposer(MEDIA_PROMPT);
+    act(() => sendButton().click());
+    await vi.waitFor(() => expect(captured.called).toBe(true));
+
+    const offered = captured.host?.allowedToolNames ?? [];
+    expect(offered).toContain('local_visual_models');
+    expect(offered).toContain('local_visual_generate');
+    expect(offered).toContain('local_visual_status');
+    expect(new Set(offered).size).toBe(offered.length);
   });
 });
