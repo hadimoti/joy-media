@@ -1246,6 +1246,10 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
       'Make the selected clip two seconds shorter',
       'این کلیپ رو ۲ ثانیه کوتاه کن',
       'Explain this code.',
+      'Give me a short answer.',
+      'Explain CSS transitions and the HTML title tag.',
+      'Trim the 3D scene by two seconds.',
+      'Inspect the clip called "Sound design".',
       'Inspect this clip',
       'این کلیپ را بررسی کن',
     ]) {
@@ -1256,6 +1260,44 @@ describe('JoyAcpBridge + vendored OpenFilm ACP harness (WP-1.2)', () => {
     const withHeader = buildAcpPerTurnSkillBlock('Add a title card', { hasLiveHeader: true });
     expect(withHeader).toContain('Batch multi-step timeline edits into ONE joy_edit');
     expect(withHeader).not.toContain('Use joy_project_inspect before editing.');
+  });
+
+  it('selects only the relevant craft checks, including on localized and quoted requests', () => {
+    const sound = buildAcpPerTurnSkillBlock('Sync the SFX to the latch.');
+    expect(sound).toContain('audible attack');
+    expect(sound).toBe(buildAcpPerTurnSkillBlock('افکت صوتی اضافه کن'));
+    expect(sound).not.toContain('glyph');
+    const title = buildAcpPerTurnSkillBlock('Add the title “Sound design for a 3D scene”.');
+    expect(title).toContain('glyph');
+    expect(title).not.toContain('audible attack');
+    expect(title).not.toContain('3D staging:');
+    expect(title).not.toContain('Sound design for');
+    expect(buildAcpPerTurnSkillBlock('Fix the wipe transition.')).toContain('junction');
+    expect(buildAcpPerTurnSkillBlock('Tighten the speech.')).toContain('negations');
+    expect(buildAcpPerTurnSkillBlock('Plan a vertical reel.')).toContain('muted');
+    expect(buildAcpPerTurnSkillBlock('Choose a 3D camera.')).toContain('silhouette');
+  });
+
+  it('keeps mixed guidance bounded, including language constraints, and respects planning only', () => {
+    const brief = buildAcpPerTurnSkillBlock('Creative brief only for a 3D product reveal.');
+    expect(brief).toContain('proof');
+    expect(brief).toContain('silhouette');
+    expect(brief).not.toContain('joy_edit');
+    expect(buildAcpPerTurnSkillBlock('Add music. Do not edit the title.')).toContain('joy_edit');
+    expect(buildAcpPerTurnSkillBlock('Script-only for a reel with captions.')).not.toContain(
+      'joy_edit',
+    );
+    const mixed = buildAcpPerTurnSkillBlock(
+      'Add Persian titles, a transition, sound design and a 3D scene to this reel.',
+    );
+    expect(mixed).toContain('Persian/RTL (opt-in)');
+    expect(mixed).toContain('3D staging:');
+    expect(mixed).toContain('glyph');
+    expect(mixed).not.toContain('audible attack');
+    expect(Buffer.byteLength(mixed!, 'utf8')).toBeLessThanOrEqual(1024);
+    expect(buildAcpPerTurnSkillBlock('Add a title. Do not translate into Persian.')).not.toContain(
+      'Persian/RTL (opt-in)',
+    );
   });
 
   it('S2, S3, S5, S6 & S8: coalesces rapid streamed tokens, reuses warm persistent Qwen ACP (with CliStream fallback), caches listAgents SWR, injects compact live header, and auto-approves in 0 ms', async () => {
@@ -1464,7 +1506,7 @@ rl.on('line', (line) => {
         requestId: 'req-s6-3',
         conversationId: 'conv-warm-qwen',
         agentId: 'qwen',
-        promptText: 'next step',
+        promptText: 'Add sound design for the latch.',
       },
       { publishStreamEvent: () => {} },
     );
@@ -1479,6 +1521,10 @@ rl.on('line', (line) => {
     expect(loggedPrompts[0]).toContain('revision=rev-1');
     expect(loggedPrompts[1]).not.toContain('[JOY Live Project Header]');
     expect(loggedPrompts[2]).toContain('revision=rev-2');
+    expect(loggedPrompts[2]).toContain('audible attack');
+    expect(loggedPrompts[2]).toContain('Add sound design for the latch.');
+    expect(loggedPrompts[2]).not.toContain('Use joy_project_inspect before editing.');
+    expect(loggedPrompts[1]).not.toContain('JOY Creative Skill Context');
 
     // S3 fallback test: when warm persistent Qwen ACP fails to start, transparently falls back to CliStreamSession
     const failAcpScript = join(dir, 'fail-acp.mjs');

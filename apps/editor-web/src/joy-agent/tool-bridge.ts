@@ -108,42 +108,42 @@ const JOY_CODE_SKILL_GUIDES = [
     name: 'Speech Subtitles',
     description: 'Speech subtitles, transcript corrections, and cue timing.',
     guidance:
-      'Resolve the selected clip, language, transcript, and cue range. Preserve reviewed words and punctuation. Edit identified existing segments with caption.setSegmentText or caption.setSegmentTiming only when advertised; use the editor Captions workflow for transcription or new-cue creation. Query presets for caption style IDs.',
+      'Resolve the selected clip, language, transcript and cue range. Preserve reviewed words, negations, units and punctuation. Edit existing segments with caption.setSegmentText or caption.setSegmentTiming only when advertised. Use the Captions workflow for transcription or new cues. Check neighboring speech boundaries.',
   },
   {
     id: 'joy-code-caption-styling',
     name: 'Caption Styling',
     description: 'Readable caption styling for general, RTL, portrait, or word-timed captions.',
     guidance:
-      'Preserve caption text, cue timing, and burn-in. Choose joy-clean for general dialogue, joy-rtl-classic for Persian or Arabic, or joy-karaoke-pop only with reliable word timing and requested emphasis. Use caption.setTemplate only when advertised. Query presets for current IDs and runnable status; inspect a long cue and busy frame in preview.',
+      'Preserve caption text, cue timing and burn-in. Check live presets for joy-clean, joy-rtl-classic for Persian or Arabic, or joy-karaoke-pop for requested emphasis with reliable word timing. Use caption.setTemplate only when advertised. Inspect the longest cue and lowest contrast at delivery size.',
   },
   {
     id: 'joy-code-titles-and-lower-thirds',
     name: 'Titles and Lower Thirds',
     description: 'Openers, titles, quotes, speaker IDs, lower thirds, and end slates.',
     guidance:
-      'Use clean-title or rtl-editorial-title for an opener, and name-role or rtl-name-role for a lower third. Preserve exact supplied copy and interval. Use text.insertTemplate for new text or text.setContent/text.setTemplate for a resolved existing object only when advertised. joy.product-card is a content-template reference, not a text.insertTemplate ID. Query library with category-icon, category-ui, or category-background before cloud stock when pairing badges or backdrops. Preview copy, placement, and caption clearance.',
+      'Check available presets for clean-title or rtl-editorial-title and name-role or rtl-name-role. Preserve supplied copy and interval. Use text.insertTemplate for new text or text.setContent/text.setTemplate for resolved objects only when advertised. joy.product-card is a content reference. Check glyphs and caption clearance through exit. Search local category-icon, category-ui or category-background before stock.',
   },
   {
     id: 'joy-code-cuts-and-motion',
     name: 'Cuts and Motion',
     description: 'Scoped rough cuts, transitions at real junctions, and bounded object motion.',
     guidance:
-      'Use build-rough-cut when available. Resolve adjacent clip IDs, the real junction, project frame rate, and clip handles before transition.addAtJunction. Use only the transition ID/operation pair marked runnable in presets; joy:dipToBlack is currently editor-only. Use motion.setKeyframe only for supported bindings, query library with category-sfx or category-music for transition hits before cloud stock, and inspect the junction or motion bounds in preview.',
+      'Use build-rough-cut when available. Resolve adjacent clips, junction, rate and handles before transition.addAtJunction. Use only runnable preset pairs and supported motion.setKeyframe bindings. Check a moving edge across both sides of the cut. For hits, check category-sfx or category-music locally first, then sync the audible attack.',
   },
   {
     id: 'joy-code-look-and-effects',
     name: 'Look and Effects',
     description: 'Living Looks, filters, text backdrops, and visual effects.',
     guidance:
-      'Read looks for compatible Living Looks and existing instances; use look_apply only when the separate tool is exposed and the target satisfies its constraints. Read presets for effect-preset IDs and status. Ordinary filter/effect presets are editor-only because Joy Code has no apply operation. Query library with category-texture, category-effects, or category-background for overlays and backdrops before cloud stock. Present unmatched designer targets as suggestions.',
+      'Check looks for compatible Living Looks and existing instances. Use look_apply only when exposed and eligible. Check presets for status. Ordinary effects are editor-only. Compare highlight and shadow detail at the same time and crop. Search local category-texture, category-effects or category-background before stock. Keep unmatched targets advisory.',
   },
   {
     id: 'joy-code-format-and-delivery',
     name: 'Format and Delivery',
     description: 'Destination formats, crop planning, caption safe areas, and export checks.',
     guidance:
-      'Recommend a native export preset by ID and use the export UI for delivery. Prepare a crop only when the host exposes that operation. Use verify-deliverable only when the recipe runtime reports it available and an encoded artifact can be read. Report preview evidence separately from decoded-export checks.',
+      'Recommend an export preset by ID and use the export UI. Crop only through a supported operation. Check a requested cover at full frame and target crop. Use verify-deliverable only when available with a readable artifact. Distinguish preview, decoded frames, playback and listening.',
   },
   {
     id: 'joy-code-asset-discovery',
@@ -151,7 +151,7 @@ const JOY_CODE_SKILL_GUIDES = [
     description:
       'Local offline Asset Library search, category tags, pack cohesion, and license checks before cloud stock.',
     guidance:
-      'Read assets first for items already imported in the project (runnable with timeline.insertExistingAsset). Then query the local offline library domain with keywords, kind (audio, image, video), or category-* tags (category-sfx, category-ambience, category-music + mood, category-voice, category-icon, category-ui, category-sprite, category-background, category-illustration, category-photo, category-texture, category-effects, category-clips) BEFORE calling stock_search. Match orientation and durationUs, prefer cohesive pack tags, recommend exact library displayName/id for Assets-panel import without fabricating paths or import ops, note 3D GLBs/HDRIs/PBR/LUTs live in Assets/3D/Look workflows, and flag CC BY attribution or Sonniss GDC no-AI-training/no-redistribution rules.',
+      'Check imported assets first for timeline.insertExistingAsset. Before stock_search query the local library by keyword, kind (audio, image, video) or tags (category-sfx, category-ambience, category-music, category-voice, category-icon, category-ui, category-sprite, category-background, category-illustration, category-photo, category-texture, category-effects, category-clips). Check durationUs, crop, style, CC BY attribution and Sonniss restrictions on training and redistribution. Recommend exact library displayName/id for Assets-panel import. Use Assets/3D/Look workflows for GLBs, HDRIs, PBR and LUTs. Never invent paths or import operations. Respect offline-only requests.',
   },
 ] as const;
 const LOOK_INSTANCE_ID_PATTERN = /^look-[A-Za-z0-9][A-Za-z0-9-]{7,64}$/;
@@ -1598,7 +1598,10 @@ function pageForContext(
       const canonicalBodyId = resolveCreativeSkillBodyId(query);
       if (canonicalBodyId !== undefined) {
         const body = getCreativeSkillBody(canonicalBodyId);
-        const legacyGuide = JOY_CODE_SKILL_GUIDES.find((g) => g.id === query);
+        // The resolver already validated the version. Preserve the alias-specific
+        // instructions for both bare and versioned lookups.
+        const guideId = query.split('@', 1)[0];
+        const legacyGuide = JOY_CODE_SKILL_GUIDES.find((g) => g.id === guideId);
         if (body !== undefined) {
           const rendered = renderSkillBodyForBudget(body.id, 'standard') ?? body.compactCard;
           const record: HostRpcJson = {

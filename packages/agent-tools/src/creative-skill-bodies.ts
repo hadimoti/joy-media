@@ -1,7 +1,7 @@
 import { JOY_CODE_OPERATION_KINDS, type JoyCodeOperationKind } from './joy-code-plan.js';
 
 export const CREATIVE_SKILL_BODIES_VERSION = 1 as const;
-export const CREATIVE_SKILL_BODIES_REVIEW_DATE = '2026-12-22' as const;
+export const CREATIVE_SKILL_BODIES_REVIEW_DATE = '2026-12-28' as const;
 export const CREATIVE_SKILL_COMPACT_CARD_MAX_BYTES = 380 as const;
 
 export const CREATIVE_SKILL_BODY_IDS = [
@@ -150,7 +150,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     reviewDate: CREATIVE_SKILL_BODIES_REVIEW_DATE,
     title: 'Creative Direction & Brand Intake',
     purpose:
-      'Establish audience, single visible change, palette, hierarchy, and local asset cohesion from supplied project materials before staging edits.',
+      'Tie one visible change to a real shot and a specific audience, using the supplied brand and destination framing.',
     activationConditions: [
       'Open-ended film, promo, or campaign request without a locked shot direction.',
       'User asks for visual direction, Look cohesion, or local asset selection before editing.',
@@ -167,10 +167,10 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Existing validated Creative Brief or user-supplied protected copy and brand tokens.',
     ],
     compactCard:
-      'Derive palette, tone, and typography from supplied project assets first. Define one audience, one visible change, and one proof asset before editing. Label inferred defaults separately from supplied facts. Search local offline assets before cloud stock. Default new design to English unless another target language is requested.',
+      'Name the audience, one visible change and the proof shot in the supplied media. Give each shot a subject, action and visible result. Keep briefs advisory. Separate locked copy and brand facts from inferred choices. Check imported assets, then local packs before stock. Default new copy to English unless another language is requested.',
     techniques: [
       'Extract brand color, typography, and visual density from supplied logos, footage, and active Living Looks instead of inventing an unrelated theme.',
-      'State one observable change the viewer must understand by the end of the piece and tie it to a real proof asset in the project.',
+      'For each beat, pair a subject and action with a visible result and a source ID or time. At the proof beat, check whether the viewer can identify the change with labels covered.',
       'Separate supplied constraints (protected copy, brand colors, locked shots) from inferred defaults so users can approve or override assumptions cleanly.',
       'Query already imported project assets first, then the local offline Asset Library by category and cohesive pack tags, checking attribution or license rules before cloud stock.',
       'Keep new creative direction in English by default; apply Persian or bilingual rules only when explicitly requested for the deliverable or already present in the targeted track.',
@@ -198,7 +198,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     ],
     recovery: [
       'If no brand guide is supplied, derive a neutral palette from the dominant subject footage and mark every inferred choice for user approval.',
-      'If the required proof shot is missing from project assets, stop at an advisory brief and ask for the missing clip instead of fabricating one.',
+      'If the intended proof is absent, mark it missing. Offer a shot the footage supports or specify the missing view. A planned shot is not observed evidence.',
     ],
     supportedOperations: [],
     evaluationMethod:
@@ -270,7 +270,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     reviewDate: CREATIVE_SKILL_BODIES_REVIEW_DATE,
     title: 'Short-Form Vertical Proof Craft',
     purpose:
-      'Structure Reels, Shorts, and TikTok edits around first-frame clarity, proof-led openings, motivated rhythm shifts, and a readable final hold.',
+      'Show the subject at the opening and let the viewer see what changed during a muted pass at the requested runtime.',
     activationConditions: [
       'Assembling or refining a 9:16 short-form vertical video, launch reel, or social proof clip.',
       'Choosing between competing opening shots or tightening pacing for handheld mobile viewing.',
@@ -286,18 +286,19 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Destination export preset and overlay safe-area constraints.',
     ],
     compactCard:
-      'Make frame 0 legible with zero logo bumper. Pick one opening the footage proves and tie it to a dedicated proof frame. Vary pacing by meaning, not forced fast cuts. Match subject position across cuts, time reveals to a clean sound cue, and hold the final result for reading. Must pass muted viewing; never promise virality.',
+      'Check the opening, change and final hold muted at phone size. Make frame 0 purposeful. Follow visible action across cuts and vary pace by meaning. Let the result read before the cut and protect the audio tail. Check requested covers in the full frame and target crop. Distinguish preview from decoded export. Never promise reach.',
     techniques: [
-      'Establish the subject and visual question on frame 0 without a title card or logo bumper.',
+      'Put the subject or question in the opening frame. If a brand opener is required, work it into that image where possible.',
       'Choose one proof-led opening supported by real footage—curiosity peek, immediate cause-and-effect comparison, or tactile process—and commit to it cleanly.',
-      'Pace cuts around comprehension and pattern shifts instead of enforcing an arbitrary cut-per-second frequency; hold still whenever the viewer must compare states.',
+      'Give comparisons time to register. Change pace when the action, question or point of view changes.',
       'Use match cuts on subject position, hand motion, or a recurring anchor (such as a registration mark) so real action carries transitions instead of decorative wipes.',
-      'Time visual reveals to a clean physical or musical cue and keep a motionless final hold long enough to read the proof and optional caption.',
-      'Run a muted-viewing check: a viewer watching without audio must still identify what changed.',
+      'Time reveals to a physical action or sound cue. Keep the closing result readable through any continued motion or a requested loop seam.',
+      'Play once muted at delivery size and speed. Check that the viewer can follow the change without narration or a freeze-frame.',
+      'For a requested cover, choose a clean pose outside a transition. Check both the full canvas and destination crop. Measure any specified subject fill from visible subject bounds, excluding shadows and glow.',
       'Leave the closing audio tail intact and never claim guaranteed reach, algorithm boosts, or virality.',
     ],
     decisionCriteria: [
-      'Can a first-time viewer explain what happened after one muted 15-second pass?',
+      'Can a first-time viewer explain the change after one muted pass at the requested runtime?',
       'Does the opening promise match a concrete, unobstructed proof frame near the end?',
       'Are all cuts motivated by visual progression or sound rather than mechanical fast-cutting?',
     ],
@@ -331,7 +332,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'transition.addAtJunction',
     ],
     evaluationMethod:
-      'Review frame 0, every cut seam (outgoing and incoming frames), fastest motion, proof frame, and final frame in preview and decoded export; confirm muted-viewing clarity and intact audio tail.',
+      'Check frame 0, both sides of each cut, fastest motion, proof and final frame. Report preview and decoded export separately, including muted clarity and any audio tail. Name unchecked items if only a plan or stills exist.',
   },
   {
     id: 'professional-editing',
@@ -409,7 +410,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     reviewDate: CREATIVE_SKILL_BODIES_REVIEW_DATE,
     title: 'Motion Graphics, Continuity & Data Animation',
     purpose:
-      'Design purposeful animation with clean easing, anticipation, stagger, kinetic phrasing, source-tagged diagrams, and readable resting holds.',
+      'Follow one visual anchor through the junction and verify readable holds at playback speed.',
     activationConditions: [
       'Adding bounded keyframes, transitions at real clip junctions, kinetic title reveals, or animated data/diagram callouts.',
       'Polishing motion continuity or fixing stiff, overlapping, or unreadable animated overlays.',
@@ -425,14 +426,15 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Fastest-motion midpoint and final settled frame screenshots.',
     ],
     compactCard:
-      'Move elements only to clarify hierarchy or state change. Use clean easing, subtle anticipation/follow-through, and ordered stagger. Continue motion across cuts when the thought continues; pause or reverse only on a story turn. Tag diagram values with units and sources, and hold settled poses for reading.',
+      'Track a visible edge through each junction at playback speed, then step both sides for jumps. Match direction and speed unless the story turns. Ease by weight, stagger in reading order and hold for comprehension. Use a straight cut if handles are short. Tie diagram values to real units, baselines and sources.',
     techniques: [
       'Give every animated property a clear communication job—guiding attention, showing causality, or separating hierarchy—instead of constant restless motion.',
       'Shape velocity with deliberate easing: decelerate smoothly into resting poses, apply subtle anticipation and follow-through proportional to weight, and reserve linear motion for steady mechanical travel.',
       'Stagger multi-element entries in reading order with slight overlap so layers feel unified without colliding.',
       'Animate kinetic typography at the phrase or mask level so words remain effortlessly readable in motion.',
       'For diagrams and data graphics, lock aligned comparison baselines, bind units to values, tag every number with its real source, and label illustrative graphics clearly.',
-      'Continue subject direction and velocity across cuts when an idea carries forward; use an intentional stop or directional reversal only when the narrative pivots.',
+      'Match a visible edge, gaze or gesture across a cut. Match screen direction and speed while the action continues. Use a reversal to mark a change in meaning.',
+      'Play the junction at speed, then step the last clear outgoing frame, peak overlap if any and first clear incoming frame. Look for a one-frame gap, double image, clipped word or unexplained jump.',
       'Reserve explicit resting and reading hold frames after motion settles; fall back to a clean hard cut if handles or runnable transition presets are unavailable.',
     ],
     decisionCriteria: [
@@ -456,7 +458,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     ],
     recovery: [
       'If a requested transition ID is editor-only or clip handles are insufficient, fall back to a clean hard cut and report the exact preset limitation.',
-      'If bounded keyframe or mask animation cannot express a complex reveal cleanly, use a static placement with a generous reading hold.',
+      'If two motions compete, let the first settle before the second starts. Simplify the reveal or hold a static pose if supported controls cannot keep the phrase readable.',
     ],
     supportedOperations: [
       'motion.setKeyframe',
@@ -475,7 +477,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     reviewDate: CREATIVE_SKILL_BODIES_REVIEW_DATE,
     title: 'Sound Design, Rhythm & Honest Audio Checks',
     purpose:
-      'Protect dialogue intelligibility, place one memorable action-aligned SFX with breathing room, shape J/L-cuts, and report measured levels separately from human listening.',
+      'Protect speech and align the audible attack of each sync cue to the visible action, then check the tail.',
     activationConditions: [
       'Planning or placing sound effects, music beds, ambience continuity, or audio lead/trail cuts (J-cuts and L-cuts).',
       'Reviewing audio timing, voice clarity, or audio-mix capability availability.',
@@ -491,11 +493,11 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Explicit distinction between measured signal checks and human listening review.',
     ],
     compactCard:
-      'Keep dialogue intelligible first. Pick one memorable SFX tied to physical action and leave brief pre-impact breathing room. Sync music shifts to verified beats, keep ambient room tone steady across cuts, and use J/L-cuts to bridge seams. Report measured peaks separately from human listening and never fake missing mix controls.',
+      'Protect speech and sync the audible attack to the visible event after accounting for source lead-in. Leave space before impact and keep the tail. Follow verified beats, bridge cuts with room tone or J/L-cuts. Separate measured levels from listening. If mix controls are absent, preserve source audio and report limits.',
     techniques: [
       'Prioritize spoken clarity above music and effects; keep background music tucked beneath speech and protect opening/closing consonants at edits.',
       'Choose a single memorable sound tied directly to the key physical event (paper peel, waveform click, mechanical hinge latch) and create brief quiet breathing room right before impact.',
-      'Align visual cuts and reveals to real musical phrasing or verified physical onsets rather than stacking repetitive stock swooshes.',
+      'For a sync cue, locate the first audible attack in the used source range. At normal speed, subtract its lead-in from the target timeline time. Check available handles and the full decay.',
       'Maintain continuous ambient room tone across dialogue cuts so edits never drop into unnatural dead silence.',
       'Use J-cuts (incoming audio leads the picture) to pull viewers smoothly into the next shot, and L-cuts (outgoing audio trails over the new picture) to connect cause and reaction.',
       'Keep measured audio metrics (peaks, clipping, silence gaps, sync offsets) strictly separate from human listening judgment (taste, natural timing, emotional balance).',
@@ -509,7 +511,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     example: {
       scenario: 'Scoring a 6-second 3D folding-lamp reveal and a 15-second pause-trim demo.',
       choice:
-        'Use one quiet mechanical click right as the lamp shade latches into place (frame 119) and one subtle cut cue on the timeline trim, keeping the rest clear for speech and natural room tone.',
+        'For latch contact at frame 119, a normal-speed click with three frames of lead-in starts at frame 116 at the same rate. Align its attack to contact, preserve the tail and leave room for speech.',
       proofCheck:
         'Verify sound onset aligns with the exact visual latch frame, confirm closing audio tail is not truncated, and record human headphone listening separately from meter checks.',
       referenceExampleId: 'folding-lamp-3d-6s',
@@ -522,7 +524,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     ],
     recovery: [
       'If no audio-mix adapter is mounted, keep source audio intact, limit proposals to supported asset placement/trim operations, and report manual mix adjustments clearly.',
-      'If a sound cue competes with speech, shift the cue into a natural pause or reduce clutter to a single physical onset.',
+      'If a cue masks speech, reduce clutter or choose a quieter source. If onset or playback cannot be checked, report the intended sync point and mark audition pending.',
     ],
     supportedOperations: [
       'timeline.insertExistingAsset',
@@ -540,7 +542,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     reviewDate: CREATIVE_SKILL_BODIES_REVIEW_DATE,
     title: 'Typography, Safe Areas & Visual Hierarchy',
     purpose:
-      'Design legible titles, lower thirds, captions, and product labels with strong optical hierarchy, verified safe areas, clean contrast, and curated local JOY fonts.',
+      'Check the actual glyph edges over moving footage at the destination size, including the worst contrast frame and exit.',
     activationConditions: [
       'Creating or styling titles, lower thirds, end slates, product labels, or caption templates.',
       'Checking 9:16 or 16:9 safe zones, phone-scale legibility, contrast, or font selection.',
@@ -556,12 +558,13 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Clearance checks against faces, focal subjects, and competing caption tracks.',
     ],
     compactCard:
-      'Build one clear optical hierarchy per frame. Keep titles and captions inside 9:16 or 16:9 safe areas and clear of faces. Verify phone-scale legibility and contrast over busy footage; shorten copy or extend hold before shrinking type. Use runnable JOY templates and curated local fonts without dumping full font catalogs.',
+      'Check glyph edges at phone size on the busiest frame and through exit. Protect approved copy, timing and burn-in. Keep hierarchy clear of faces, proof and destination overlays. Move or reflow whole phrases before shrinking type. Use verified local fonts and runnable JOY templates. Flag unverified crops.',
     techniques: [
       'Establish unmistakable optical hierarchy (primary message, secondary label, quiet caption) using scale, weight, and negative space so viewers scan in one glance.',
       'Respect 9:16 and 16:9 safe areas; when platform overlay masks are unverified or dated, use conservative inner margins and flag manual overlay inspection.',
       'Test legibility at handheld phone scale: keep captions to one or two balanced lines, break around whole phrases, and shorten new copy or lengthen the hold before shrinking font size.',
-      'Ensure reliable contrast against moving footage by placing text in negative space or pairing it with an unobtrusive backdrop/scrim rather than over high-detail subjects or faces.',
+      'Inspect actual glyphs including tall marks and descenders at first full read, lowest contrast and last readable frame. A centered layout box alone cannot prove optical alignment.',
+      'Keep the proof area clear. If a highlight crosses a line, move the text to quiet space or use a restrained backdrop. On a rotating surface, finish the phrase before it turns edge-on.',
       'Use runnable JOY templates (`clean-title`, `name-role`, `joy-clean`, and `rtl-editorial-title`, `rtl-name-role`, `rtl-quote-focus`, `joy-rtl-classic` when Persian/RTL is requested); never pass non-runnable content-template IDs like `joy.product-card` to `text.insertTemplate`.',
       'Select from curated local JOY font families appropriate to the script (such as Vazirmatn Variable, Noto Sans Arabic, or Noto Naskh Arabic when Arabic/Persian script is present) without dumping entire font catalogs into context.',
       'Leave project-wide `caption.setBurnIn` untouched unless the user explicitly requested a burn-in delivery change.',
@@ -587,7 +590,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Dumping the full installed font list into model context or toggling global caption burn-in during a single-track style edit.',
     ],
     recovery: [
-      'If a styled template collides with the subject, relocate the block into verified negative space or switch to a cleaner runnable lower-third template.',
+      'If text collides, reflow at phrase boundaries or move the block within safe space. Keep approved words, cue times and burn-in intact unless explicitly asked to change them.',
       'If a requested font weight is missing in the renderer, fall back to a verified installed JOY family and inspect the rendered crop.',
     ],
     supportedOperations: [
@@ -733,7 +736,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
     reviewDate: CREATIVE_SKILL_BODIES_REVIEW_DATE,
     title: '3D Scene Staging, Takes & Mechanical Direction',
     purpose:
-      'Direct saved 3D scenes using verified hierarchy, real-world scale, saved cameras, articulated takes, accurate playbackMode timing, base grounding, and shared-scene instance protection.',
+      'Inspect saved scene facts and choose a camera that makes the defining silhouette or mechanism clear without labels.',
     activationConditions: [
       'Placing, framing, or reviewing a saved 3D scene, GLB product reveal, or preset 3D insert on the timeline.',
       'Selecting saved cameras, animation takes, or `clamp`/`hold`/`loop` playback timing for a 3D clip.',
@@ -749,10 +752,11 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Viewport and decoded export comparison checking base grounding, hinge pins, materials, and occlusion.',
     ],
     compactCard:
-      'Inspect saved 3D hierarchy, real scale, cameras, takes, and shared clip usages first. Pick a saved camera showing the mechanism and clear label space. Use clamp to finish and hold final pose, hold to freeze start, loop only for seamless periodic takes. Check base grounding, lighting, and occlusion; never fake 3D with flat warps or invent rigging ops.',
+      'Inspect hierarchy, scale, cameras, takes and shared uses, then check the silhouette without labels. Keep the defining feature clear at the tightest crop. Use clamp to finish and hold, hold to freeze start, loop for seamless repeats. Check pivots, grounding and occlusion. Use saved views, never flat warps or invented rigging.',
     techniques: [
       'Inspect the real saved 3D scene hierarchy, real-world extents, parent pivots, saved camera IDs, focal length/FOV, animation track IDs, and durations before proposing placement.',
-      'Select a saved camera (such as a side three-quarter view) that exposes articulated hinges and leaves clear negative space for any requested label; avoid arbitrary unmotivated orbits.',
+      'Identify the contour or working part that makes this subject recognizable. Choose a saved view that separates it from the background and leaves space for requested copy. Motivate a camera move by what it reveals.',
+      'At the reveal, tightest crop and peak overlap, check the silhouette without relying on labels. A rim highlight around a featureless face cannot explain a mechanism. A detail shot needs a recognizable landmark.',
       'Match `playbackMode` deliberately to clip vs take duration: `clamp` plays the take to completion and holds the final pose, `hold` freezes the starting pose at `sourceInUs`, and `loop` repeats periodically (valid only when wrap pose and velocity match cleanly).',
       'Verify physical grounding and articulated motion directly: confirm the fixed base stays planted (for rigid fixtures, target world-space base drift <= 0.1% of assembly height) and check hinge pins and tip clearance at fastest motion.',
       'Verify lighting and material contrast keep overlapping parts readable (e.g., matte shade vs darker body and legible pivot highlight) without decorative effects hiding the mechanism.',
@@ -771,7 +775,7 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       choice:
         'Use `scene.placeScene` with `sceneId: "lamp"`, saved camera `cam-side`, take `anim-0`, and `playbackMode: "clamp"` so the lamp unfolds over frames 0-119 and settles motionless across frames 120-179.',
       proofCheck:
-        'Verify frames 0, 11, 12, 47, 48, 72, 95, 96, 119, 120, 150, and 179 in viewport and decoded output, confirming base contact, hinge clearance, and identical 4s hold pose at frames 120 and 179.',
+        'Verify frames 0, 11, 12, 47, 48, 72, 95, 96, 119, 120, 150, and 179 in viewport and decoded output. Confirm base contact, hinge clearance and the same end pose at frames 120 and 179.',
       referenceExampleId: 'folding-lamp-3d-6s',
     },
     commonMistakes: [
@@ -782,7 +786,8 @@ export const CREATIVE_SKILL_BODIES: readonly CreativeSkillBody[] = [
       'Inventing unsupported rigging, sculpting, or arbitrary file-import operations not exposed by the host.',
     ],
     recovery: [
-      'If no suitable authored take or saved camera exists, return `missing` or offer a clearly labeled static placement rather than faking hinge motion with 2D warps.',
+      'If the outline collapses or a joint disappears, compare another saved angle at the same pose. For a lamp, keep the shade edge clear of the hinge. Recheck the intended crop before accepting it.',
+      'If the view or take is missing, report the limitation or offer a labeled static placement. If only bounds are available, leave visual verification pending.',
       'If a scene is shared across locked clips, select an existing saved camera on the target placement or clone via a supported transaction before changing lights.',
     ],
     supportedOperations: [

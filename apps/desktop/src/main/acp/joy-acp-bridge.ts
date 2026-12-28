@@ -471,14 +471,46 @@ export function getDefaultRemoteCapability(agentId: AcpAgentId): AcpAgentRemoteC
   };
 }
 
-const ACP_CREATIVE_PROMPT_RE =
-  /(?:\b(?:reel|reels|short|shorts|tiktok|vertical|9:16|creative\s+brief|storyboard|3d\s+scene|3d\s+reveal|3d\s+product|saved\s+scene|glb|gltf|folding\s+lamp|playbackmode|cam-side|animation\s+take|keyframes?|motion\s+graphics?|transitions?|dissolve|wipe|fade\s+(?:in|out|to)|titles?|headlines?|lower[\s-]?thirds?|end\s+slate|subtitles?|captions?|typography|sound\s+design|sfx|ambience|voiceover|audio\s+mix|duck(?:ing)?)\b|ریلز|شورت|زیرنویس|کپشن|تیتر|عنوان|موشن|کی‌فریم|کی\s*فریم|ترنزیشن|صداگذاری|افکت\s*صوتی|سه‌بعدی|سه\s*بعدی|بریف\s*خلاقانه)/iu;
+// Static advice only. Specific tasks take precedence over a general format hint.
+// Keep this independent of tool grants, the session prompt and model selection.
+const ACP_CRAFT_HINTS = [
+  [
+    /\b(?:creative\s+(?:brief|direction)|project\s+brief|storyboard)\b|بریف\s*خلاقانه|طرح\s*اولیه/iu,
+    'Brief: identify audience, one visible change and its proof shot. Separate supplied facts from assumptions. Mark missing footage and unverified checks.',
+  ],
+  [
+    /\b(?:3d\s+(?:scene|reveal|product|camera|model|object|animation|reel|shot|title)|saved\s+scene|glb|gltf|folding\s+lamp|playbackmode|cam-side|animation\s+take)\b|سه\s*بعدی/iu,
+    '3D staging: inspect saved hierarchy, cameras, takes and shared uses. Check silhouette and pivots at the tightest crop without labels. Use playbackMode "clamp" to finish and hold ("hold" freezes start, "loop" repeats). Avoid flat warps.',
+  ],
+  [
+    /\b(?:titles?|headlines?|lower[\s-]?thirds?|end\s+slate|subtitles?|captions?|typography|kinetic\s+type)\b|زیرنویس|کپشن|تیتر|عنوان|تایپوگرافی/iu,
+    'Type: preserve locked words and timing. Check glyph edges, contrast and subject clearance in the target crop through exit. Reflow whole phrases before shrinking.',
+  ],
+  [
+    /\b(?:sound\s+(?:design|effects?)|sfx|ambience|room\s+tone|audio\s+mix|duck(?:ing)?|music|soundtrack|foley|[jl]-cuts?)\b|صداگذاری|افکت\s*صوتی|میکس\s*صدا|موسیقی/iu,
+    'Sound: follow verified beats. Sync the audible attack to contact, compensating for lead-in. Protect speech and the tail. Report measured levels and listening separately.',
+  ],
+  [
+    /\b(?:keyframes?|motion\s+graphics?|transitions?|dissolve|wipe|fade\s+(?:in|out|to)|kinetic\s+type)\b|موشن|کی\s*فریم|ترنزیشن|فید/iu,
+    'Motion: track a visible edge across the junction. Play at speed, then step entry, peak overlap and exit. Check handles, clipped words and one-frame jumps.',
+  ],
+  [
+    /\b(?:rough\s+cut|tighten\s+(?:the\s+)?speech|remove\s+silence|talking[\s-]head|pause\s+trim)\b|تدوین\s*اولیه|حذف\s*مکث/iu,
+    'Speech: preserve negations, qualifiers and meaningful pauses. Check source intervals and listen across both sides of each join for lost syllables.',
+  ],
+  [
+    /\b(?:voiceover|opening\s+(?:line|hook)|video\s+script|storytelling|copywriting)\b|نریشن|سناریو|قلاب/iu,
+    'Writing: tie the opening line to a payoff in the footage. Keep claims sourced and read the words against the available shot time.',
+  ],
+  [
+    /\b(?:reels?|shorts|short[- ](?:form|video|film|clip)|(?:youtube|a|the|this) short(?=$|[.!?,])|tiktok|vertical (?:video|edit|promo|ad|format)|9:16)\b|ریلز|شورت|ویدیوی\s*عمودی/iu,
+    'Short form: check the opening, change and final hold muted at phone size. Check a requested cover in the full frame and target crop. Distinguish preview from decoded export.',
+  ],
+] as const;
 const ACP_EXPLICIT_FA_RE =
   /(?:\b(?:in\s+(?:persian|farsi)|(?:casual|formal|conversational|natural|short|playful)?\s*(?:persian|farsi)\s+(?:title|titles|headline|headlines|caption|captions|subtitle|subtitles|copy|text|lower[\s-]?third|opening|hook|script|line|card|brief|output|version)|write\s+(?:a\s+|an\s+)?(?:\w+\s+)?(?:persian|farsi)|translate\s+(?:to|into)\s+(?:persian|farsi))\b|به\s*فارسی(?:\s+\S+){0,6}\s*(?:بنویس|ترجمه\s*کن|بگو|بزن|بساز|درست\s*کن|بذار|بگذار|اضافه\s*کن|اصلاح\s*کن|بهبود\s*بده|تغییر\s*بده|ویرایش\s*کن|طراحی\s*کن)|(?:تیتر|عنوان|زیرنویس|متن|شروع|قلاب|کپشن|بریف)(?:\s+\S+){0,4}\s*به\s*فارسی|فارسی\s*(?:بنویس|ترجمه\s*کن|بگو|بزن|بساز|درست\s*کن|بذار|بگذار|اضافه\s*کن|اصلاح\s*کن)|(?:تیتر|عنوان|زیرنویس|متن|شروع|قلاب|کپشن)\s+فارسی(?:\s+\S+){0,6}\s*(?:بنویس|بساز|اضافه\s*کن|درست\s*کن|طراحی\s*کن|بذار|بگذار|اصلاح\s*کن|بهبود\s*بده|تغییر\s*بده|ویرایش\s*کن|بگو)|(?:تیتر|عنوان|زیرنویس|کپشن)\s*فارسی|با\s*لحن\s*فارسی)/iu;
 const ACP_NEGATED_TRANSLATION_RE =
   /(?:\b(?:don'?t|do\s+not|never|without|no)\s+(?:translate|rewrite|change|alter|modify)\b|ترجمه\s*(?:نکن|نش(?:ود|ه)|ننما)|بدون\s*ترجمه)/iu;
-const ACP_SCENE_3D_RE =
-  /(?:\b(?:3d|glb|gltf|saved\s+scene|cam-side|animation\s+take|playbackmode|folding\s+lamp)\b|سه‌بعدی|سه\s*بعدی)/iu;
 
 function normalizeAcpIntentCopy(text: string): string {
   return text
@@ -498,28 +530,43 @@ export function buildAcpPerTurnSkillBlock(
   promptText: string,
   options?: { readonly hasLiveHeader?: boolean | undefined },
 ): string | undefined {
-  const trimmed = promptText.trim();
-  if (trimmed.length === 0) return undefined;
-  const normalized = normalizeAcpIntentCopy(trimmed);
-  if (!ACP_CREATIVE_PROMPT_RE.test(trimmed) && !ACP_CREATIVE_PROMPT_RE.test(normalized)) {
+  // A quoted title, filename or example is content, never a request for another skill.
+  const intent = normalizeAcpIntentCopy(
+    promptText.replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|`[^`\n]*`/gu, ' '),
+  );
+  if (!intent) return undefined;
+  if (
+    /^(?:please )?(?:trim|inspect|list)\b/iu.test(intent) &&
+    !/\b(?:and|then|also)\b|[,.!?]\s+\S/iu.test(intent)
+  ) {
     return undefined;
   }
-  const hints: string[] = [
-    options?.hasLiveHeader
-      ? 'Batch multi-step timeline edits into ONE joy_edit operations:[...] call instead of 1-op-per-turn. Default new copy/design to English unless another target language is explicitly requested.'
-      : 'Use joy_project_inspect before editing. Batch multi-step timeline edits into ONE joy_edit operations:[...] call. Default new copy/design to English unless another target language is explicitly requested.',
-  ];
-  if (ACP_SCENE_3D_RE.test(trimmed) || ACP_SCENE_3D_RE.test(normalized)) {
-    hints.push(
-      '3D staging: inspect saved scene hierarchy, cameras, takes, and shared usages first; use playbackMode "clamp" to finish and hold end pose ("hold" freezes start, "loop" repeats). Never fake 3D with flat warps.',
-    );
-  }
-  const negatedTranslation =
-    ACP_NEGATED_TRANSLATION_RE.test(trimmed) || ACP_NEGATED_TRANSLATION_RE.test(normalized);
   if (
-    !negatedTranslation &&
-    (ACP_EXPLICIT_FA_RE.test(trimmed) || ACP_EXPLICIT_FA_RE.test(normalized))
+    /\b(?:css|html|javascript|typescript|source code)\b/iu.test(intent) &&
+    !/\b(?:clip|video|timeline|footage|scene)\b/iu.test(intent)
   ) {
+    return undefined;
+  }
+
+  const craft = ACP_CRAFT_HINTS.filter(([trigger]) => trigger.test(intent)).slice(0, 2);
+  if (craft.length === 0) return undefined;
+  // A constraint on one track must not turn a mixed request into a read-only task.
+  const advisoryOnly =
+    /\b(?:brief|plan|script|review|storyboard)[- ]only\b|\b(?:no edits?|(?:do not|don't) edit)(?=$|[.!?,])|فقط\s*(?:طرح|بریف|سناریو)|ویرایش\s*نکن$/iu.test(
+      intent,
+    );
+  const hints: string[] = [];
+  if (advisoryOnly) {
+    hints.push('Leave the project unchanged. Describe proposed checks as pending.');
+  } else {
+    if (!options?.hasLiveHeader) hints.push('Use joy_project_inspect before editing.');
+    hints.push('Batch multi-step timeline edits into ONE joy_edit operations:[...] call.');
+  }
+  hints.push(
+    'Default new copy/design to English unless another language is requested. Preserve the language of existing copy.',
+    ...craft.map(([, hint]) => hint),
+  );
+  if (!ACP_NEGATED_TRANSLATION_RE.test(intent) && ACP_EXPLICIT_FA_RE.test(intent)) {
     hints.push(
       'Persian/RTL (opt-in): use natural Iranian Persian with Persian ک/ی, literal U+200C half-spaces, per-region direction (never flip app shell), zero tracking on joined script, and isolate mixed Latin tokens verbatim.',
     );

@@ -1,11 +1,11 @@
 ---
 name: joy-media-assets
-description: Find, rank, license-check, and pick local offline assets from the unified JOY Media Asset Library (37,134 assets across 3D GLBs, 2D graphics/SVGs, PBR materials, HDRIs, film LUTs, VFX sprite sheets, SFX/ambience/music, and video) before using cloud stock or generating assets. Use when sourcing props, characters, environments, textures, lighting, audio, LUTs, VFX, or graphics for any JOY Media film, Reel, Short, or 3D scene.
+description: Find and license-check local assets for JOY Media before cloud stock or generation. Use for 3D models, materials, lighting, LUTs, VFX, graphics, footage, music, ambience and sound effects.
 ---
 
 # JOY Media Asset Discovery
 
-Search the local asset library at `$JOY_MEDIA_ASSET_LIBRARY` (for example `~/joy-media-assets` or `%USERPROFILE%\joy-media-assets`) before calling cloud stock providers (`joy-media stock`, `stock_search`) or generating synthetic media. Query the SQLite FTS5 index through `_index/find-assets.mjs` (zero dependencies, built-in `node:sqlite`, <5 ms per query) instead of scanning folders manually.
+Start with media already imported in the project. For missing roles, check the configured `$JOY_MEDIA_ASSET_LIBRARY` with `_index/find-assets.mjs` before cloud stock or generation. Confirm the local index and supported flags first. If unavailable, report the gap and use only sources allowed by the brief.
 
 Consult [TAXONOMY.md](./TAXONOMY.md) when you need exact domain/category slugs, the 10 music moods, PBR surface types, `category-*` catalog tags, or the full license matrix.
 
@@ -48,11 +48,11 @@ For native JOY catalog-only verification (`audio`, `image`, `video` — 20,209 e
 
 ## 3. Verify technical fit before staging
 
-Check every candidate before importing or referencing it:
+Treat each search hit as a lead. Confirm the returned path is readable, its identity matches the brief and the license fits before import. Keep metadata checks separate from actual preview or listening. Never substitute a catalog ID for a project asset ID.
 
 - **Frame geometry:** Match orientation (`--orientation portrait|landscape|square`) and minimum resolution (`--min-width`) to the target composition (`1080x1920` for Reels/Shorts, `1920x1080` for landscape).
-- **Audio timing:** Use `--min-dur` / `--max-dur` so hit SFX match beats (typically 0.3–3 s) and music/ambience beds cover the full edit without awkward loops.
-- **3D GLBs:** Verify mesh bounds, scale, and animations with `joy-media scene inspect-glb <absolutePath>` before staging; keep models from one pack for consistent polygon density and shading.
+- **Audio timing:** Use `--min-dur` / `--max-dur` for coverage, then verify actual attack and release. Allow for leading silence on sync cues and check the loop seam or final decay of beds.
+- **3D GLBs:** Check bounds, scale and takes with `joy-media scene inspect-glb <absolutePath>`. In preview, check the defining feature and contact points at the closest planned distance. A filename or polygon count cannot prove the subject reads. Try another view or candidate if the distinguishing detail disappears.
 - **VFX sprite sheets:** Pair each `.png` sheet with its sibling `.json` metadata file for exact grid dimensions and frame count.
 - **PBR materials:** Always pull through `pbr <query>` so all channels (`albedo`, `normal`, `roughness`, `displacement`, `ao`, `arm`) stay matched to one material set.
 
@@ -74,6 +74,6 @@ Never edit, rename, move, or overwrite originals inside your `JOY_MEDIA_ASSET_LI
 - **Audio / Image / Video (`inJoyCatalog: true`):** Import into a project with `joy-media assets import <absolutePath> --project <id> --json` (hashes and copies safely into the project), then place via `timeline.insertExistingAsset` under CAS `--expected-revision` and `--idempotency-key`.
 - **3D GLB models (`domain: 3d`):** Stage with `joy-media scene import-glb` (CLI) or `joy_edit` `scene.importAndPlace` (MCP).
 - **HDRI / PBR / LUT / VFX / VinUI:** Reference verified `absolutePath`s in 3D/renderer/shader configs or import image sheets via `assets import`.
-- **Fallback rule:** Call `joy-media stock search` or `stock_search` only when the local library lacks a suitable match, and record why local search fell short.
+- **Fallback rule:** Use stock only when permitted and local candidates fail the requested role. Record the reason. On offline-only work, stay local and flag missing roles.
 
 Done when every creative role has a verified local candidate (or explicit local-miss justification), technical fit is confirmed, and `credits` output has been recorded with zero unresolved license warnings.
