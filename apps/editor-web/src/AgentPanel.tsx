@@ -196,6 +196,7 @@ import {
   PlayIcon,
   SaveIcon,
   SettingsGearIcon,
+  ShieldAlertIcon,
 } from './icons.js';
 import { CreativeBriefPanel } from './CreativeBriefPanel.js';
 import { saveCreativeBrief } from './creative-brief-storage.js';
@@ -12760,6 +12761,11 @@ export function AgentPanel({
                                       type="button"
                                       className={`joy-composer-auto-approve-pill${activeAcpSelection.autoApprove === true ? ' is-active' : ' is-off'}`}
                                       data-testid="joy-auto-approve-pill"
+                                      data-tooltip={
+                                        activeAcpSelection.autoApprove === true
+                                          ? 'Auto Approve (On)'
+                                          : 'Auto Approve (Off)'
+                                      }
                                       aria-pressed={activeAcpSelection.autoApprove === true}
                                       aria-label={
                                         activeAcpSelection.autoApprove === true
@@ -12768,8 +12774,8 @@ export function AgentPanel({
                                       }
                                       title={
                                         activeAcpSelection.autoApprove === true
-                                          ? 'Auto Approve is ON — click to require manual approval'
-                                          : 'Click to auto-approve tool calls in this session'
+                                          ? 'Auto Approve (On) — click to require manual approval'
+                                          : 'Auto Approve (Off) — click to auto-approve tool calls'
                                       }
                                       onClick={() => {
                                         const nextEnabled = activeAcpSelection.autoApprove !== true;
@@ -12782,11 +12788,7 @@ export function AgentPanel({
                                         }
                                       }}
                                     >
-                                      <span
-                                        className="joy-composer-auto-approve-dot"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Auto Approve</span>
+                                      <ShieldAlertIcon size={15} />
                                     </button>
                                   )}
                                   {activeSessionShare !== undefined &&

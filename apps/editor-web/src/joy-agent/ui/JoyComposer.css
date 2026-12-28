@@ -338,22 +338,13 @@
 }
 
 .joy-composer-auto-approve-pill.is-off {
-  opacity: 0.65;
-  background: transparent;
+  background: var(--joy-bg-control);
   border-color: var(--joy-border-subtle);
   color: var(--joy-text-faint);
-  font-weight: 500;
-}
-
-.joy-composer-auto-approve-pill.is-off .joy-composer-auto-approve-dot {
-  background: transparent;
-  border: 1.5px solid var(--joy-text-faint);
-  box-shadow: none;
 }
 
 .joy-composer-auto-approve-pill.is-off:hover {
-  opacity: 0.95;
-  background: var(--joy-bg-control);
+  background: var(--joy-bg-hover);
   border-color: var(--joy-border-hover);
   color: var(--joy-text);
 }

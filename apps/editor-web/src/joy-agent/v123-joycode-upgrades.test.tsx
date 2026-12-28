@@ -450,12 +450,18 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
       harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.permission').at(-1)?.payload,
     ).toEqual({ permissionId: 'perm-1', outcome: 'allow_always' });
 
-    // Visible Auto Approve pill renders in composer footer
+    // Icon-only Shield-! Auto Approve button renders in composer footer (single SVG, no dot/text)
     const autoPill = activeContainer.querySelector<HTMLButtonElement>(
       '[data-testid="joy-auto-approve-pill"]',
     )!;
     expect(autoPill).not.toBeNull();
     expect(autoPill.getAttribute('aria-pressed')).toBe('true');
+    expect(autoPill.textContent).toBe('');
+    expect(autoPill.querySelector('.joy-composer-auto-approve-dot')).toBeNull();
+    expect(autoPill.querySelectorAll('svg')).toHaveLength(1);
+    expect(autoPill.getAttribute('data-tooltip')).toBe('Auto Approve (On)');
+    expect(autoPill.getAttribute('title')).toContain('Auto Approve');
+    expect(autoPill.getAttribute('aria-label')).toContain('Auto Approve');
 
     // Subsequent permission request auto-approves immediately without pausing/rendering card
     act(() => {
@@ -474,7 +480,7 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
       harness.invokeCalls.filter((c) => c.channel === 'desktop.acp.permission').at(-1)?.payload,
     ).toEqual({ permissionId: 'perm-2', outcome: 'allow_always' });
 
-    // Clicking composer Auto Approve pill disables it with one click (stays visible in muted off-state)
+    // Clicking composer Auto Approve icon button disables it with one click (stays visible in muted off-state)
     act(() => autoPill.click());
     expect(acpSelectionStore.getSnapshot()?.autoApprove).toBe(false);
     const pillAfterDisable = activeContainer.querySelector<HTMLButtonElement>(
@@ -483,6 +489,9 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     expect(pillAfterDisable).not.toBeNull();
     expect(pillAfterDisable?.classList.contains('is-off')).toBe(true);
     expect(pillAfterDisable?.getAttribute('aria-pressed')).toBe('false');
+    expect(pillAfterDisable?.textContent).toBe('');
+    expect(pillAfterDisable?.querySelectorAll('svg')).toHaveLength(1);
+    expect(pillAfterDisable?.getAttribute('data-tooltip')).toBe('Auto Approve (Off)');
   });
 
   it('survives AgentPanel unmount/remount (live-head reopen) without wiping the active ACP turn or dropping completion (BUG-12)', async () => {
@@ -1149,9 +1158,20 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
     );
     expect(panelCss).toMatch(/\.joy-code-approval-actions\s*\{[^}]*flex:\s*none;/s);
 
-    // BUG-P14-JC-02: Unchecked Auto Approve pill uses an unmistakable hollow ring (`background: transparent; border: ...`)
+    // Compact icon-only Auto Approve Shield-! toggle: no yellow dot, neutral off-state matching attach button, instant hover tooltip
+    expect(panelCss).not.toContain('.joy-composer-auto-approve-dot');
+    expect(composerCss).not.toContain('.joy-composer-auto-approve-dot');
+    expect(panelCss).toMatch(
+      /\.joy-composer-auto-approve-pill\s*\{[^}]*width:\s*28px;[^}]*height:\s*28px;/s,
+    );
+    expect(panelCss).toMatch(
+      /\.joy-composer-auto-approve-pill::after\s*\{[^}]*content:\s*attr\(data-tooltip\);/s,
+    );
+    expect(panelCss).toMatch(
+      /\.joy-composer-auto-approve-pill:hover::after,\s*\.joy-composer-auto-approve-pill:focus-visible:not\(\[data-joy-pointer-focus\]\)::after\s*\{[^}]*opacity:\s*1;/s,
+    );
     expect(composerCss).toMatch(
-      /\.joy-composer-auto-approve-pill\.is-off\s+\.joy-composer-auto-approve-dot\s*\{[^}]*background:\s*transparent;[^}]*border:\s*1\.5px\s+solid/s,
+      /\.joy-composer-auto-approve-pill\.is-off\s*\{[^}]*background:\s*var\(--joy-bg-control\);[^}]*border-color:\s*var\(--joy-border-subtle\);/s,
     );
 
     // BUG-P14-JC-02: When Auto Approve is already enabled in acpSelectionStore and a brand-new project mounts,
