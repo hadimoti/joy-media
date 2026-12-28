@@ -23,7 +23,7 @@ import type {
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
 import type { VideoFrameNode } from '@joy-media/render-ir';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
-import type { AgentPanelCommand } from './AgentPanel.js';
+import type { ActiveAgentConnectionRoute, AgentPanelCommand } from './AgentPanel.js';
 import type {
   JoyCodeAttachmentChips,
   JoyCodeAttachmentOwner,
@@ -243,7 +243,7 @@ export interface EditorPanelContextValue {
   readonly folderBoundForTimeline?: boolean;
   readonly confirmedSavedRevision?: string | undefined;
   readonly nativeApprovalRequired?: boolean;
-  readonly activeAgentRoute?: unknown;
+  readonly activeAgentRoute?: ActiveAgentConnectionRoute | undefined;
   readonly bumpProjectRevision: () => void;
   readonly bumpPluginRevision: () => void;
   readonly showToast: (

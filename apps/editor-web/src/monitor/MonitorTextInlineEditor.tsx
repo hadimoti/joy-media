@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   DEFAULT_TEXT_STYLE_V1,
   resolveContentFontFamily,
@@ -109,18 +109,32 @@ export function useMonitorTextDraft(
     focusSave();
     return true;
   }, [focusSave, hasPendingDraft]);
-  return {
-    draft,
-    begin,
-    change,
-    save,
-    cancel,
-    focusSave,
-    focusCancel,
-    takeInitialFocus,
-    hasPendingDraft,
-    protectNavigation,
-  };
+  return useMemo(
+    () => ({
+      draft,
+      begin,
+      change,
+      save,
+      cancel,
+      focusSave,
+      focusCancel,
+      takeInitialFocus,
+      hasPendingDraft,
+      protectNavigation,
+    }),
+    [
+      draft,
+      begin,
+      change,
+      save,
+      cancel,
+      focusSave,
+      focusCancel,
+      takeInitialFocus,
+      hasPendingDraft,
+      protectNavigation,
+    ],
+  );
 }
 
 function draftKeys(

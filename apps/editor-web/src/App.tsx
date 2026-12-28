@@ -5557,6 +5557,7 @@ function EditorWorkspace({
     agentCommandBusRef.current = createAgentCommandBus(session, () =>
       setRevision((revision) => revision + 1),
     );
+  const historyEntries = session.historyEntries;
   // WP-15.1/15.2: memoized on durable project/audio/selection/playhead state so
   // Timeline zoom updates do not invalidate EditorPanelContext consumers.
   const agentContext = useMemo(() => {
@@ -5573,11 +5574,11 @@ function EditorWorkspace({
         selectedTrackIds,
         playheadUs: state.playheadUs,
       },
-      recentHistory: session.historyEntries.map((entry) => entry.label),
+      recentHistory: historyEntries.map((entry) => entry.label),
     });
   }, [
     audioState,
-    session.historyEntries,
+    historyEntries,
     session.timelineProject,
     session.visualProject,
     state.playheadUs,
@@ -16265,8 +16266,8 @@ function EditorWorkspace({
             setAssetLibrarySettingsOpen(true);
           }}
           missingMedia={{
-            host: missingMediaHostFor(session),
-            revision: `${session.projectRevisionId}:${missingMediaTick}`,
+            host: missingMediaHostFor(context.session),
+            revision: `${context.session.projectRevisionId}:${context.missingMediaTick ?? 0}`,
             onChanged: () => {
               resyncTimelineMedia();
               const nextAudio = readProjectAudio();
@@ -16353,10 +16354,10 @@ function EditorWorkspace({
           onCreativeBriefOptIn={context.onCreativeBriefOptIn}
           joyAgentEngineClient={joyAgentEngineClient}
           onRefreshConnectionRoute={refreshAgentRoute}
-          {...(activeAgentRoute === undefined ||
-          activeAgentRoute.connectionId !== joyAgentEngineClient.getConfiguredProfileId?.()
+          {...(context.activeAgentRoute === undefined ||
+          context.activeAgentRoute.connectionId !== joyAgentEngineClient.getConfiguredProfileId?.()
             ? {}
-            : { activeConnectionRoute: activeAgentRoute })}
+            : { activeConnectionRoute: context.activeAgentRoute })}
           joyAgentRunController={context.joyAgentRunController}
           joyAgentRunProjectId={context.joyAgentRunProjectId}
           observationAdapterFactory={observationAdapterFactory}
@@ -16716,13 +16717,13 @@ function EditorWorkspace({
       playback: playbackSnapshot,
       canUndo: session.canUndo,
       canRedo: session.canRedo,
-      historyEntries: session.historyEntries,
+      historyEntries,
       get dualLensProjection() {
         cachedDualLensProjection ??= buildDualLensProjection(
           session.timelineProject,
           session.visualProject,
           state.playheadUs,
-          session.historyEntries,
+          historyEntries,
         );
         return cachedDualLensProjection;
       },
@@ -16846,6 +16847,7 @@ function EditorWorkspace({
     editSpeedCurve,
     replaceAuthoredCurveSource,
     playbackSnapshot,
+    historyEntries,
     lensReveal,
     revealInFlow,
     revealOnTimeline,

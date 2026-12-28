@@ -84,6 +84,7 @@ import {
   RedoIcon,
   VideoIcon,
   AudioIcon,
+  MusicNoteIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   SubjectMaskIcon,
@@ -6733,7 +6734,7 @@ export function TimelinePanel({
                           data-track-family-icon={track.family}
                           aria-hidden="true"
                         >
-                          {track.family === 'audio' ? <AudioIcon /> : <VideoIcon />}
+                          {track.family === 'audio' ? <MusicNoteIcon /> : <VideoIcon />}
                         </span>
                         {trackDisplay?.hasActiveDsp === true && (
                           <span

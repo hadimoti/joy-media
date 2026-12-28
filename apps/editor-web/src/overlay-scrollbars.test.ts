@@ -158,6 +158,11 @@ describe('installGlobalOverlayScrollbars', () => {
     });
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
 
+    const frame = document.createElement('div');
+    frame.className = 'timeline-tracks-frame';
+    frame.style.overflow = 'hidden';
+    defineBox(frame, { left: 10, top: 40, width: 992, height: 300 });
+
     const tracks = document.createElement('div');
     tracks.className = 'timeline-tracks';
     tracks.dataset['overlayScrollbarInsetLeft'] = '192';
@@ -172,7 +177,8 @@ describe('installGlobalOverlayScrollbars', () => {
       scrollWidth: 1792,
       scrollHeight: 600,
     });
-    document.body.appendChild(tracks);
+    frame.appendChild(tracks);
+    document.body.appendChild(frame);
 
     dispose = installGlobalOverlayScrollbars(document);
     tracks.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
@@ -181,6 +187,7 @@ describe('installGlobalOverlayScrollbars', () => {
     const xThumb = xTrack.querySelector<HTMLDivElement>('.joy-overlay-sb-thumb')!;
     expect(xTrack).not.toBeNull();
     expect(xTrack.classList.contains('is-visible')).toBe(true);
+    expect(document.querySelectorAll('.joy-overlay-sb--x')).toHaveLength(1);
 
     // trackLeft = clip.left (10) + insetLeft (192) + TRACK_INSET_PX (3) = 205 (>= 10 + 192 + 3).
     expect(xTrack.style.transform).toBe('translate3d(205px, 328px, 0)');
@@ -222,11 +229,14 @@ describe('installGlobalOverlayScrollbars', () => {
     xTrack.dispatchEvent(up);
     expect(xTrack.classList.contains('is-dragging')).toBe(false);
 
-    // Moving the pointer directly onto the overlay scrollbar track or thumb keeps hovered=true (zero hover flicker!).
+    // Moving the pointer directly onto the overlay scrollbar track or thumb keeps hovered=true (zero hover flicker!)
+    // AND creates 0 bogus Entry tracks for non-scrollable ancestors (.timeline-tracks-frame, body, html).
     xTrack.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
     expect(xTrack.classList.contains('is-visible')).toBe(true);
     xThumb.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }));
     expect(xTrack.classList.contains('is-visible')).toBe(true);
+    expect(document.querySelectorAll('.joy-overlay-sb--x')).toHaveLength(1);
+    expect(document.querySelectorAll('.joy-overlay-sb--y')).toHaveLength(1);
 
     // Consecutive scroll events reuse cached layout without re-walking getComputedStyle.
     const styleSpy = vi.spyOn(window, 'getComputedStyle');
@@ -235,5 +245,19 @@ describe('installGlobalOverlayScrollbars', () => {
     tracks.scrollLeft = 460;
     tracks.dispatchEvent(new Event('scroll', { bubbles: false }));
     expect(styleSpy).not.toHaveBeenCalled();
+
+    // Moving the scrollport on screen (e.g. splitter drag changing rect.top) invalidates layoutCache cleanly.
+    defineBox(frame, { left: 10, top: 80, width: 992, height: 300 });
+    defineBox(tracks, {
+      left: 10,
+      top: 80,
+      width: 992,
+      height: 300,
+      scrollWidth: 1792,
+      scrollHeight: 600,
+    });
+    tracks.scrollLeft = 480;
+    tracks.dispatchEvent(new Event('scroll', { bubbles: false }));
+    expect(xTrack.style.transform).toBe('translate3d(205px, 368px, 0)');
   });
 });

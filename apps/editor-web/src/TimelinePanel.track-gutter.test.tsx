@@ -557,15 +557,20 @@ describe('Timeline track rows and the bottom of the panel', () => {
     const scroller = container.querySelector<HTMLElement>('.timeline-tracks')!;
     expect(scroller.getAttribute('data-overlay-scrollbar-inset-left')).toBe('192');
 
-    // Visual tracks carry their clip-type --track-dot-default, while Audio tracks default to neutral gray (no override).
-    const visualDot = container.querySelector<HTMLElement>(
-      '.timeline-track[data-track-family="visual"]:not(.timeline-runway) .timeline-track-color-trigger-dot',
+    // Visual tracks carry their clip-type --track-dot-default and VideoIcon, while Audio tracks use beamed eighth-note MusicNoteIcon and default to neutral gray.
+    const visualTrack = container.querySelector<HTMLElement>(
+      '.timeline-track[data-track-family="visual"]:not(.timeline-runway)',
     )!;
+    const visualDot = visualTrack.querySelector<HTMLElement>('.timeline-track-color-trigger-dot')!;
     expect(visualDot.style.getPropertyValue('--track-dot-default')).not.toBe('');
-    const audioDot = container.querySelector<HTMLElement>(
-      '.timeline-track[data-track-family="audio"]:not(.timeline-runway) .timeline-track-color-trigger-dot',
+
+    const audioTrack = container.querySelector<HTMLElement>(
+      '.timeline-track[data-track-family="audio"]:not(.timeline-runway)',
     )!;
+    const audioDot = audioTrack.querySelector<HTMLElement>('.timeline-track-color-trigger-dot')!;
     expect(audioDot.style.getPropertyValue('--track-dot-default')).toBe('');
+    // MusicNoteIcon draws two notehead circles (distinct from SpeakerOnIcon cone path on Mute button).
+    expect(audioTrack.querySelectorAll('.timeline-track-family-icon svg circle')).toHaveLength(2);
 
     await act(async () => root.unmount());
     container.remove();

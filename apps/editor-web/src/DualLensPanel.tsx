@@ -547,6 +547,7 @@ function TimeProjection({
     if (!(scroll instanceof HTMLElement)) return;
     scroll.scrollLeft = pending.scrollLeft;
     scroll.style.setProperty('--timeline-scroll-left', `${scroll.scrollLeft}px`);
+    scroll.dispatchEvent(new Event('scroll'));
   }, [viewport.pixelsPerSecond]);
 
   const fitToWidth = () => {

@@ -34,6 +34,8 @@ interface EntryLayoutCache {
   readonly canY: boolean;
   readonly canX: boolean;
   readonly clip: ClipRect | undefined;
+  readonly rectLeft: number;
+  readonly rectTop: number;
   readonly clientWidth: number;
   readonly clientHeight: number;
   readonly scrollWidth: number;
@@ -429,17 +431,23 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
         continue;
       }
 
+      const isRoot = el === doc.documentElement || el === doc.body;
+      const rawRect = isRoot ? undefined : el.getBoundingClientRect();
+      const rectLeft = rawRect === undefined ? 0 : rawRect.left;
+      const rectTop = rawRect === undefined ? 0 : rawRect.top;
       const rawInsetLeft = readAxisInsetStartPx(el, 'x');
       const cached = entry.layoutCache;
       const cacheReusable =
         cached !== undefined &&
         cached.topModal === topModal &&
+        cached.rectLeft === rectLeft &&
+        cached.rectTop === rectTop &&
         cached.clientWidth === el.clientWidth &&
         cached.clientHeight === el.clientHeight &&
         cached.scrollWidth === el.scrollWidth &&
         cached.scrollHeight === el.scrollHeight &&
         cached.insetLeft === rawInsetLeft &&
-        (entry.draggingAxis !== undefined || entry.scrolling || nowMs - cached.measuredAtMs < 250);
+        (entry.draggingAxis !== undefined || nowMs - cached.measuredAtMs < 250);
 
       let canY: boolean;
       let canX: boolean;
@@ -457,6 +465,8 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
           canY,
           canX,
           clip,
+          rectLeft,
+          rectTop,
           clientWidth: el.clientWidth,
           clientHeight: el.clientHeight,
           scrollWidth: el.scrollWidth,
@@ -483,7 +493,6 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
       }
 
       const wantVisible = entry.hovered || entry.scrolling || entry.draggingAxis !== undefined;
-      const isRoot = el === doc.documentElement || el === doc.body;
       const scrollTop = isRoot ? win.scrollY : el.scrollTop;
       const scrollLeft = isRoot ? win.scrollX : el.scrollLeft;
       const dpr = Math.max(1, win.devicePixelRatio || 1);
@@ -575,7 +584,14 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
           if (entry.x.track.contains(target) || entry.y.track.contains(target)) {
             let current: HTMLElement | null = entry.element;
             while (current) {
-              if (!isExcluded(current) && (topModal === undefined || topModal.contains(current))) {
+              if (
+                !isExcluded(current) &&
+                (topModal === undefined || topModal.contains(current)) &&
+                (current === entry.element ||
+                  entries.has(current) ||
+                  isScrollableOnAxis(current, win, 'y') ||
+                  isScrollableOnAxis(current, win, 'x'))
+              ) {
                 hoveredSet.add(current);
               }
               current = current.parentElement;
@@ -627,6 +643,11 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
   const onScroll = (event: Event) => {
     const el = resolveScrollElement(doc, event.target);
     if (!el || isExcluded(el)) return;
+    for (const other of entries.values()) {
+      if (other.element !== el && el.contains(other.element)) {
+        other.layoutCache = undefined;
+      }
+    }
     const existing = entries.get(el);
     if (existing !== undefined) {
       bumpScrolling(existing);

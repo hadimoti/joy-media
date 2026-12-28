@@ -27,8 +27,9 @@ describe('Track color picker default dot mirrors clip type colors', () => {
     );
   });
 
-  it('outranks base input[type=range] rules on .timeline-zoom-slider track, thumb, and hover/active SVG shorthand', () => {
+  it('outranks base input[type=range] rules on .timeline-zoom-slider with centered 10rem toolbar layout and solid warm-yellow pill badge', () => {
     const appCss = readFileSync(new URL('./app.css', import.meta.url), 'utf8');
+    expect(appCss).toContain(".timeline-toolbar-zoom input[type='range'].timeline-zoom-slider");
     expect(appCss).toContain(
       "input[type='range'].timeline-zoom-slider::-webkit-slider-runnable-track",
     );
@@ -41,10 +42,24 @@ describe('Track color picker default dot mirrors clip type colors', () => {
     );
     expect(appCss).toContain("input[type='range'].timeline-zoom-slider::-moz-range-track");
     expect(appCss).toContain("input[type='range'].timeline-zoom-slider::-moz-range-thumb");
+    const sliderRule = appCss.match(
+      /(?:^|\n)input\[type='range'\]\.timeline-zoom-slider \{([\s\S]*?)\n\}/,
+    )?.[1];
+    expect(sliderRule).toContain('height: 16px;');
+    expect(sliderRule).toContain('align-self: center;');
+    const thumbRule = appCss.match(
+      /(?:^|\n)input\[type='range'\]\.timeline-zoom-slider::-webkit-slider-thumb \{([\s\S]*?)\n\}/,
+    )?.[1];
+    expect(thumbRule).toContain('width: 10px;');
+    expect(thumbRule).toContain('height: 14px;');
+    expect(thumbRule).toContain('margin-top: -5px;');
+    expect(thumbRule).toContain("fill='%23ffd568'");
+    expect(thumbRule).not.toContain("fill='%23323232'");
     const hoverRule = appCss.match(
       /input\[type='range'\]\.timeline-zoom-slider:hover:not\(:disabled\)::-webkit-slider-thumb,[\s\S]*?\{([\s\S]*?)\n\}/,
     )?.[1];
     expect(hoverRule).toMatch(/background:\s*transparent\s+url\(/);
+    expect(hoverRule).toContain("fill='%23ffc94f'");
     expect(hoverRule).toContain('box-shadow: none;');
   });
 });

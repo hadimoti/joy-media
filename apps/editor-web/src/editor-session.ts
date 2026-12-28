@@ -333,6 +333,13 @@ export class EditorSession {
   #sequence = 0;
   /** A failed rollback leaves the journal as the only recovery authority. */
   #persistenceRecoveryRequired = false;
+  #cachedHistoryEntries:
+    | {
+        readonly undoSnapshot: readonly HistoryStackEntry[];
+        readonly redoSnapshot: readonly HistoryStackEntry[];
+        readonly entries: readonly HistoryEntry[];
+      }
+    | undefined;
 
   constructor(
     storage: BrowserKeyValueStore,
@@ -538,6 +545,16 @@ export class EditorSession {
   }
 
   get historyEntries(): readonly HistoryEntry[] {
+    const cached = this.#cachedHistoryEntries;
+    if (
+      cached !== undefined &&
+      cached.undoSnapshot.length === this.#undo.length &&
+      cached.redoSnapshot.length === this.#redo.length &&
+      this.#undo.every((entry, idx) => entry === cached.undoSnapshot[idx]) &&
+      this.#redo.every((entry, idx) => entry === cached.redoSnapshot[idx])
+    ) {
+      return cached.entries;
+    }
     const cursorSequence = this.historyCursorSequence;
     // Photoshop-style linear strip: Document → past → current tip → future redo states.
     const document: HistoryEntry = {
@@ -553,10 +570,15 @@ export class EditorSession {
       return this.#toEntry(e, isTip ? 'current' : 'undo');
     });
     const futureRows = [...this.#redo].reverse().map((e) => this.#toEntry(e, 'redo'));
-    if (cursorSequence === 0) {
-      return [document, ...futureRows];
-    }
-    return [document, ...pastRows, ...futureRows];
+    const entries = Object.freeze(
+      cursorSequence === 0 ? [document, ...futureRows] : [document, ...pastRows, ...futureRows],
+    );
+    this.#cachedHistoryEntries = {
+      undoSnapshot: [...this.#undo],
+      redoSnapshot: [...this.#redo],
+      entries,
+    };
+    return entries;
   }
 
   /** Sequence of the present state (0 = empty document / no commits). */

@@ -496,6 +496,17 @@ export function AudioIcon() {
   return <SpeakerOnIcon />;
 }
 
+/** Beamed eighth-notes — distinguishes audio track headers from the Mute speaker control. */
+export function MusicNoteIcon() {
+  return (
+    <Svg>
+      <path d="M6 12.25V4.25l7-1.5v8" />
+      <circle cx="4.25" cy="12.25" r="1.75" />
+      <circle cx="11.25" cy="10.75" r="1.75" />
+    </Svg>
+  );
+}
+
 /** Framed waveform/processor — used for the local audio Worker status. */
 export function AudioWorkerIcon() {
   return (

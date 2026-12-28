@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { JoyAgentAttachedAsset } from './AgentPanel.js';
 
 export interface JoyCodeAttachmentOwner {
@@ -36,7 +36,7 @@ export function useJoyCodeAttachmentChips() {
       return new Map(current).set(key, remaining);
     });
   }, []);
-  return { get, attach, detach };
+  return useMemo(() => ({ get, attach, detach }), [get, attach, detach]);
 }
 
 export type JoyCodeAttachmentChips = ReturnType<typeof useJoyCodeAttachmentChips>;

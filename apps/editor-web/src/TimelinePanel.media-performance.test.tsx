@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { act, Profiler } from 'react';
+import { act, Profiler, useCallback, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { emptySpikeProject, makeVideoClip, withClips } from '@joy-media/test-fixtures';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorSession } from './editor-session.js';
+import { useJoyCodeAttachmentChips } from './joy-code-attachment-chips.js';
+import {
+  useMonitorTextDraft,
+  type MonitorTextDraftController,
+} from './monitor/MonitorTextInlineEditor.js';
 import {
   readTimelineClipRenderCount,
   resetTimelineClipRenderCount,
@@ -139,5 +146,80 @@ describe('TimelinePanel media performance', () => {
     expect(zoomOnlyBlock).toContain('context.nativeApprovalRequired');
     expect(zoomOnlyBlock).toContain('context.activeAgentRoute');
     expect(zoomOnlyBlock).not.toContain('context.timelineViewport');
+  });
+
+  it('guarantees 100% Object.is referential stability on EditorSession.historyEntries, useMonitorTextDraft, and useJoyCodeAttachmentChips across re-renders', async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    };
+    const spike = emptySpikeProject({ trackCount: 1, durationUs: 10_000_000 });
+    const session = new EditorSession(storage, spike, INITIAL_EDITOR_PROJECT);
+
+    const firstEntries = session.historyEntries;
+    expect(Object.is(session.historyEntries, firstEntries)).toBe(true);
+
+    const clip = makeVideoClip('c1', 0, 1_000_000);
+    session.dispatchTimeline({
+      label: 'Insert clip',
+      commands: [
+        {
+          type: 'timeline.insertClip',
+          payload: {
+            compositionId: spike.rootCompositionId,
+            trackId: spike.compositions[spike.rootCompositionId]!.tracks[0]!.id,
+            clip,
+          },
+        },
+      ],
+    });
+    const afterInsert = session.historyEntries;
+    expect(Object.is(afterInsert, firstEntries)).toBe(false);
+    expect(afterInsert).toHaveLength(2);
+    expect(Object.is(session.historyEntries, afterInsert)).toBe(true);
+
+    session.undo();
+    const afterUndo = session.historyEntries;
+    expect(Object.is(afterUndo, afterInsert)).toBe(false);
+    expect(Object.is(session.historyEntries, afterUndo)).toBe(true);
+
+    // Runtime hook stability check across unrelated re-renders (simulating zoom / scrub ticks):
+    const draftRefs: MonitorTextDraftController[] = [];
+    const chipRefs: ReturnType<typeof useJoyCodeAttachmentChips>[] = [];
+    let bump!: () => void;
+
+    function HookProbe() {
+      const [, setTick] = useState(0);
+      bump = () => setTick((t) => t + 1);
+      const commit = useCallback(() => true, []);
+      const draft = useMonitorTextDraft(commit);
+      const chips = useJoyCodeAttachmentChips();
+      draftRefs.push(draft);
+      chipRefs.push(chips);
+      return null;
+    }
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<HookProbe />));
+      await act(async () => bump());
+      await act(async () => bump());
+      expect(draftRefs.length).toBeGreaterThanOrEqual(3);
+      expect(Object.is(draftRefs[0], draftRefs[1])).toBe(true);
+      expect(Object.is(draftRefs[1], draftRefs[2])).toBe(true);
+      expect(Object.is(chipRefs[0], chipRefs[1])).toBe(true);
+      expect(Object.is(chipRefs[1], chipRefs[2])).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 });
