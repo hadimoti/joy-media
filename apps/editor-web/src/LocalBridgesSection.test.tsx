@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLocalBridgesConfig } from '@joy-media/provider-sdk';
 import { LocalBridgesSection } from './LocalBridgesSection.js';
+import { PersonalGenerationStudio } from './PersonalGenerationStudio.js';
+import { saveDesktopLocalBridges } from './desktop-client.js';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -352,5 +354,53 @@ describe('LocalBridgesSection (Strata LLM + WanGP Visuals)', () => {
       await flushMicrotasks();
     });
     expect(onSlotsChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes mounted PersonalGenerationStudio immediately when WanGP is enabled via saveDesktopLocalBridges', async () => {
+    let currentConfig = createDefaultLocalBridgesConfig();
+    const origInvoke = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (channel: string, payload?: unknown) => {
+      if (channel === 'desktop.local-bridges.get') {
+        return {
+          config: currentConfig,
+          hasStrataApiKey: false,
+          hasWangpBearerToken: false,
+        };
+      }
+      if (channel === 'desktop.local-bridges.save') {
+        currentConfig = payload as typeof currentConfig;
+        return {
+          config: currentConfig,
+          hasStrataApiKey: false,
+          hasWangpBearerToken: false,
+        };
+      }
+      if (channel === 'desktop.personal-generation.jobs') {
+        return [];
+      }
+      if (channel === 'desktop.personal-generation.discover') {
+        return {
+          providerId: 'wangp',
+          models: [{ modelId: 'wan2.1-t2v', displayName: 'Wan 2.1 T2V', mediaKind: 'video' }],
+        };
+      }
+      return origInvoke(channel, payload);
+    });
+
+    await act(async () => {
+      root.render(<PersonalGenerationStudio standalone projectId="p1" />);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="pa-generation-studio-empty"]')).not.toBeNull();
+
+    await act(async () => {
+      await saveDesktopLocalBridges({
+        ...currentConfig,
+        wangp: { ...currentConfig.wangp, enabled: true },
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="pa-generation-studio"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="pa-gen-select-wangp"]')).not.toBeNull();
   });
 });

@@ -13569,6 +13569,9 @@ function EditorWorkspace({
         case 'agent.executionMode':
           openUnifiedSettings('agent-execution');
           break;
+        case 'agent.localBridges':
+          openUnifiedSettings('local-runtimes');
+          break;
         case 'agent.settings':
           setAgentSettingsTab('models');
           setAgentSettingsOpen(true);
@@ -16949,7 +16952,7 @@ function EditorWorkspace({
             libraryImageAssets={libraryImageAssets}
             onCaptureMonitorFrame={captureMonitorFrame}
             onOpenLocalBridgesSettings={() => {
-              setUnifiedSettingsEntry('runtime-whisper');
+              openUnifiedSettings('local-runtimes');
             }}
             onRevealLibraryAsset={(assetId) => {
               notifyAssetLibraryChanged();

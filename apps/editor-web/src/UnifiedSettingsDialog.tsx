@@ -804,16 +804,39 @@ export function UnifiedSettingsDialog({
             )}
 
             {activeSection === 'local-runtimes' && (
-              <>
+              <div className="unified-settings-section" data-settings-section="local-runtimes">
+                <div className="unified-settings-section-head">
+                  <h3>Local Models &amp; Runtimes</h3>
+                  <div className="unified-settings-head-actions">
+                    <span className="unified-settings-scope-badge">On-device &amp; LAN</span>
+                    <button
+                      type="button"
+                      className="button-secondary button-sm"
+                      data-testid="local-runtimes-jump-runway-kling"
+                      onClick={() => setActiveSection('ai-models')}
+                    >
+                      Runway &amp; Kling accounts
+                    </button>
+                  </div>
+                </div>
+                {resolvedRoute.pendingTaskIntent !== undefined && (
+                  <div
+                    className="unified-settings-intent-banner"
+                    data-pending-task-intent={resolvedRoute.pendingTaskIntent}
+                    dir="auto"
+                  >
+                    Pending task: {resolvedRoute.pendingTaskIntent}
+                  </div>
+                )}
+                <LocalBridgesSection onSlotsChanged={onSlotsChanged} />
                 <LocalRuntimesSection
+                  embedded
                   authority={runtimeAuthority}
                   jobTracker={runtimeJobTracker}
                   focusedRuntimeId={resolvedRoute.runtimeId}
-                  pendingTaskIntent={resolvedRoute.pendingTaskIntent}
                   onJobCancelled={onRuntimeJobCancelled}
                 />
-                <LocalBridgesSection onSlotsChanged={onSlotsChanged} />
-              </>
+              </div>
             )}
 
             {activeSection === 'diagnostics' && (

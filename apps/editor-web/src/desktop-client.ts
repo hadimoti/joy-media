@@ -1305,12 +1305,23 @@ export async function listDesktopPersonalProviders(): Promise<
   return Array.isArray(data) ? (data as readonly DesktopPersonalProviderEntry[]) : [];
 }
 
+/** Dispatched when WanGP local bridges or personal visual providers (Runway/Kling) change. */
+export const GENERATION_PROVIDERS_CHANGED_EVENT = 'joy:generation-providers-changed';
+
+function notifyGenerationProvidersChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(GENERATION_PROVIDERS_CHANGED_EVENT));
+  }
+}
+
 export async function connectDesktopPersonalProvider(
   providerId: 'runway' | 'kling' | 'wangp',
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.connect', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.connect', {
     providerId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function refreshDesktopPersonalProvider(
@@ -1327,30 +1338,36 @@ export async function reconnectDesktopPersonalProvider(
   providerId: 'runway' | 'kling',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.reconnect', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.reconnect', {
     providerId,
     accountRefId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function switchDesktopPersonalProviderAccount(
   providerId: 'runway' | 'kling',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.switch', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.switch', {
     providerId,
     accountRefId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function disconnectDesktopPersonalProvider(
   providerId: 'runway' | 'kling' | 'wangp',
   accountRefId: string,
 ): Promise<DesktopPersonalProviderEntry> {
-  return (await requireBridge().invoke('desktop.personal-providers.disconnect', {
+  const result = (await requireBridge().invoke('desktop.personal-providers.disconnect', {
     providerId,
     accountRefId,
   })) as DesktopPersonalProviderEntry;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export type DesktopPersonalGenerationProviderId = 'runway' | 'kling' | 'wangp';
@@ -1603,10 +1620,12 @@ export async function getDesktopLocalBridges(): Promise<DesktopLocalBridgesSnaps
 export async function saveDesktopLocalBridges(
   config: LocalBridgesConfig,
 ): Promise<DesktopLocalBridgesSnapshot> {
-  return (await requireBridge().invoke(
+  const result = (await requireBridge().invoke(
     'desktop.local-bridges.save',
     config,
   )) as DesktopLocalBridgesSnapshot;
+  notifyGenerationProvidersChanged();
+  return result;
 }
 
 export async function setDesktopLocalBridgeSecret(

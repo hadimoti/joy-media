@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   cancelDesktopPersonalGenerationJob,
   discoverDesktopPersonalGeneration,
+  GENERATION_PROVIDERS_CHANGED_EVENT,
   getDesktopLocalBridges,
   isDesktopHost,
   listDesktopPersonalGenerationJobs,
@@ -113,31 +114,41 @@ export function PersonalGenerationStudio({
     }
     if (!isDesktopHost()) return;
     let cancelled = false;
-    void listDesktopPersonalProviders()
-      .then((entries) => {
-        if (!cancelled) setLoadedProviders(entries);
-      })
-      .catch(() => undefined);
+    const refreshProviders = () => {
+      void listDesktopPersonalProviders()
+        .then((entries) => {
+          if (!cancelled) setLoadedProviders(entries);
+        })
+        .catch(() => undefined);
+    };
+    refreshProviders();
+    window.addEventListener(GENERATION_PROVIDERS_CHANGED_EVENT, refreshProviders);
     return () => {
       cancelled = true;
+      window.removeEventListener(GENERATION_PROVIDERS_CHANGED_EVENT, refreshProviders);
     };
   }, [providersProp]);
 
   useEffect(() => {
     if (!isDesktopHost()) return;
     let cancelled = false;
-    void getDesktopLocalBridges()
-      .then((snap) => {
-        if (cancelled) return;
-        setWangpEnabled(snap.config.wangp.enabled);
-        setWangpAllowLan(snap.config.wangp.allowLan);
-        setWangpMcpUrl(snap.config.wangp.mcpUrl);
-        setDefaultWangpVideoModel(snap.config.wangp.defaultVideoModelId ?? '');
-        setDefaultWangpImageModel(snap.config.wangp.defaultImageModelId ?? '');
-      })
-      .catch(() => undefined);
+    const refreshLocalBridges = () => {
+      void getDesktopLocalBridges()
+        .then((snap) => {
+          if (cancelled) return;
+          setWangpEnabled(snap.config.wangp.enabled);
+          setWangpAllowLan(snap.config.wangp.allowLan);
+          setWangpMcpUrl(snap.config.wangp.mcpUrl);
+          setDefaultWangpVideoModel(snap.config.wangp.defaultVideoModelId ?? '');
+          setDefaultWangpImageModel(snap.config.wangp.defaultImageModelId ?? '');
+        })
+        .catch(() => undefined);
+    };
+    refreshLocalBridges();
+    window.addEventListener(GENERATION_PROVIDERS_CHANGED_EVENT, refreshLocalBridges);
     return () => {
       cancelled = true;
+      window.removeEventListener(GENERATION_PROVIDERS_CHANGED_EVENT, refreshLocalBridges);
     };
   }, []);
 
@@ -195,21 +206,24 @@ export function PersonalGenerationStudio({
 
   useEffect(() => {
     void refreshJobs();
-    if (!isDesktopHost()) return;
-    const hasActive = jobs.some(
-      (j) =>
-        j.phase === 'queued' ||
-        j.phase === 'submitting' ||
-        j.phase === 'polling' ||
-        j.phase === 'downloading' ||
-        j.phase === 'importing',
-    );
-    if (!hasActive) return;
+  }, [refreshJobs]);
+
+  const hasActiveJobs = jobs.some(
+    (j) =>
+      j.phase === 'queued' ||
+      j.phase === 'submitting' ||
+      j.phase === 'polling' ||
+      j.phase === 'downloading' ||
+      j.phase === 'importing',
+  );
+
+  useEffect(() => {
+    if (!isDesktopHost() || !hasActiveJobs) return;
     const timer = window.setInterval(() => {
       void refreshJobs();
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [jobs, refreshJobs]);
+  }, [hasActiveJobs, refreshJobs]);
 
   const isLocalWanGp = selectedProviderId === 'wangp';
   const wangpIsStrictlyLoopback = !wangpAllowLan && isLoopbackUrl(wangpMcpUrl);

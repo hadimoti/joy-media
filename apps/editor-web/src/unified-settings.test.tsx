@@ -481,4 +481,38 @@ describe('Slice 7C unified Settings host, local runtimes, preferences bridge, bl
       expect(resolved.section).toBe(rec.receivingSection);
     }
   });
+
+  it('places Local Bridges (Strata & WanGP) above on-device runtimes and links directly to Runway & Kling accounts', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <UnifiedSettingsDialog
+          open
+          entry="local-runtimes"
+          policy={DEFAULT_AGENT_POLICY}
+          onPolicyCommit={() => undefined}
+          onClose={() => undefined}
+        />,
+      );
+    });
+    const bridgesEl = container.querySelector('[data-testid="local-bridges-section"]');
+    const runtimesEl = container.querySelector('[aria-label="Local AI runtimes"]');
+    expect(bridgesEl).not.toBeNull();
+    expect(runtimesEl).not.toBeNull();
+    // Node.DOCUMENT_POSITION_FOLLOWING === 4: runtimesEl follows bridgesEl in DOM order.
+    expect(bridgesEl!.compareDocumentPosition(runtimesEl!) & 4).toBe(4);
+
+    const jumpBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="local-runtimes-jump-runway-kling"]',
+    );
+    expect(jumpBtn).not.toBeNull();
+    await act(async () => jumpBtn!.click());
+    expect(
+      container
+        .querySelector('[data-active-settings-section]')
+        ?.getAttribute('data-active-settings-section'),
+    ).toBe('ai-models');
+  });
 });
