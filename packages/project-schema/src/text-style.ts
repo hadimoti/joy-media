@@ -183,9 +183,8 @@ export function buildTextDocumentWithHighlights(
   id = 'text-block-1',
   options?: TextHighlightOptionsV1,
 ): TextDocumentV1 {
-  const resolved: Array<
-    { start: number; end: number; color: string } & TextHighlightSpanStyleV1
-  > = [];
+  const resolved: Array<{ start: number; end: number; color: string } & TextHighlightSpanStyleV1> =
+    [];
   if (options?.accentWord !== undefined && options.accentWord.length > 0) {
     const color =
       options.accentColor ??

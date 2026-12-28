@@ -674,7 +674,9 @@ export async function renderSavedProjectArtifact(
           stageDir,
           artifactsDir: artifactsBase,
           artifactPrefix: 'headless',
-          ...(req.projectFolderRoot === undefined ? {} : { projectFolderRoot: req.projectFolderRoot }),
+          ...(req.projectFolderRoot === undefined
+            ? {}
+            : { projectFolderRoot: req.projectFolderRoot }),
           width: evenW,
           height: evenH,
           ...(req.videoBitrate === undefined ? {} : { videoBitrate: req.videoBitrate }),
@@ -769,7 +771,12 @@ export async function renderSavedProjectArtifact(
       const textLayers = new Map<string, DecodedMediaAsset>();
       for (const ev of textEvents) {
         if (!occludedIds.has(ev.id)) continue;
-        const layer = await renderAssEventLayerSingleFrame(plan, ev, frameStageDir, req.abortSignal);
+        const layer = await renderAssEventLayerSingleFrame(
+          plan,
+          ev,
+          frameStageDir,
+          req.abortSignal,
+        );
         if (layer !== undefined) textLayers.set(ev.id, layer);
       }
       const composed = composeFilmFrameAtIndex(
@@ -799,7 +806,9 @@ export async function renderSavedProjectArtifact(
       width = plan.dimensions.width;
       height = plan.dimensions.height;
       payload =
-        req.format === 'png' ? encodeDeterministicPng(width, height, finalRgba) : Buffer.from(finalRgba);
+        req.format === 'png'
+          ? encodeDeterministicPng(width, height, finalRgba)
+          : Buffer.from(finalRgba);
 
       assertNotAborted(req.abortSignal);
       const fd = openSync(

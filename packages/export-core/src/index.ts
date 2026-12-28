@@ -47,8 +47,7 @@ function finalEncodeArgs(
     Number.isSafeInteger(videoBitrate) &&
     videoBitrate > 0 &&
     videoBitrate <= 300_000_000;
-  const crfIsValid =
-    typeof crf === 'number' && Number.isFinite(crf) && crf >= 0 && crf <= 51;
+  const crfIsValid = typeof crf === 'number' && Number.isFinite(crf) && crf >= 0 && crf <= 51;
   const resolvedCrf = crfIsValid ? Math.round(crf) : undefined;
   if (videoCodec === 'h264' && h264Encoder === 'nvenc')
     return [
@@ -122,7 +121,8 @@ function finalEncodeArgs(
           ...(videoCodec === 'vp9' ? ['-b:v', '0'] : []),
           '-crf',
           String(
-            resolvedCrf ?? (videoCodec === 'vp9' ? VP9_CONSTANT_QUALITY_CRF : EXPORT_FINAL_ENCODE.crf),
+            resolvedCrf ??
+              (videoCodec === 'vp9' ? VP9_CONSTANT_QUALITY_CRF : EXPORT_FINAL_ENCODE.crf),
           ),
         ]),
     ...(videoCodec === 'vp9'

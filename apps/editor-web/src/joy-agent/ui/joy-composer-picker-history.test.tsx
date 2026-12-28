@@ -531,7 +531,9 @@ describe('Candidate 113: 6C-02 draft/IME/bidi, 6C-03 monochrome logos & quick pi
     });
 
     // Only 2 grouped base model rows (Gemini Helium & Gemini Carbon), NOT 5 duplicate rows
-    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>('.joy-model-picker-item'));
+    const rows = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.joy-model-picker-item'),
+    );
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain('Gemini Helium');
     expect(rows[0]?.textContent).toContain('High');

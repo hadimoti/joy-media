@@ -72,7 +72,9 @@ export function paintWaveform(
     if (clamped > 0) hasSignal = true;
     const x = sampleCount === 1 ? width / 2 : (i * width) / (sampleCount - 1);
     const y =
-      clamped === 0 ? baselineY : Math.min(baselineY, Math.max(0.5, baselineY - clamped * usableHeight));
+      clamped === 0
+        ? baselineY
+        : Math.min(baselineY, Math.max(0.5, baselineY - clamped * usableHeight));
     points.push({ x, y });
   }
 

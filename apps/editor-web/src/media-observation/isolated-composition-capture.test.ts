@@ -2294,7 +2294,10 @@ describe('isolated composition capture', () => {
           { readonly width: number; readonly height: number; readonly data: Uint8ClampedArray }
         >();
         for (const obj of Object.values(objects)) {
-          if (obj.agentSceneId !== undefined && opts.agentHtmlScenes?.[obj.agentSceneId] === undefined) {
+          if (
+            obj.agentSceneId !== undefined &&
+            opts.agentHtmlScenes?.[obj.agentSceneId] === undefined
+          ) {
             throw new Error(`HTML scene ${obj.id} has no available openfilm-0.1 scene document`);
           }
           result.set(obj.id, {

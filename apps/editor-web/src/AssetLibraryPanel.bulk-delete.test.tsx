@@ -100,7 +100,9 @@ describe('AssetLibraryPanel bulk deletion', () => {
   it('restores focus to the actual child opener after Escape', async () => {
     const fixture = await mountSyntheticCatalog([video]);
     await act(async () =>
-      fixture.rendered.querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!.click(),
+      fixture.rendered
+        .querySelector<HTMLButtonElement>('button[data-panel-tab-id="video"]')!
+        .click(),
     );
     const card = fixture.rendered.querySelector<HTMLElement>(`[data-asset-id="${video.id}"]`)!;
     const child = card.querySelector<HTMLInputElement>('input[type="checkbox"]')!;

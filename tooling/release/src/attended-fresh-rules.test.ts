@@ -242,7 +242,9 @@ describe('the tool lookup', () => {
       expect(findOnPath('tool.exe', tools)).toBe(join(tools, 'tool.exe'));
       const relTools = relative(process.cwd(), tools);
       // On Windows cross-drive checkout (e.g. cwd on E:\, tmpdir on C:\), relative() returns an absolute path.
-      expect(findOnPath('tool.exe', relTools === tools ? join('.', 'relative-tool-path') : relTools)).toBeUndefined();
+      expect(
+        findOnPath('tool.exe', relTools === tools ? join('.', 'relative-tool-path') : relTools),
+      ).toBeUndefined();
       expect(findOnPath('package.json', process.cwd())).toBeUndefined();
       expect(findOnPath('missing.exe', tools)).toBeUndefined();
     } finally {

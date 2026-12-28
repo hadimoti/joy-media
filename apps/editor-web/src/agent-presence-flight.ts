@@ -203,7 +203,9 @@ export function clampOverlayPointToSafeArea(
   if (!root || typeof root.querySelector !== 'function') return point;
   let { x, y } = point;
 
-  const monitorEl = root.querySelector<HTMLElement>('.monitor-canvas, [data-joy-surface="monitor"]');
+  const monitorEl = root.querySelector<HTMLElement>(
+    '.monitor-canvas, [data-joy-surface="monitor"]',
+  );
   if (monitorEl && typeof monitorEl.getBoundingClientRect === 'function') {
     const mr = monitorEl.getBoundingClientRect();
     const insideMonitorBody =
@@ -225,7 +227,9 @@ export function clampOverlayPointToSafeArea(
     }
   }
 
-  const approvalCard = root.querySelector<HTMLElement>('.joy-code-approval-card, [aria-label="ACP tool permission request"]');
+  const approvalCard = root.querySelector<HTMLElement>(
+    '.joy-code-approval-card, [aria-label="ACP tool permission request"]',
+  );
   if (approvalCard && typeof approvalCard.getBoundingClientRect === 'function') {
     const ar = approvalCard.getBoundingClientRect();
     if (

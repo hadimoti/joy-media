@@ -10,7 +10,15 @@
  * stable handles and NEVER written to SQLite settings JSON or `local-bridges.json`.
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getJoyMediaHome } from '@joy-media/project-persistence/joy-media-home';
 import {
@@ -110,10 +118,7 @@ export function createLocalBridgesStore(options: LocalBridgesStoreOptions): Loca
     return normalizeSecretInput(value);
   };
 
-  const writeSecret = async (
-    handleId: string,
-    value: string | null | undefined,
-  ): Promise<void> => {
+  const writeSecret = async (handleId: string, value: string | null | undefined): Promise<void> => {
     const normalized = normalizeSecretInput(value);
     if (normalized === undefined) {
       await options.secrets.delete(handleId);

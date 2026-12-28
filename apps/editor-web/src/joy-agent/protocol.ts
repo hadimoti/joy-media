@@ -707,9 +707,7 @@ function isSafeSkillGuidanceText(value: unknown, maxBytes: number): value is str
   );
 }
 
-function isSafeLocalVisualTarget(
-  value: unknown,
-): value is {
+function isSafeLocalVisualTarget(value: unknown): value is {
   readonly isLanBridge?: boolean | undefined;
   readonly dataLeavesDevice?: boolean | undefined;
 } {

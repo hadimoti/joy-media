@@ -191,7 +191,15 @@ export function exportVisibleObjectsAt(
   return Object.values(project.visualObjects).filter(
     (object) =>
       hasLiveClipForAgentHtmlScene(project, timeline, object) &&
-      isBoundObjectActive(project, object.id, timeUs, hiddenClipIds, timeline, occurrences, bindings),
+      isBoundObjectActive(
+        project,
+        object.id,
+        timeUs,
+        hiddenClipIds,
+        timeline,
+        occurrences,
+        bindings,
+      ),
   );
 }
 

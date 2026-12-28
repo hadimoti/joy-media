@@ -126,12 +126,14 @@ export interface PackagedCompanionBinaries {
 function resolveCandidateRoot(
   moduleUrl: string,
   platform: NodeJS.Platform,
-): {
-  readonly root: string;
-  readonly cliBundlePath: string;
-  readonly companionNodePath: string;
-  readonly renderHostPath: string;
-} | undefined {
+):
+  | {
+      readonly root: string;
+      readonly cliBundlePath: string;
+      readonly companionNodePath: string;
+      readonly renderHostPath: string;
+    }
+  | undefined {
   const isWin = platform === 'win32';
   const nodeName = isWin ? 'joy-cli-node.exe' : 'joy-cli-node';
   const hostName = isWin ? 'joy-media.exe' : 'joy-render-host';
@@ -164,11 +166,7 @@ function resolveCandidateRoot(
     const cliBundlePath = join(root, 'resources', 'app', 'cli', 'joy-media-bundle.mjs');
     const companionNodePath = join(root, 'bin', nodeName);
     const renderHostPath = join(root, hostName);
-    if (
-      existsSync(renderHostPath) ||
-      existsSync(companionNodePath) ||
-      existsSync(cliBundlePath)
-    ) {
+    if (existsSync(renderHostPath) || existsSync(companionNodePath) || existsSync(cliBundlePath)) {
       return { root, cliBundlePath, companionNodePath, renderHostPath };
     }
   }

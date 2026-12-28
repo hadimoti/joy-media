@@ -138,7 +138,13 @@ describe('PreviewVideoOverlayPool', () => {
     });
 
     const v2 = makeClip('clip-v2', 'asset-v2', 0, 10_000_000);
-    const buildFrame = (clip: VideoClip, decoded: { sourceTimeUs: number; bitmap?: { width: number; height: number; data: Uint8ClampedArray } }) => ({
+    const buildFrame = (
+      clip: VideoClip,
+      decoded: {
+        sourceTimeUs: number;
+        bitmap?: { width: number; height: number; data: Uint8ClampedArray };
+      },
+    ) => ({
       node: {
         kind: 'video-frame' as const,
         id: clip.id,

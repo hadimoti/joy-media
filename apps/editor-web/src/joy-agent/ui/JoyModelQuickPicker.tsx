@@ -395,10 +395,7 @@ export function JoyModelQuickPicker({
       data-testid="joy-model-quick-picker"
       onMouseLeave={() => setFlyoutTargetKey(undefined)}
     >
-      <div
-        className="joy-model-picker-header"
-        onMouseEnter={() => setFlyoutTargetKey(undefined)}
-      >
+      <div className="joy-model-picker-header" onMouseEnter={() => setFlyoutTargetKey(undefined)}>
         <span className="joy-model-picker-header-title">
           Model
           {resolvedHeaderHarness !== undefined && resolvedHeaderHarness.length > 0 && (
@@ -455,7 +452,9 @@ export function JoyModelQuickPicker({
             ) : (
               <span className="sr-only">
                 {providerGroupLabel}
-                {rows[0]?.representative.profileName ? ` ${rows[0].representative.profileName}` : ''}
+                {rows[0]?.representative.profileName
+                  ? ` ${rows[0].representative.profileName}`
+                  : ''}
               </span>
             )}
             {rows.map((row) => {
@@ -480,12 +479,8 @@ export function JoyModelQuickPicker({
                   data-flyout-open={isFlyoutTarget ? 'true' : 'false'}
                   data-picker-provider-id={item.providerId}
                   className="joy-model-picker-item"
-                  onMouseEnter={() =>
-                    setFlyoutTargetKey(hasEffortFlyout ? row.rowKey : undefined)
-                  }
-                  onFocus={() =>
-                    setFlyoutTargetKey(hasEffortFlyout ? row.rowKey : undefined)
-                  }
+                  onMouseEnter={() => setFlyoutTargetKey(hasEffortFlyout ? row.rowKey : undefined)}
+                  onFocus={() => setFlyoutTargetKey(hasEffortFlyout ? row.rowKey : undefined)}
                   onKeyDown={(event) => {
                     if (event.key === 'ArrowRight' && hasEffortFlyout) {
                       event.preventDefault();
@@ -543,89 +538,86 @@ export function JoyModelQuickPicker({
       {flyoutRow !== undefined &&
         (flyoutChoices.length > 1 ||
           (flyoutChoices.length === 1 && flyoutRow.representative.supportedEfforts.length > 0)) && (
-        <div
-          ref={flyoutRef}
-          className="joy-model-picker-effort-flyout"
-          role="group"
-          aria-label="Thinking effort"
-          data-testid="joy-model-picker-efforts"
-          data-flyout-side={flyoutSide}
-          style={{ top: `${flyoutTopPx}px` }}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowLeft') {
-              event.preventDefault();
-              rowRefs.current.get(flyoutRow.rowKey)?.focus();
-            }
-          }}
-        >
-          <div className="joy-model-picker-flyout-header">
-            <span>Thinking effort</span>
-            <span
-              className="joy-model-picker-flyout-info"
-              title="Controls how deeply the model reasons before responding"
-              aria-hidden="true"
-            >
-              <svg viewBox="0 0 14 14" fill="none">
-                <circle cx="7" cy="7" r="5.25" stroke="currentColor" strokeWidth="1.2" />
-                <path
-                  d="M7 6.3V9.6M7 4.45V4.55"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </span>
-          </div>
-          {flyoutChoices.map((choice) => {
-            const selected = flyoutRow.activeChoiceKey === choice.key;
-            return (
-              <button
-                key={choice.key}
-                type="button"
-                aria-pressed={selected}
-                data-effort-selected={selected ? 'true' : 'false'}
-                className="joy-model-picker-effort-btn"
-                onClick={() =>
-                  onSelectForNextRun(
-                    Object.freeze({
-                      profileId: choice.option.profileId,
-                      providerId: choice.option.providerId,
-                      modelId: choice.option.modelId,
-                      ...(choice.reasoningEffort === undefined
-                        ? {}
-                        : { reasoningEffort: choice.reasoningEffort }),
-                      appliesTo: 'next-run' as const,
-                    }),
-                  )
-                }
+          <div
+            ref={flyoutRef}
+            className="joy-model-picker-effort-flyout"
+            role="group"
+            aria-label="Thinking effort"
+            data-testid="joy-model-picker-efforts"
+            data-flyout-side={flyoutSide}
+            style={{ top: `${flyoutTopPx}px` }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                rowRefs.current.get(flyoutRow.rowKey)?.focus();
+              }
+            }}
+          >
+            <div className="joy-model-picker-flyout-header">
+              <span>Thinking effort</span>
+              <span
+                className="joy-model-picker-flyout-info"
+                title="Controls how deeply the model reasons before responding"
+                aria-hidden="true"
               >
-                <span>{choice.label}</span>
-                {selected && (
-                  <svg
-                    className="joy-model-picker-effort-check"
-                    viewBox="0 0 14 14"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M3 7.35L5.65 10L11 4.25"
-                      stroke="currentColor"
-                      strokeWidth="1.45"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+                <svg viewBox="0 0 14 14" fill="none">
+                  <circle cx="7" cy="7" r="5.25" stroke="currentColor" strokeWidth="1.2" />
+                  <path
+                    d="M7 6.3V9.6M7 4.45V4.55"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </span>
+            </div>
+            {flyoutChoices.map((choice) => {
+              const selected = flyoutRow.activeChoiceKey === choice.key;
+              return (
+                <button
+                  key={choice.key}
+                  type="button"
+                  aria-pressed={selected}
+                  data-effort-selected={selected ? 'true' : 'false'}
+                  className="joy-model-picker-effort-btn"
+                  onClick={() =>
+                    onSelectForNextRun(
+                      Object.freeze({
+                        profileId: choice.option.profileId,
+                        providerId: choice.option.providerId,
+                        modelId: choice.option.modelId,
+                        ...(choice.reasoningEffort === undefined
+                          ? {}
+                          : { reasoningEffort: choice.reasoningEffort }),
+                        appliesTo: 'next-run' as const,
+                      }),
+                    )
+                  }
+                >
+                  <span>{choice.label}</span>
+                  {selected && (
+                    <svg
+                      className="joy-model-picker-effort-check"
+                      viewBox="0 0 14 14"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M3 7.35L5.65 10L11 4.25"
+                        stroke="currentColor"
+                        strokeWidth="1.45"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-      <div
-        className="joy-model-picker-footer"
-        onMouseEnter={() => setFlyoutTargetKey(undefined)}
-      >
+      <div className="joy-model-picker-footer" onMouseEnter={() => setFlyoutTargetKey(undefined)}>
         <button
           type="button"
           className="joy-model-picker-manage-btn"

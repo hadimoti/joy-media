@@ -9,7 +9,12 @@ function context() {
   const fills: string[] = [];
   const strokes: string[] = [];
   const points: Array<{ readonly x: number; readonly y: number }> = [];
-  const clipRects: Array<{ readonly x: number; readonly y: number; readonly w: number; readonly h: number }> = [];
+  const clipRects: Array<{
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  }> = [];
   const ctx = {
     fillStyle: '',
     strokeStyle: '',

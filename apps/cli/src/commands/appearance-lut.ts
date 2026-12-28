@@ -67,11 +67,7 @@ export function readColorLutPatch(value: unknown): ColorLutPatch {
     fail('EDIT_COLOR_LUT_INVALID', '--lut.intensity must be a finite number in [0, 1].');
 
   if (value.reference !== undefined) {
-    if (
-      value.builtIn !== undefined ||
-      value.assetId !== undefined ||
-      value.sha256 !== undefined
-    ) {
+    if (value.builtIn !== undefined || value.assetId !== undefined || value.sha256 !== undefined) {
       fail(
         'EDIT_COLOR_LUT_INVALID',
         '--lut.reference cannot be combined with builtIn, assetId, or sha256.',
@@ -102,10 +98,7 @@ export function readColorLutPatch(value: unknown): ColorLutPatch {
         `Invalid --lut.builtIn ${JSON.stringify(value.builtIn)}. Valid built-ins: ${BUILTIN_LUT_IDS.join(', ')} (${VALID_BUILTIN_REFS}).`,
       );
     if (value.assetId !== undefined || value.sha256 !== undefined)
-      fail(
-        'EDIT_COLOR_LUT_INVALID',
-        '--lut.builtIn cannot be combined with assetId or sha256.',
-      );
+      fail('EDIT_COLOR_LUT_INVALID', '--lut.builtIn cannot be combined with assetId or sha256.');
   } else if (value.assetId !== undefined || value.sha256 !== undefined) {
     if (
       typeof value.assetId !== 'string' ||

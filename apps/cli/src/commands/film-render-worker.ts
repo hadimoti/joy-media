@@ -659,10 +659,7 @@ export async function executeFilmRenderPipeline(
       spec.videoBitrate > 0 &&
       spec.videoBitrate <= 300_000_000;
     const validCrf =
-      typeof spec.crf === 'number' &&
-      Number.isFinite(spec.crf) &&
-      spec.crf >= 0 &&
-      spec.crf <= 51;
+      typeof spec.crf === 'number' && Number.isFinite(spec.crf) && spec.crf >= 0 && spec.crf <= 51;
     ffmpegArgs.push(
       '-c:v',
       'libx264',
@@ -672,11 +669,7 @@ export async function executeFilmRenderPipeline(
         ? ['-b:v', String(spec.videoBitrate)]
         : [
             '-crf',
-            validCrf
-              ? String(Math.round(spec.crf!))
-              : spec.preset === 'workprint'
-                ? '23'
-                : '18',
+            validCrf ? String(Math.round(spec.crf!)) : spec.preset === 'workprint' ? '23' : '18',
           ]),
       '-pix_fmt',
       'yuv420p',

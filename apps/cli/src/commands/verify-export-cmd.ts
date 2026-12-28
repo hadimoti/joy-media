@@ -756,16 +756,6 @@ async function verifyExportWithFfprobeFfmpeg(
   };
 }
 
-function resolveRuntime(): WindowsRenderRuntime {
-  const runtime = resolveWindowsRenderRuntime(import.meta.url);
-  if (runtime === undefined)
-    throw new VerifyExportError(
-      'renderer_unavailable',
-      'The renderer is unavailable. Run export verification from a supported JOY Media package.',
-    );
-  return runtime;
-}
-
 async function runRenderer(
   runtime: WindowsRenderRuntime,
   requestPath: string,

@@ -1168,11 +1168,7 @@ describe('JOY Media v1.2.3 Joy Code upgrades & desktop bug fixes', () => {
 
     const projectA = { ...buildReferenceSpikeProject(), id: 'proj-p14-jc09' };
     const presenceStore = createAgentPresenceStore();
-    const sessionA = new EditorSession(
-      memoryStorage(),
-      projectA,
-      INITIAL_EDITOR_PROJECT,
-    );
+    const sessionA = new EditorSession(memoryStorage(), projectA, INITIAL_EDITOR_PROJECT);
     let historySeq = 10;
     Object.defineProperty(sessionA, 'historyCursorSequence', {
       get: () => historySeq,

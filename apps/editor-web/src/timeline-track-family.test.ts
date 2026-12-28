@@ -110,9 +110,7 @@ describe('professional timeline track families', () => {
 
   it('reorders audio tracks atomically while keeping visual tracks at higher composition-wide order (BUG-P14-JC-08 ascending audio order)', () => {
     const tracks = [track('V1', 2, 'visual'), track('A1', 0, 'audio'), track('A2', 1, 'audio')];
-    expect(
-      sortTracksForTimelineDisplay(tracks).map((item) => item.id),
-    ).toEqual(['V1', 'A1', 'A2']);
+    expect(sortTracksForTimelineDisplay(tracks).map((item) => item.id)).toEqual(['V1', 'A1', 'A2']);
     expect(
       buildTimelineTrackReorderTransaction({
         compositionId: 'root',
