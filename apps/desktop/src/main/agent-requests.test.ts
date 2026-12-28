@@ -1087,8 +1087,11 @@ describe('KIT-02-T2 Desktop MCP/IPC skill session coordinator & bilingual smoke 
   }, 30_000);
 
   it('maintains strict non-overlapping FIFO mutual exclusion when a 3rd writer arrives during lock handoff', async () => {
-    const coordinator = createDesktopSkillSessionCoordinator();
-    const browserWindow = fakeWindow();
+    const coordinator = createDesktopSkillCoordinator();
+    const browserWindow = Object.assign(new EventEmitter(), {
+      webContents: new EventEmitter(),
+      isDestroyed: () => false,
+    });
     coordinator.bindWindow({
       windowId: 88,
       title: 'JOY Media — Lock Handoff',
