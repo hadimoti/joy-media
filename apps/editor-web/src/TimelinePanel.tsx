@@ -565,6 +565,7 @@ interface TimelineClipProps {
   readonly elementKind: TimelineElementPresentationKind;
   readonly dispatcher: TimelineClipDispatcher;
   readonly canRateStretch?: boolean | undefined;
+  readonly rateStretchKey?: string | undefined;
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
@@ -631,6 +632,7 @@ const TimelineClip = memo(function TimelineClip({
   elementKind,
   dispatcher,
   canRateStretch = false,
+  rateStretchKey,
   effectFlags,
   loadAssetBlob,
   projectWaveform,
@@ -778,7 +780,7 @@ const TimelineClip = memo(function TimelineClip({
     const key =
       mode === 'rate-stretch'
         ? canRateStretch
-          ? dispatcher.readRateStretchKey(trackId, clip.id)
+          ? (rateStretchKey ?? dispatcher.readRateStretchKey(trackId, clip.id))
           : undefined
         : readTrimKey(clip.id);
     if (key === undefined) return;
@@ -817,7 +819,7 @@ const TimelineClip = memo(function TimelineClip({
       trim?.mode === 'rate-stretch' &&
       (editTool !== 'rate-stretch' ||
         !canRateStretch ||
-        trim.key !== dispatcher.readRateStretchKey(trackId, clip.id))
+        trim.key !== (rateStretchKey ?? dispatcher.readRateStretchKey(trackId, clip.id)))
     ) {
       trim.cancel();
     }
@@ -7206,82 +7208,86 @@ export function TimelinePanel({
                           visibleRangeUs={linkedAudioVisibleRange}
                         />
                       )}
-                      {source.clips.map((clip) => (
-                        <TimelineClip
-                          key={clip.id}
-                          trackId={track.id}
-                          compactDensity={timelineTrackDensity === 'small'}
-                          cacheScope={mediaCacheScope}
-                          clip={clip}
-                          projectWaveform={
-                            clip.kind === 'video' &&
-                            mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
-                              ? panelContext?.getProjectWaveformWitness?.(clip.assetId)
-                              : undefined
-                          }
-                          elementKind={timelinePresentationKindForClip(
-                            clip,
-                            elementKinds,
-                            visualProject,
-                            presentationBindings?.[clip.id],
-                          )}
-                          dispatcher={clipDispatcher}
-                          trimAsset={trimAssetFor(track.id, clip)}
-                          childDurationUs={
-                            clip.kind === 'composition'
-                              ? project.compositions[clip.compositionId]?.durationUs
-                              : undefined
-                          }
-                          canRateStretch={rateStretchFor(track.id, clip.id) !== undefined}
-                          {...(clipEffectFlags[clip.id] === undefined
-                            ? {}
-                            : { effectFlags: clipEffectFlags[clip.id] })}
-                          {...(panelContext?.loadProjectAssetBlob === undefined
-                            ? {}
-                            : { loadAssetBlob: panelContext.loadProjectAssetBlob })}
-                          {...(clip.kind !== 'composition' &&
-                          assetDisplayNames?.[clip.assetId] !== undefined
-                            ? { displayName: assetDisplayNames[clip.assetId] }
-                            : {})}
-                          {...(clip.kind !== 'composition' &&
-                          missingAssetIds !== undefined &&
-                          isClipMissing(clip, missingAssetIds)
-                            ? {
-                                missingName: assetDisplayNames?.[clip.assetId] ?? 'this file',
-                                canRelinkMissing:
-                                  onRelinkMissing !== undefined &&
-                                  liveConfirmedMissingAssetIds !== undefined &&
-                                  isClipMissing(clip, liveConfirmedMissingAssetIds),
-                              }
-                            : {})}
-                          selected={selectedIds.includes(clip.id)}
-                          isDragOver={dragEffectOverClipId === clip.id}
-                          maxStartUs={timelineDurationUs - clip.durationUs}
-                          viewport={zeroOriginViewport}
-                          locked={track.locked}
-                          laneIndex={index}
-                          splitToolActive={splitToolActive}
-                          frameUs={frameUs}
-                          frameRate={composition.frameRate}
-                          editTool={editTool}
-                          snapping={snapping}
-                          {...(() => {
-                            const clipAudio = panelContext?.audioState?.clips[clip.id];
-                            const gainLinear = clipAudio?.gain ?? 1;
-                            const clipGainDb =
-                              gainLinear > 0
-                                ? Math.max(-60, Math.min(12, 20 * Math.log10(gainLinear)))
-                                : -60;
-                            return {
-                              clipGainDb,
-                              clipFadeInUs: clipAudio?.fadeInUs ?? 0,
-                              clipFadeOutUs: clipAudio?.fadeOutUs ?? 0,
-                              clipMuted: track.muted === true || clipAudio?.mute === true,
-                              hasAudioOverlayCommit: panelContext?.setAudioState !== undefined,
-                            };
-                          })()}
-                        />
-                      ))}
+                      {source.clips.map((clip) => {
+                        const clipRateStretch = rateStretchFor(track.id, clip.id);
+                        return (
+                          <TimelineClip
+                            key={clip.id}
+                            trackId={track.id}
+                            compactDensity={timelineTrackDensity === 'small'}
+                            cacheScope={mediaCacheScope}
+                            clip={clip}
+                            projectWaveform={
+                              clip.kind === 'video' &&
+                              mediaCacheScope === panelContext?.session?.timelineMediaCacheScope
+                                ? panelContext?.getProjectWaveformWitness?.(clip.assetId)
+                                : undefined
+                            }
+                            elementKind={timelinePresentationKindForClip(
+                              clip,
+                              elementKinds,
+                              visualProject,
+                              presentationBindings?.[clip.id],
+                            )}
+                            dispatcher={clipDispatcher}
+                            trimAsset={trimAssetFor(track.id, clip)}
+                            childDurationUs={
+                              clip.kind === 'composition'
+                                ? project.compositions[clip.compositionId]?.durationUs
+                                : undefined
+                            }
+                            canRateStretch={clipRateStretch !== undefined}
+                            rateStretchKey={clipRateStretch?.readKey()}
+                            {...(clipEffectFlags[clip.id] === undefined
+                              ? {}
+                              : { effectFlags: clipEffectFlags[clip.id] })}
+                            {...(panelContext?.loadProjectAssetBlob === undefined
+                              ? {}
+                              : { loadAssetBlob: panelContext.loadProjectAssetBlob })}
+                            {...(clip.kind !== 'composition' &&
+                            assetDisplayNames?.[clip.assetId] !== undefined
+                              ? { displayName: assetDisplayNames[clip.assetId] }
+                              : {})}
+                            {...(clip.kind !== 'composition' &&
+                            missingAssetIds !== undefined &&
+                            isClipMissing(clip, missingAssetIds)
+                              ? {
+                                  missingName: assetDisplayNames?.[clip.assetId] ?? 'this file',
+                                  canRelinkMissing:
+                                    onRelinkMissing !== undefined &&
+                                    liveConfirmedMissingAssetIds !== undefined &&
+                                    isClipMissing(clip, liveConfirmedMissingAssetIds),
+                                }
+                              : {})}
+                            selected={selectedIds.includes(clip.id)}
+                            isDragOver={dragEffectOverClipId === clip.id}
+                            maxStartUs={timelineDurationUs - clip.durationUs}
+                            viewport={zeroOriginViewport}
+                            locked={track.locked}
+                            laneIndex={index}
+                            splitToolActive={splitToolActive}
+                            frameUs={frameUs}
+                            frameRate={composition.frameRate}
+                            editTool={editTool}
+                            snapping={snapping}
+                            {...(() => {
+                              const clipAudio = panelContext?.audioState?.clips[clip.id];
+                              const gainLinear = clipAudio?.gain ?? 1;
+                              const clipGainDb =
+                                gainLinear > 0
+                                  ? Math.max(-60, Math.min(12, 20 * Math.log10(gainLinear)))
+                                  : -60;
+                              return {
+                                clipGainDb,
+                                clipFadeInUs: clipAudio?.fadeInUs ?? 0,
+                                clipFadeOutUs: clipAudio?.fadeOutUs ?? 0,
+                                clipMuted: track.muted === true || clipAudio?.mute === true,
+                                hasAudioOverlayCommit: panelContext?.setAudioState !== undefined,
+                              };
+                            })()}
+                          />
+                        );
+                      })}
                       {source.clips
                         .slice()
                         .sort((left, right) => left.startUs - right.startUs)

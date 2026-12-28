@@ -321,6 +321,7 @@ function assertLookFlags(flags: CliFlags): void {
     'machine',
     'apply',
     'dryRun',
+    ...(flags.machine !== undefined ? ['timeoutMs'] : []),
   ];
   if (
     Object.entries(flags).some(

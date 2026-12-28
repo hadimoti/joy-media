@@ -72,6 +72,47 @@ function isAbsoluteExportPath(candidate: string): boolean {
   return false;
 }
 
+function encodeFileUrlSegment(segment: string): string {
+  return encodeURI(segment).replaceAll('?', '%3F').replaceAll('#', '%23');
+}
+
+function buildCrossPlatformFileUrlVariants(rawPath: string, isWindowsDrive: boolean): string[] {
+  const urls: string[] = [];
+  if (isWindowsDrive) {
+    const normalized = rawPath.replaceAll('\\', '/');
+    const drive = normalized.slice(0, 2);
+    const rest = normalized.slice(2).replace(/^\/+/, '');
+    const encodedRest = rest.split('/').map(encodeFileUrlSegment).join('/');
+    urls.push(`file:///${drive}/${encodedRest}`);
+    urls.push(`file:///${drive}/${rest}`);
+    if (process.platform === 'win32') {
+      try {
+        const nativeUrl = pathToFileURL(rawPath).href;
+        urls.push(nativeUrl);
+        urls.push(decodeURI(nativeUrl));
+      } catch {
+        // Ignore malformed file URL conversion.
+      }
+    }
+    return urls;
+  }
+  if (rawPath.startsWith('/') && !rawPath.startsWith('//')) {
+    const encodedPath = rawPath.split('/').map(encodeFileUrlSegment).join('/');
+    urls.push(`file://${encodedPath}`);
+    urls.push(`file://${rawPath}`);
+    if (process.platform !== 'win32') {
+      try {
+        const nativeUrl = pathToFileURL(rawPath).href;
+        urls.push(nativeUrl);
+        urls.push(decodeURI(nativeUrl));
+      } catch {
+        // Ignore malformed file URL conversion.
+      }
+    }
+  }
+  return urls;
+}
+
 /**
  * Replaces ONLY exact occurrences of known verified export paths from the current turn
  * with their sanitized basename (e.g. `` `project15-v123-final.mp4` ``), preserving
@@ -107,8 +148,9 @@ export function sanitizeVerifiedExportPaths(
     if (typeof item.canonicalOutputPath !== 'string') continue;
     const rawPath = item.canonicalOutputPath.trim();
     if (!isAbsoluteExportPath(rawPath)) continue;
+    const fallbackLeaf = rawPath.split(/[\\/]/).pop() ?? path.basename(rawPath);
     const cleanBaseName = sanitizeExportBasenameForDisplay(
-      item.fileName && item.fileName.trim().length > 0 ? item.fileName : path.basename(rawPath),
+      item.fileName && item.fileName.trim().length > 0 ? item.fileName : fallbackLeaf,
     );
     const replacementBase = htmlMode ? escapeTelegramHtml(cleanBaseName) : cleanBaseName;
     const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(rawPath);
@@ -116,18 +158,11 @@ export function sanitizeVerifiedExportPaths(
     if (rawPath.includes('\\')) {
       rawVariants.push(rawPath.replaceAll('\\', '/'));
     }
-    if (rawPath.includes('/')) {
+    if (isWindowsDrive && rawPath.includes('/')) {
       rawVariants.push(rawPath.replaceAll('/', '\\'));
     }
-    try {
-      const fileUrl = pathToFileURL(rawPath).href;
-      rawVariants.push(fileUrl);
-      const decodedUrl = decodeURI(fileUrl);
-      if (decodedUrl !== fileUrl) {
-        rawVariants.push(decodedUrl);
-      }
-    } catch {
-      // Ignore malformed file URL conversion.
+    for (const urlVariant of buildCrossPlatformFileUrlVariants(rawPath, isWindowsDrive)) {
+      rawVariants.push(urlVariant);
     }
 
     const variants: string[] = [];

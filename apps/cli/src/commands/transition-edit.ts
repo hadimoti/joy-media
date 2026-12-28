@@ -148,6 +148,7 @@ export function assertTransitionArguments(
     'json',
     'machine',
     'apply',
+    ...(flags.machine !== undefined ? (['timeoutMs'] as const) : []),
   ];
   if (
     Object.entries(flags).some(

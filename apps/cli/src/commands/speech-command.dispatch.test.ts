@@ -437,8 +437,14 @@ describe('local speech dispatch with owned runner processes', () => {
     const presetsDir = join(root, 'presets');
     mkdirSync(join(presetsDir, 'chatterbox-fa', 'hadi-persian'), { recursive: true });
     mkdirSync(join(presetsDir, 'chatterbox-en', 'hadi-english'), { recursive: true });
-    writeFileSync(join(presetsDir, 'chatterbox-fa', 'hadi-persian', 'conds.pt'), 'fa-conds');
-    writeFileSync(join(presetsDir, 'chatterbox-en', 'hadi-english', 'conds.pt'), 'en-conds');
+    writeFileSync(
+      join(presetsDir, 'chatterbox-fa', 'hadi-persian', 'reference_24k.wav'),
+      'fa-ref-wav',
+    );
+    writeFileSync(
+      join(presetsDir, 'chatterbox-en', 'hadi-english', 'reference_24k.wav'),
+      'en-ref-wav',
+    );
     writeFileSync(
       join(presetsDir, 'preset_manifest.json'),
       JSON.stringify({

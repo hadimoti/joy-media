@@ -132,7 +132,7 @@ function isAgentHtmlSceneBoundToLiveClip(
   timeline: SpikeProject,
   object: VisualObjectV1,
 ): boolean {
-  if (object.kind !== 'html-scene') return true;
+  if (object.kind !== 'html-scene' || object.agentSceneId === undefined) return true;
   const boundClipIds = new Set<string>();
   const rawBindings = project.pluginData?.['joy.clipObjects'];
   if (rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)) {

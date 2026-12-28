@@ -11,10 +11,10 @@ describe('consent for registry providers', () => {
     expect(requiresCustomEndpointConsent('claude', 'https://api.anthropic.com/v1')).toBe(false);
   });
 
-  it('exempts loopback Strata endpoints and saved Strata profiles from consent gating', () => {
+  it('exempts Strata Local Bridge endpoints (loopback and opted-in LAN) and saved Strata profiles from consent gating', () => {
     expect(requiresCustomEndpointConsent('strata', 'http://127.0.0.1:8080/v1')).toBe(false);
     expect(requiresCustomEndpointConsent('strata', 'http://localhost:8080/v1')).toBe(false);
-    expect(requiresCustomEndpointConsent('strata', 'http://10.99.99.2:8080/v1')).toBe(true);
+    expect(requiresCustomEndpointConsent('strata', 'http://10.99.99.2:8080/v1')).toBe(false);
     expect(
       mayRestoreProviderProfile({
         provider: 'strata',

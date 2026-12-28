@@ -279,6 +279,7 @@ function Waveform({
   const pixelRatio = useDevicePixelRatio();
   const widthPxRef = useRef(widthPx);
   widthPxRef.current = widthPx;
+  const measureRef = useRef<(() => void) | null>(null);
   const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
   useEffect(() => {
     const node = hostRef.current;
@@ -341,6 +342,7 @@ function Waveform({
       if (rafId !== 0) return;
       rafId = window.requestAnimationFrame(measure);
     };
+    measureRef.current = measure;
     measure();
     if (timelineScroller !== null) {
       timelineScroller.addEventListener('scroll', scheduleMeasure, { passive: true });
@@ -351,6 +353,7 @@ function Waveform({
     const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     resize?.observe(node);
     return () => {
+      measureRef.current = null;
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
       if (timelineScroller !== null) {
         timelineScroller.removeEventListener('scroll', scheduleMeasure);
@@ -361,8 +364,11 @@ function Waveform({
       resize?.disconnect();
     };
   }, [hostRef, waveformRenderer]);
-  const startPx = Math.max(0, Math.min(widthPx, visible.startPx));
-  const endPx = Math.max(startPx, Math.min(widthPx, visible.endPx));
+  useEffect(() => {
+    measureRef.current?.();
+  }, [widthPx]);
+  const startPx = widthPx <= 1024 ? 0 : Math.max(0, Math.min(widthPx, visible.startPx));
+  const endPx = widthPx <= 1024 ? widthPx : Math.max(startPx, Math.min(widthPx, visible.endPx));
   const count = Math.min(
     waveformBarCount(endPx - startPx, pixelRatio),
     media?.durationUs ?? MAX_TIMELINE_WAVEFORM_BARS,

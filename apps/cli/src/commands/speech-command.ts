@@ -261,7 +261,11 @@ export async function handleSpeechCommand(
       args.length !== 1 ||
       !isSupportedAction ||
       Object.entries(flags).some(
-        ([key, value]) => !DISPATCH_FLAGS.has(key) && value !== undefined && value !== false,
+        ([key, value]) =>
+          !DISPATCH_FLAGS.has(key) &&
+          !(key === 'timeoutMs' && flags.machine !== undefined) &&
+          value !== undefined &&
+          value !== false,
       ) ||
       (flags.language !== 'en-US' && flags.language !== 'fa-IR') ||
       (flags.project !== undefined && !ID.test(flags.project)) ||

@@ -100,6 +100,7 @@ export const MENU_SPEC = [
       { id: 'agent.follow', label: 'Follow target', shortcut: '' },
       { id: 'agent.executionMode', label: 'Execution Mode…', shortcut: '' },
       { id: 'agent.stop', label: 'Stop active run', shortcut: '' },
+      { id: 'agent.localBridges', label: 'Local Bridges (Strata & WanGP)…', shortcut: '' },
       { id: 'agent.settings', label: 'Joy Code Settings…', shortcut: '' },
     ],
   },
@@ -700,6 +701,19 @@ export const ACTION_CHECKS = {
   },
 
   'agent.stop': idleAgentAction('Stop active run'),
+
+  'agent.localBridges': async (t) => {
+    await t.fire();
+    const dialog = t.page
+      .locator('[role="dialog"][aria-labelledby="joy-agent-settings-title"]')
+      .first();
+    await dialog.waitFor({ state: 'visible' });
+    const settings = await t.page.evaluate(readSettingsDialog);
+    if (settings.title !== 'Joy Code Settings')
+      throw new Error(`the dialog title is "${settings.title}"`);
+    await closeDialogByButton(t.page, 'Close settings');
+    return `Local Bridges (Strata & WanGP)… opened Joy Code Settings on "${settings.active}" and closed`;
+  },
 
   'agent.settings': async (t) => {
     await t.fire();

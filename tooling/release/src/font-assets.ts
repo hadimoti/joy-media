@@ -78,6 +78,66 @@ const fontsourcePackages = [
     family: 'Noto Naskh Arabic',
     metadataSubsets: ['arabic', 'latin', 'latin-ext'],
   },
+  {
+    packageName: '@fontsource-variable/cormorant-garamond',
+    packageDirectory: '@fontsource-variable/cormorant-garamond',
+    family: 'Cormorant Garamond Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/playfair-display',
+    packageDirectory: '@fontsource-variable/playfair-display',
+    family: 'Playfair Display Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource/instrument-serif',
+    packageDirectory: '@fontsource/instrument-serif',
+    family: 'Instrument Serif',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/fraunces',
+    packageDirectory: '@fontsource-variable/fraunces',
+    family: 'Fraunces Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/source-serif-4',
+    packageDirectory: '@fontsource-variable/source-serif-4',
+    family: 'Source Serif 4 Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/space-grotesk',
+    packageDirectory: '@fontsource-variable/space-grotesk',
+    family: 'Space Grotesk Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/syne',
+    packageDirectory: '@fontsource-variable/syne',
+    family: 'Syne Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/plus-jakarta-sans',
+    packageDirectory: '@fontsource-variable/plus-jakarta-sans',
+    family: 'Plus Jakarta Sans Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/montserrat',
+    packageDirectory: '@fontsource-variable/montserrat',
+    family: 'Montserrat Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
+  {
+    packageName: '@fontsource-variable/jetbrains-mono',
+    packageDirectory: '@fontsource-variable/jetbrains-mono',
+    family: 'JetBrains Mono Variable',
+    metadataSubsets: ['latin', 'latin-ext'],
+  },
 ] as const;
 
 export interface FontAssetScanResult {

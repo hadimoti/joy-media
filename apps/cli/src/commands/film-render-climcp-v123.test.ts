@@ -933,11 +933,13 @@ describe('BUG-CLIMCP-v123 rendering, audio, Z-order, color tags & duration regre
       }
     }
     const cy = (minY + maxY) / 2;
-    // Matches Mediabunny/Pixi ground truth (Y = 402..531, cy = 466.5, redPixels = 3701) within <= 4 px.
+    // Matches Mediabunny/Pixi ground truth (Y = 402..531, cy = 466.5) within <= 4 px.
+    // Windows DirectWrite falls back to Arial Bold (~3701 red px); Linux fontconfig falls back to DejaVu/Liberation Sans (~2676 red px).
     expect(Math.abs(minY - 402)).toBeLessThanOrEqual(4);
     expect(Math.abs(maxY - 531)).toBeLessThanOrEqual(4);
     expect(Math.abs(cy - 466.5)).toBeLessThanOrEqual(4);
-    expect(redPx).toBeGreaterThanOrEqual(3300);
+    const minExpectedRedPx = process.platform === 'win32' ? 3300 : 2400;
+    expect(redPx).toBeGreaterThanOrEqual(minExpectedRedPx);
     expect(redPx).toBeLessThanOrEqual(4100);
   });
 

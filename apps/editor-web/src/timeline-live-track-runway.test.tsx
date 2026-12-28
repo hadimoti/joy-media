@@ -95,17 +95,32 @@ describe('5C-02 & 5C-03 live wiring in TimelinePanel.tsx', () => {
       );
     });
 
-    // 5C-02: Visual tracks count bottom-up (V2 above V1), audio top-down (A1).
-    const trackCodes = [...host.querySelectorAll<HTMLElement>('.timeline-track .track-code')].map(
-      (el) => el.textContent?.trim(),
-    );
-    expect(trackCodes).toEqual(['V2', 'V1', 'A1']);
+    // 5C-02: Visual tracks count bottom-up (V2 above V1), audio top-down (A1), with SVG family icons.
+    const trackControlsLabels = [
+      ...host.querySelectorAll<HTMLElement>('.timeline-track .timeline-track-controls'),
+    ].map((el) => el.getAttribute('aria-label'));
+    expect(trackControlsLabels).toEqual([
+      'V2 track controls',
+      'V1 track controls',
+      'A1 track controls',
+    ]);
+    const familyIcons = [
+      ...host.querySelectorAll<HTMLElement>('.timeline-track .timeline-track-family-icon'),
+    ].map((el) => el.dataset.trackFamilyIcon);
+    expect(familyIcons).toEqual(['visual', 'visual', 'audio']);
 
     // Custom names survive ("Titles", "Dialogue"), while redundant default "Video 1" is not duplicated.
+    // Note: visual tracks display in descending order (`track-v-bottom` order 1 = V2, `track-v-top` order 0 = V1).
     const topTrack = host.querySelector<HTMLElement>('[data-track-id="track-v-top"]')!;
     const botTrack = host.querySelector<HTMLElement>('[data-track-id="track-v-bottom"]')!;
-    expect(topTrack.querySelector('.track-name')?.textContent?.trim()).toBe('Titles');
-    expect(botTrack.querySelector('.track-name')).toBeNull();
+    const audioTrack = host.querySelector<HTMLElement>('[data-track-id="track-a-1"]')!;
+    expect(topTrack.querySelector('.timeline-track-label')?.getAttribute('title')).toBe(
+      'V1 Titles',
+    );
+    expect(botTrack.querySelector('.timeline-track-label')?.getAttribute('title')).toBe('V2');
+    expect(audioTrack.querySelector('.timeline-track-label')?.getAttribute('title')).toBe(
+      'A1 Dialogue',
+    );
 
     // No idle DSP dot when no active DSP effects exist.
     expect(host.querySelectorAll('[data-track-dsp-active="true"]')).toHaveLength(0);

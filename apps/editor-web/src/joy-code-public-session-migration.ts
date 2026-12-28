@@ -24,41 +24,68 @@ import {
 import { projectJoyCodeSessionContractFromBrowser } from './joy-code-session-contract.js';
 
 const version = JOY_CODE_PUBLIC_VERSION;
+const MAX_PUBLIC_TEXT_PART_BYTES = 24_000;
 const encoder = new TextEncoder();
 
-function projectLegacyPart(part: JoyCodeSessionConversationPart): JoyCodePublicPart {
+function splitPublicTextParts(text: string): JoyCodePublicPart[] {
+  if (text.length <= 8_000 || encoder.encode(text).byteLength <= MAX_PUBLIC_TEXT_PART_BYTES) {
+    return [{ version, kind: 'text', text }];
+  }
+  const chunks: JoyCodePublicPart[] = [];
+  let chunk = '';
+  let chunkBytes = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    const charBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (chunkBytes + charBytes > MAX_PUBLIC_TEXT_PART_BYTES) {
+      chunks.push({ version, kind: 'text', text: chunk });
+      chunk = ch;
+      chunkBytes = charBytes;
+    } else {
+      chunk += ch;
+      chunkBytes += charBytes;
+    }
+  }
+  if (chunk.length > 0) {
+    chunks.push({ version, kind: 'text', text: chunk });
+  }
+  return chunks;
+}
+
+function projectLegacyParts(part: JoyCodeSessionConversationPart): readonly JoyCodePublicPart[] {
   switch (part.kind) {
     case 'text':
-      return { version, kind: 'text', text: part.text };
+      return splitPublicTextParts(part.text);
     case 'edit-receipt':
-      return { version, kind: 'legacy-edit-receipt', changes: part.changes };
+      return [{ version, kind: 'legacy-edit-receipt', changes: part.changes }];
     case 'image':
     case 'video':
-      return {
-        version,
-        kind: 'legacy-media',
-        jobId: part.jobId,
-        mediaKind: part.kind,
-        label: part.label,
-      };
+      return [
+        {
+          version,
+          kind: 'legacy-media',
+          jobId: part.jobId,
+          mediaKind: part.kind,
+          label: part.label,
+        },
+      ];
     case 'job':
-      return {
-        version,
-        kind: 'legacy-media',
-        jobId: part.jobId,
-        mediaKind: part.mediaKind,
-        state: part.state,
-        startedAt: part.startedAt,
-        endedAt: part.endedAt,
-      };
+      return [
+        {
+          version,
+          kind: 'legacy-media',
+          jobId: part.jobId,
+          mediaKind: part.mediaKind,
+          state: part.state,
+          startedAt: part.startedAt,
+          endedAt: part.endedAt,
+        },
+      ];
     case 'acp-activity':
-      return {
-        version,
-        kind: 'text',
-        text:
-          part.reasoning ??
+      return splitPublicTextParts(
+        part.reasoning ??
           (part.toolCount > 0 ? `Ran ${part.toolCount} tool actions.` : 'Completed tool turn.'),
-      };
+      );
   }
 }
 
@@ -99,12 +126,23 @@ export function inspectJoyCodePublicSessionFromV3(
   let omittedForByteLimit = 0;
   const rows = [...recovered].reverse();
   for (const message of rows) {
-    const parts = (message.parts ?? []).map(projectLegacyPart);
+    const projectedParts = (message.parts ?? []).flatMap(projectLegacyParts);
+    const firstLegacyPart = message.parts?.[0];
+    const leadingLegacyText =
+      firstLegacyPart?.kind === 'text'
+        ? firstLegacyPart.text
+        : firstLegacyPart?.kind === 'acp-activity'
+          ? (firstLegacyPart.reasoning ??
+            (firstLegacyPart.toolCount > 0
+              ? `Ran ${firstLegacyPart.toolCount} tool actions.`
+              : 'Completed tool turn.'))
+          : undefined;
     // Only the leading part mirrors the old body. A later matching part can
     // be a distinct utterance and must not suppress the original body.
-    if (message.body && !(parts[0]?.kind === 'text' && parts[0].text === message.body)) {
-      parts.unshift({ version, kind: 'text', text: message.body });
-    }
+    const parts: JoyCodePublicPart[] =
+      message.body && leadingLegacyText !== message.body
+        ? [...splitPublicTextParts(message.body), ...projectedParts]
+        : [...projectedParts];
     if (message.failureKey) parts.push({ version, kind: 'legacy-failure', code: 'legacy-failure' });
     const row = JSON.stringify({
       version,

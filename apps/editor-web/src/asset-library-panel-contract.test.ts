@@ -153,7 +153,9 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(categoriesSlice).not.toContain("'all'");
     expect(categoriesSlice).not.toContain("label: 'All'");
     expect(panelSource).toContain('formatCompactTabCount(count)');
-    expect(panelSource).toMatch(/entry\.id === '3d'\s*\?\s*models3d\.length/);
+    expect(panelSource).toMatch(
+      /'3d':\s*models3dLoadedRef\.current\s*\?\s*models3d\.length\s*:\s*models3dTotal/,
+    );
   });
 
   it('associates a cross-project catalog asset before adding it to the timeline', () => {
@@ -197,10 +199,10 @@ describe('AssetLibraryPanel successful import contract', () => {
     expect(panelSource).toContain('icon: ASSET_CATEGORY_ICONS[entry.id]');
     expect(panelSource).toContain('ariaLabel:');
     expect(panelSource).toContain('tooltip:');
-    expect(panelSource).toMatch(/entry\.id === '3d'\s*\?\s*models3d\.length/);
-    expect(panelSource).toContain(
-      'sourceItems.filter(({ asset }) => asset.kind === entry.id).length',
+    expect(panelSource).toMatch(
+      /'3d':\s*models3dLoadedRef\.current\s*\?\s*models3d\.length\s*:\s*models3dTotal/,
     );
+    expect(panelSource).toContain('counts[asset.kind] += 1;');
     expect(panelSource).toContain('activeTab={category}');
     expect(panelSource).toContain('setCategory(nextCategory)');
   });

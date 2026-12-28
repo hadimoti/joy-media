@@ -94,6 +94,25 @@ describe('screenOutboundTelegramText', () => {
         { wrapBackticks: false },
       ),
     ).toBe('<b>Saved</b> <code>project15-v123-final.mp4</code>');
+
+    // Cross-platform POSIX verified export paths + file:/// URLs work identically on Windows & Linux
+    const posixVerified = [
+      {
+        canonicalOutputPath: '/home/creator/Exports/reel cut v123.mp4',
+        fileName: '',
+      },
+    ];
+    const posixScreened = screenOutboundTelegramText(
+      [
+        'Exported to /home/creator/Exports/reel cut v123.mp4.',
+        'Link: (file:///home/creator/Exports/reel%20cut%20v123.mp4)',
+      ].join('\n'),
+      { verifiedExports: posixVerified },
+    );
+    expect(posixScreened.safe).toBe(true);
+    expect(posixScreened.text).toContain('`reel cut v123.mp4`');
+    expect(posixScreened.text).not.toContain('/home/creator');
+    expect(posixScreened.text).not.toContain('file:///');
   });
 });
 

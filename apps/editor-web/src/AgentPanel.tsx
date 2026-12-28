@@ -5456,7 +5456,7 @@ export function AgentPanel({
       appendMessage(
         threadId,
         'assistant',
-        'Local-only mode is enabled and blocks remote or LAN models. Use a loopback model or turn off Local-only mode in Joy Code Settings under Safety and limits. Your draft has been kept.',
+        'Local-only mode is enabled. Remote and LAN models are blocked; use a loopback model or turn off Local-only mode in Joy Code Settings under Safety and limits. Your draft has been kept.',
       );
       return;
     }

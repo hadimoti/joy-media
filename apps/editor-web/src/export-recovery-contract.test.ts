@@ -88,7 +88,7 @@ describe('App export recovery contract', () => {
   it('publishes only a fully committed durable blob and removes incomplete cache output', () => {
     const verifiedPut = exportCallback.indexOf('cache.putVerified(entryId, exportResult.blob)');
     const preview = exportCallback.indexOf('pendingExportUrl = URL.createObjectURL(durableBlob)');
-    const metadata = exportCallback.indexOf('session.synchronizeVisualProject({', preview);
+    const metadata = exportCallback.indexOf('session.synchronizeVisualProject(', preview);
     const completed = exportCallback.indexOf("status: 'completed'", metadata);
     const completedHistory = exportCallback.indexOf('recordExportEntry(completedEntry)', completed);
     const ledgerFinish = exportCallback.indexOf(
@@ -128,7 +128,7 @@ describe('App export recovery contract', () => {
       digest,
     );
     const metadataCommit = exportCallback.indexOf(
-      'session.synchronizeVisualProject({',
+      'session.synchronizeVisualProject(',
       finalRevisionCheck,
     );
 
@@ -136,8 +136,11 @@ describe('App export recovery contract', () => {
     expect(digest).toBeGreaterThanOrEqual(0);
     expect(finalRevisionCheck).toBeGreaterThan(digest);
     expect(metadataCommit).toBeGreaterThan(finalRevisionCheck);
-    expect(exportCallback.slice(metadataCommit, metadataCommit + 180)).toContain(
+    expect(exportCallback.slice(metadataCommit, metadataCommit + 240)).toContain(
       '...session.visualProject',
+    );
+    expect(exportCallback.slice(metadataCommit, metadataCommit + 240)).toContain(
+      '{ rebaseMetadata: true }',
     );
   });
 
@@ -148,7 +151,7 @@ describe('App export recovery contract', () => {
       verifiedPut,
     );
     const metadataCommit = exportCallback.indexOf(
-      'session.synchronizeVisualProject({',
+      'session.synchronizeVisualProject(',
       finalRevisionCheck,
     );
     const completedHistory = exportCallback.indexOf(
@@ -207,7 +210,7 @@ describe('App export recovery contract', () => {
 
   it('retries the same logical export identity and refuses changed retry inputs', () => {
     expect(exportCallback).toMatch(
-      /const activeExportPreset = retryPreset \?\? (?:\w+\?\.batch\?\.preset \?\? )?exportPreset/,
+      /const activeExportPreset =\s*retryPreset \?\? (?:\w+\?\.batch\?\.preset \?\? )?(?:\w+\?\.presetOverride \?\? )?exportPreset/,
     );
     expect(exportCallback).toMatch(/const entryId =\s*retryEntry\?\.id \?\?/);
     expect(exportCallback).toContain('`export-${Date.now()}`');

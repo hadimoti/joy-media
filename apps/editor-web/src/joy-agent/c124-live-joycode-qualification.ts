@@ -63,7 +63,7 @@ export async function runPackagedJoyCodeQualificationMatrix() {
     logoMatrix.local === 'joy-custom' &&
     logoMatrix.unknown === 'joy-custom';
 
-  // 2) 6B.1-03: 64-exchange override + adapter ceilings + expiring approval clock + all 5 permission classes
+  // 2) 6B.1-03: 64-exchange override + adapter ceilings + expiring approval clock + all 6 permission classes
   const overridePolicy = resolveJoyAgentPolicy({ maxExchanges: 64 });
   const ledger = new JoyAgentBudgetLedger({ policy: overridePolicy, now: () => 1_000 });
   ledger.recordExchange();
@@ -76,7 +76,7 @@ export async function runPackagedJoyCodeQualificationMatrix() {
   const approvalAfterExpiry = approvalClock.check(clockNow).expired;
   const permPolicy = createJoyAgentPermissionPolicy({
     executionMode: 'preview-and-approve',
-    allowedClasses: ['local-read', 'edit'],
+    allowedClasses: ['local-read', 'local-generation', 'edit'],
     approvalRequiredClasses: ['edit'],
     privacyMode: 'local-only',
   });

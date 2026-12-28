@@ -22,6 +22,7 @@ type SceneVariables = Readonly<Record<string, Readonly<Record<string, string | n
 
 interface ClipLike {
   readonly id: string;
+  readonly assetId?: string | undefined;
   readonly startUs: number;
   readonly durationUs: number;
   readonly sourceInUs?: number | undefined;
@@ -37,6 +38,7 @@ interface CompositionLike {
 
 interface UniversalTimelineItemLike {
   readonly id: string;
+  readonly elementKind?: string | undefined;
   readonly startUs: number;
   readonly durationUs: number;
   readonly sourceInUs?: number | undefined;
@@ -87,6 +89,24 @@ export function resolveHtmlSceneObjectTimesUs(
     }
   }
 
+  const rawElementKinds = visualProject.pluginData?.['joy.timelineElementKinds'];
+  const elementKinds =
+    rawElementKinds !== null &&
+    typeof rawElementKinds === 'object' &&
+    !Array.isArray(rawElementKinds)
+      ? (rawElementKinds as Readonly<Record<string, unknown>>)
+      : undefined;
+  const isDedicatedHtmlSceneClip = (clip: {
+    readonly id: string;
+    readonly assetId?: string | undefined;
+    readonly elementKind?: string | undefined;
+    readonly source?: { readonly kind: string } | undefined;
+  }): boolean =>
+    clip.elementKind === 'html-scene' ||
+    elementKinds?.[clip.id] === 'html-scene' ||
+    (typeof clip.assetId === 'string' && clip.assetId.startsWith('html-scene:')) ||
+    clip.source?.kind === 'object';
+
   type IndexedClipTiming = {
     readonly startUs: number;
     readonly durationUs: number;
@@ -99,6 +119,9 @@ export function resolveHtmlSceneObjectTimesUs(
   const clipIndex = new Map<string, IndexedClipTiming>();
   const indexClip = (clip: {
     readonly id: string;
+    readonly assetId?: string | undefined;
+    readonly elementKind?: string | undefined;
+    readonly source?: { readonly kind: string } | undefined;
     readonly startUs: number;
     readonly durationUs: number;
     readonly sourceInUs?: number | undefined;
@@ -111,7 +134,7 @@ export function resolveHtmlSceneObjectTimesUs(
     clipIndex.set(clip.id, {
       startUs: clip.startUs,
       durationUs: clip.durationUs,
-      sourceInUs: clip.sourceInUs ?? 0,
+      sourceInUs: isDedicatedHtmlSceneClip(clip) ? (clip.sourceInUs ?? 0) : 0,
       ...(clip.playbackRate !== undefined ? { playbackRate: clip.playbackRate } : {}),
       ...(clip.reversed !== undefined ? { reversed: clip.reversed } : {}),
       ...(clip.timeRemap !== undefined ? { timeRemap: clip.timeRemap } : {}),

@@ -8,6 +8,10 @@ import { extractWavWaveformPeaks } from '@joy-media/audio-core';
 import { ProjectWaveform } from './LibraryWaveform.js';
 import { TimelineElementMedia } from './TimelineElementVisual.js';
 import { clearTimelineMediaCaches, TimelineMediaCacheScope } from './timeline-media-cache.js';
+import {
+  LIBRARY_WAVEFORM_MAX_HEIGHT_RATIO,
+  LIBRARY_WAVEFORM_PALETTE,
+} from './waveform-canvas-painter.js';
 
 const desktop = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('./desktop-client.js', async (original) => ({
@@ -130,22 +134,44 @@ async function exerciseMountedWaveform(fineZoom: boolean, sourceProgress = false
     height: 40,
     toJSON: () => ({}),
   });
-  let draws: { x: number; y: number; w: number; h: number; color: string }[] = [];
+  let fills: string[] = [];
+  let strokes: string[] = [];
+  let points: { x: number; y: number }[] = [];
+  let clipRects: { x: number; y: number; w: number; h: number }[] = [];
   const context = {
     setTransform() {},
     clearRect() {
-      draws = [];
+      fills = [];
+      strokes = [];
+      points = [];
+      clipRects = [];
     },
     fillText() {},
     save() {},
     restore() {},
     beginPath() {},
-    rect() {},
-    clip() {},
-    fillRect(x: number, y: number, w: number, h: number) {
-      draws.push({ x, y, w, h, color: this.fillStyle });
+    closePath() {},
+    rect(x: number, y: number, w: number, h: number) {
+      clipRects.push({ x, y, w, h });
     },
+    clip() {},
+    moveTo(x: number, y: number) {
+      points.push({ x, y });
+    },
+    lineTo(x: number, y: number) {
+      points.push({ x, y });
+    },
+    fill() {
+      fills.push(this.fillStyle);
+    },
+    stroke() {
+      strokes.push(this.strokeStyle);
+    },
+    fillRect() {},
     fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineJoin: 'miter',
   };
   const canvas: { getContext(type: '2d'): CanvasRenderingContext2D | null } =
     HTMLCanvasElement.prototype;
@@ -216,19 +242,39 @@ async function exerciseMountedWaveform(fineZoom: boolean, sourceProgress = false
       expect(desktop.request).toHaveBeenCalledOnce();
       expect(load).not.toHaveBeenCalled();
     });
-    expect(draws.length).toBeLessThan(5);
+    const baselineY = 39.5;
+    const usableHeight = 38 * LIBRARY_WAVEFORM_MAX_HEIGHT_RATIO;
+    // Deduplicate curve peaks (fill path + contour stroke path share vertices).
+    const peakSamples = new Map<number, number>();
+    for (const pt of points) {
+      const amp = baselineY - pt.y;
+      if (amp > 0.01) peakSamples.set(Math.round(pt.x * 100), amp);
+    }
+    expect(fills).toEqual([LIBRARY_WAVEFORM_PALETTE.fill]);
+    expect(peakSamples.size).toBeLessThan(5);
     // PCM impulse at 0.5s, 75% magnitude; a separate 50% impulse is at the final sample.
-    expect(draws.some((d) => d.x >= 36 && d.x <= 42 && Math.abs(d.h - 30) < 0.01)).toBe(true);
-    expect(draws.some((d) => d.x >= 156 && Math.abs(d.h - 20) < 0.01)).toBe(true);
+    expect(
+      [...peakSamples.entries()].some(
+        ([x100, amp]) => x100 >= 3600 && x100 <= 4200 && Math.abs(amp - 0.75 * usableHeight) < 0.05,
+      ),
+    ).toBe(true);
+    expect(
+      [...peakSamples.entries()].some(
+        ([x100, amp]) => x100 >= 15600 && Math.abs(amp - 0.5 * usableHeight) < 0.05,
+      ),
+    ).toBe(true);
     expect(heights().some((h, i) => i >= 10 && i <= 12 && Math.abs(h - 75) < 0.004)).toBe(true);
     expect(Math.abs(heights().at(-1)! - 50)).toBeLessThan(0.004);
     expect(heights().filter((h) => h > 0).length).toBeLessThan(5);
     if (sourceProgress) {
       await act(async () => render(loud, 'w1', 160, 2_000_125, 1_000_000));
-      expect(draws.some((d) => d.color === '#eeeeef' && d.x < 80)).toBe(true);
-      expect(draws.some((d) => d.color === '#c4c4c7' && d.x >= 80)).toBe(true);
+      expect(fills).toEqual([LIBRARY_WAVEFORM_PALETTE.fill, LIBRARY_WAVEFORM_PALETTE.playedFill]);
+      expect(strokes).toContain(LIBRARY_WAVEFORM_PALETTE.playedContour);
+      expect(strokes).toContain(LIBRARY_WAVEFORM_PALETTE.playhead);
+      expect(clipRects.some((r) => r.x === 0 && Math.abs(r.w - 80) < 0.1 && r.h === 40)).toBe(true);
       await act(async () => render(loud, 'w1'));
-      expect(draws.every((d) => d.color === '#c4c4c7')).toBe(true);
+      expect(fills).toEqual([LIBRARY_WAVEFORM_PALETTE.fill]);
+      expect(strokes).not.toContain(LIBRARY_WAVEFORM_PALETTE.playhead);
       expect(desktop.request).toHaveBeenCalledOnce();
       return;
     }
@@ -274,7 +320,7 @@ async function exerciseMountedWaveform(fineZoom: boolean, sourceProgress = false
       expect(heights()).toEqual(Array(46).fill(0));
       expect(origin()).toBe('packed');
     });
-    expect(draws).toHaveLength(0);
+    expect(fills).toHaveLength(0);
     expect(desktop.request).toHaveBeenCalledTimes(2);
     expect(load).not.toHaveBeenCalled();
 

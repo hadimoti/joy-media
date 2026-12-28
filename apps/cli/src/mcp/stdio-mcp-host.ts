@@ -3027,13 +3027,29 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                 : (JSON.parse(stackRow.base_bundle_json) as ProjectDocumentBundle);
 
             if (baseBundle === undefined || baseRevision === undefined) {
-              const hasMcpUndoHistory =
+              const hasActiveMcpUndoHistory =
                 headDb
                   .prepare(
                     'SELECT 1 AS ok FROM mcp_undo_stack WHERE project_id = ? AND undone = 0 LIMIT 1',
                   )
                   .get(projectId) !== undefined;
-              if (!hasMcpUndoHistory) {
+              const priorUndoReceipts = headDb
+                .prepare(
+                  `SELECT receipt_json FROM mcp_operation_receipts
+                   WHERE project_id = ? AND tool_name = 'joy_undo'`,
+                )
+                .all(projectId) as Array<{ readonly receipt_json: string }>;
+              const isPriorUndoRevision = priorUndoReceipts.some((row) => {
+                try {
+                  return (
+                    (JSON.parse(row.receipt_json) as { readonly revision?: unknown }).revision ===
+                    input.expectedRevision
+                  );
+                } catch {
+                  return false;
+                }
+              });
+              if (!hasActiveMcpUndoHistory && !isPriorUndoRevision) {
                 const nativeUndo = store.readUndoHead(projectId, input.expectedRevision);
                 if (nativeUndo !== undefined) {
                   baseRevision = nativeUndo.revision;

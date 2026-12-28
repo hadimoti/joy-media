@@ -8381,6 +8381,7 @@ function assertClipAppearanceArguments(kind: string | undefined, flags: CliFlags
     'json',
     'machine',
     'apply',
+    ...(flags.machine !== undefined ? (['timeoutMs'] as const) : []),
   ];
   if (
     Object.entries(flags).some(

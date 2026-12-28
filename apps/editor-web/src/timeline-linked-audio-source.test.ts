@@ -23,11 +23,11 @@ describe('collectLinkedAudioInputs', () => {
       }),
     ];
     const inputs = collectLinkedAudioInputs(tracks);
-    // Audio rows display in descending order, so the highest order is A1.
-    expect(inputs.a1TrackId).toBe('a-high');
+    // Audio rows display in ascending NLE order (top-down: A1=0 above A2=2), so the lowest order is A1.
+    expect(inputs.a1TrackId).toBe('a-low');
     expect(inputs.a1Clips).toEqual([
-      { startUs: SECOND_US, durationUs: SECOND_US },
       { startUs: 0, durationUs: SECOND_US },
+      { startUs: SECOND_US, durationUs: SECOND_US },
     ]);
     expect(inputs.videoClips.map((clip) => clip.clipId)).toEqual(['clip-a']);
     expect(inputs.videoClips[0]).toMatchObject({
@@ -41,7 +41,7 @@ describe('collectLinkedAudioInputs', () => {
   it('puts the strips on the first audio row that is shown when A1 is hidden', () => {
     const tracks = [
       track('v1', 1, 'visual', { clips: [makeVideoClip('clip-a', 0, 2 * SECOND_US)] }),
-      track('a-hidden', 3, 'audio', { enabled: false }),
+      track('a-hidden', 0, 'audio', { enabled: false }),
       track('a-shown', 2, 'audio'),
     ];
     expect(collectLinkedAudioInputs(tracks).a1TrackId).toBe('a-shown');
