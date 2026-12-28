@@ -35,11 +35,12 @@ it('fills rounded timeline toolbar button badges with the darker inset gray (#19
   );
 });
 
-it('renders crisp darker vertical divider lines on the timeline toolbar', () => {
+it('renders crisp lighter vertical divider lines on the timeline toolbar', () => {
+  expect(css).toMatch(/--joy-border-strong:\s*rgba\(255,\s*255,\s*255,\s*0\.2\)\s*;/u);
   expect(css).toMatch(
-    /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-range-track-inset\)\s*;[^}]*opacity:\s*1\s*;/u,
+    /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-border-strong\)\s*;[^}]*opacity:\s*1\s*;/u,
   );
   expect(polishCss).toMatch(
-    /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-range-track-inset\)\s*;[^}]*opacity:\s*1\s*;/u,
+    /\.timeline-toolbar-sep\s*\{[^}]*background:\s*var\(--joy-border-strong\)\s*;[^}]*opacity:\s*1\s*;/u,
   );
 });
