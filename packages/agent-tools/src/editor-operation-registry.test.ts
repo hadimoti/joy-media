@@ -142,6 +142,7 @@ describe('JOY editor operation registry', () => {
       'stock.importAndPlace',
       'text.setStyle',
       'timeline.addTrack',
+      'visualObject.remove',
     ]);
     expect(JOY_MCP_OPERATION_DEFINITIONS.some((d) => d.kind === 'stock.importAndPlace')).toBe(true);
     expect(JOY_MCP_OPERATION_DEFINITIONS.some((d) => d.kind === 'text.setStyle')).toBe(true);

@@ -131,6 +131,103 @@ function isInternalEntry(value: unknown): boolean {
   return isRecord(value) && value['internal'] === true;
 }
 
+function normalizeRootKey(directory: string): string {
+  const normalized = path.normalize(directory);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+interface CachedCatalogIndex {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly byId: ReadonlyMap<string, readonly Record<string, unknown>[]>;
+  readonly counts: {
+    readonly total: number;
+    readonly audio: number;
+    readonly image: number;
+    readonly video: number;
+  };
+}
+
+const catalogIndexCache = new Map<string, CachedCatalogIndex>();
+const MAX_CATALOG_INDEX_CACHE_ENTRIES = 16;
+
+function invalidateCatalogIndexCache(directory?: string): void {
+  if (directory === undefined) {
+    catalogIndexCache.clear();
+    return;
+  }
+  catalogIndexCache.delete(normalizeRootKey(directory));
+}
+
+function sameCatalogStat(
+  a: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+  b: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+async function readCachedCatalogIndex(root: string): Promise<CachedCatalogIndex> {
+  const catalogPath = path.join(root, 'catalog.json');
+  const key = normalizeRootKey(root);
+  const currentStat = await lstat(catalogPath, { bigint: true });
+  if (!currentStat.isFile() || currentStat.isSymbolicLink()) {
+    throw new Error('Invalid asset library catalog.');
+  }
+  const cached = catalogIndexCache.get(key);
+  if (cached !== undefined && sameCatalogStat(cached, currentStat)) {
+    return cached;
+  }
+  const parsed = (await readAssetLibraryCatalog(root)) as { assets?: unknown };
+  if (!isRecord(parsed) || !Array.isArray(parsed['assets'])) {
+    throw new Error('Invalid library catalog.');
+  }
+  const afterStat = await lstat(catalogPath, { bigint: true });
+  if (!sameCatalogStat(currentStat, afterStat)) {
+    throw new Error('Invalid asset library catalog.');
+  }
+  const byId = new Map<string, Record<string, unknown>[]>();
+  let audio = 0;
+  let image = 0;
+  let video = 0;
+  let total = 0;
+  for (const entry of parsed['assets']) {
+    if (!isRecord(entry) || isInternalEntry(entry)) continue;
+    total += 1;
+    if (entry['kind'] === 'audio') audio += 1;
+    else if (entry['kind'] === 'image') image += 1;
+    else if (entry['kind'] === 'video') video += 1;
+    const id = entry['id'];
+    if (typeof id === 'string') {
+      const list = byId.get(id);
+      if (list === undefined) byId.set(id, [entry]);
+      else list.push(entry);
+    }
+  }
+  const index: CachedCatalogIndex = {
+    dev: afterStat.dev,
+    ino: afterStat.ino,
+    size: afterStat.size,
+    mtimeNs: afterStat.mtimeNs,
+    ctimeNs: afterStat.ctimeNs,
+    byId,
+    counts: { total, audio, image, video },
+  };
+  if (catalogIndexCache.size >= MAX_CATALOG_INDEX_CACHE_ENTRIES) {
+    catalogIndexCache.delete(catalogIndexCache.keys().next().value!);
+  }
+  catalogIndexCache.set(key, index);
+  return index;
+}
+
 function catalogCounts(assets: readonly unknown[]): {
   total: number;
   audio: number;
@@ -201,10 +298,12 @@ async function updateCatalogAssets(
     ...(binding.parent === undefined ? {} : { parent: binding.parent }),
   };
   const requireCurrentRoot = async (): Promise<void> => {
-    if (options.directory() !== directory) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+    if (normalizeRootKey(options.directory()) !== normalizeRootKey(directory))
+      throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
     await requireRootBinding(binding);
     await requireOperationParentUnchanged();
-    if (options.directory() !== directory) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
+    if (normalizeRootKey(options.directory()) !== normalizeRootKey(directory))
+      throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
   };
   const catalogPath = path.join(directory, 'catalog.json');
   const backupPath = `${catalogPath}.joy-media-backup`;
@@ -271,6 +370,7 @@ async function updateCatalogAssets(
       // As with removeEntry, this check cannot make a path-based rename atomic.
       await requireCurrentRoot();
       await (options.renameCatalogTemporaryFile ?? rename)(temporaryPath, catalogPath);
+      invalidateCatalogIndexCache(directory);
       temporaryPath = undefined;
       catalogWritten = true;
     }
@@ -410,7 +510,10 @@ export function createAssetLibraryCatalogWitnesses(
   const issued = new Map<string, AssetLibraryRootBinding>();
   const containsRoot = (root: string): boolean => {
     const configured = directory();
-    return typeof configured === 'string' ? configured === root : configured.includes(root);
+    const key = normalizeRootKey(root);
+    return typeof configured === 'string'
+      ? normalizeRootKey(configured) === key
+      : configured.some((entry) => normalizeRootKey(entry) === key);
   };
   const checkRead = (read: AssetLibraryCatalogRead): void => {
     if (generation !== read.generation || !containsRoot(read.binding.directory)) {
@@ -433,7 +536,7 @@ export function createAssetLibraryCatalogWitnesses(
       for (const [token, binding] of issued) {
         if (
           binding.isValid?.() !== false &&
-          binding.directory === read.binding.directory &&
+          normalizeRootKey(binding.directory) === normalizeRootKey(read.binding.directory) &&
           binding.dev === read.binding.dev &&
           binding.ino === read.binding.ino &&
           binding.birthtimeNs === read.binding.birthtimeNs &&
@@ -881,6 +984,7 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
           requireOriginalRoot();
           await requireRootBinding(binding);
           await (options.renameCatalogTemporaryFile ?? rename)(temporaryPath, catalogPath);
+          invalidateCatalogIndexCache(directory);
           temporaryPath = undefined;
           removed = true;
         }
@@ -1182,11 +1286,8 @@ export async function readVerifiedAssetLibraryOriginal(
     throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
   await requireRootBinding(binding);
   const root = await realpath(binding.directory);
-  const catalog = (await readAssetLibraryCatalog(root)) as { assets?: unknown };
-  if (!Array.isArray(catalog.assets)) throw new Error('Invalid library catalog.');
-  const matches = catalog.assets.filter(
-    (entry) => isRecord(entry) && entry['id'] === id && !isInternalEntry(entry),
-  );
+  const index = await readCachedCatalogIndex(root);
+  const matches = index.byId.get(id) ?? [];
   if (matches.length !== 1 || !isRecord(matches[0]))
     throw new Error('Library entry is unavailable.');
   const entry = matches[0];
@@ -1245,14 +1346,18 @@ export async function resolveLibraryFolderSource(
   if (!match || binding.isValid?.() !== true) throw new Error(ASSET_LIBRARY_ROOT_CHANGED);
   await requireRootBinding(binding);
   const root = await realpath(binding.directory);
-  const catalog = (await readAssetLibraryCatalog(root)) as { assets?: unknown };
-  if (!Array.isArray(catalog.assets)) throw new Error('Invalid library catalog.');
-  const matches = catalog.assets.filter(
-    (entry) => isRecord(entry) && entry['id'] === id && !isInternalEntry(entry),
-  );
+  const index = await readCachedCatalogIndex(root);
+  const matches = index.byId.get(id) ?? [];
   if (matches.length !== 1 || !isRecord(matches[0]))
     throw new Error('Library entry is unavailable.');
   const entry = matches[0];
+  const catalogStamp = {
+    dev: index.dev,
+    ino: index.ino,
+    size: index.size,
+    mtimeNs: index.mtimeNs,
+    ctimeNs: index.ctimeNs,
+  };
   const kind = entry['kind'];
   const descriptor = isRecord(entry['descriptor']) ? entry['descriptor'] : {};
   const mimeType = descriptor['mimeType'];
@@ -1295,30 +1400,42 @@ export async function resolveLibraryFolderSource(
     async valid() {
       try {
         await requireRootBinding(binding);
-        const [ancestorsUnchanged, currentFile, currentRealSource, latest] = await Promise.all([
-          verifyCatalogAncestorsUnchanged(root, location),
-          lstat(sourcePath, { bigint: true }),
-          realpath(sourcePath),
-          resolveLibraryFolderSource(binding, id),
-        ]);
+        const [ancestorsUnchanged, currentFile, currentRealSource, currentCatalogStat] =
+          await Promise.all([
+            verifyCatalogAncestorsUnchanged(root, location),
+            lstat(sourcePath, { bigint: true }),
+            realpath(sourcePath),
+            lstat(path.join(root, 'catalog.json'), { bigint: true }),
+          ]);
+        if (
+          binding.isValid?.() !== true ||
+          !ancestorsUnchanged ||
+          !currentFile.isFile() ||
+          currentFile.isSymbolicLink() ||
+          !sameNormalizedPath(currentRealSource, sourcePath) ||
+          !isContainedInRoot(root, currentRealSource) ||
+          currentFile.dev !== sourceInfo.dev ||
+          currentFile.ino !== sourceInfo.ino ||
+          currentFile.size !== sourceInfo.size ||
+          currentFile.mtimeNs !== sourceInfo.mtimeNs ||
+          currentFile.ctimeNs !== sourceInfo.ctimeNs ||
+          !currentCatalogStat.isFile() ||
+          currentCatalogStat.isSymbolicLink()
+        ) {
+          return false;
+        }
+        // Only re-read/re-resolve the catalog when catalog.json's stat changed.
+        if (sameCatalogStat(currentCatalogStat, catalogStamp)) {
+          return true;
+        }
+        const latest = await resolveLibraryFolderSource(binding, id);
         return (
           latest.sourcePath === sourcePath &&
           latest.sha256 === match[1] &&
           latest.bytes === Number(entry['bytes']) &&
           latest.kind === kind &&
           latest.mimeType === mimeType &&
-          latest.displayName === displayName &&
-          binding.isValid?.() === true &&
-          ancestorsUnchanged &&
-          currentFile.isFile() &&
-          !currentFile.isSymbolicLink() &&
-          sameNormalizedPath(currentRealSource, sourcePath) &&
-          isContainedInRoot(root, currentRealSource) &&
-          currentFile.dev === sourceInfo.dev &&
-          currentFile.ino === sourceInfo.ino &&
-          currentFile.size === sourceInfo.size &&
-          currentFile.mtimeNs === sourceInfo.mtimeNs &&
-          currentFile.ctimeNs === sourceInfo.ctimeNs
+          latest.displayName === displayName
         );
       } catch {
         return false;

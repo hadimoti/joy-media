@@ -137,4 +137,36 @@ describe('shared asset catalog lock', () => {
     expect(replaced).toBe(true);
     expect(await readFile(lockPath, 'utf8')).toBe(replacementToken);
   });
+
+  it('treats EBUSY/EPERM/EACCES during lock inspection as retryable contention', async () => {
+    const lockPath = await temporaryLock();
+    const ownerToken = createAssetCatalogLockToken();
+    await writeFile(lockPath, 'external-holder');
+
+    for (const code of ['EBUSY', 'EPERM', 'EACCES'] as const) {
+      vi.resetModules();
+      vi.doMock('node:fs/promises', async (importOriginal) => {
+        const actual = (await importOriginal()) as Record<string, unknown>;
+        return {
+          ...actual,
+          readFile: vi.fn().mockRejectedValue(Object.assign(new Error(code), { code })),
+        };
+      });
+      try {
+        const mod = await import('./asset-catalog-lock.js');
+        expect(
+          await mod.acquireAssetCatalogLock({
+            lockPath,
+            lockWaitMs: 30,
+            ownerToken,
+            onAcquired: () => undefined,
+            writeOwnerToken: async (handle, token) => handle.writeFile(token),
+          }),
+        ).toBe(false);
+      } finally {
+        vi.doUnmock('node:fs/promises');
+        vi.resetModules();
+      }
+    }
+  });
 });

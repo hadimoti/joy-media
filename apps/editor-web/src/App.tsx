@@ -175,8 +175,13 @@ import {
   hasRenderableExportMedia,
   isExportDurationTimelineClip,
   isExportVisualTimelineClip,
+  isSyntheticScene3dAssetRecord,
   missingColorLutExportDependencies,
 } from './export-media-readiness.js';
+import type {
+  Scene3dFrameSurfaceRenderer as Scene3dFrameSurfaceRendererType,
+  withSceneOccurrenceNodes as WithSceneOccurrenceNodesFn,
+} from './scene-frame-surface.js';
 
 registerBuiltins();
 
@@ -351,7 +356,7 @@ import {
   type BrowserExportResult,
 } from '@joy-media/renderer-pixi/browser-export';
 import type { OfflineMp4Capability } from './offline-mp4-export.js';
-import { HtmlSceneSurfaceCache } from './html-scene-surfaces.js';
+import { HtmlSceneSurfaceCache, resolveHtmlSceneObjectTimesUs } from './html-scene-surfaces.js';
 import { EMPTY_EDITOR_STATE, searchActions, selectedClipSupportsSpeed } from './editor-state.js';
 import { EditorSession } from './editor-session.js';
 import { loadTimelineAssetBlob, mountTimelineMediaCache } from './timeline-media-cache.js';
@@ -4143,24 +4148,6 @@ function EditorWorkspace({
     return () => limiter.cancel();
   }, [projectId, limiterEnabled, limiterCeiling, limiterReleaseUs]);
 
-  // Sync live preview mixer to audioState (mute/solo/gain/pan) — P14.1
-  useEffect(() => {
-    const gainNode = previewGainNodeRef.current;
-    const panNode = previewPanNodeRef.current;
-    const replacementGainNode = replacementGainNodeRef.current;
-    const replacementPanNode = replacementPanNodeRef.current;
-    if (!gainNode || !panNode || !replacementGainNode || !replacementPanNode) return;
-
-    // Master gain from master bus
-    const masterBus = audioState.buses.find((b) => b.id === 'master') ?? audioState.buses[0];
-    if (masterBus) {
-      gainNode.gain.value = masterBus.mute ? 0 : masterBus.gain;
-      panNode.pan.value = masterBus.pan;
-      replacementGainNode.gain.value = masterBus.mute ? 0 : masterBus.gain;
-      replacementPanNode.pan.value = masterBus.pan;
-    }
-  }, [audioState, previewAudioGraphReady]);
-
   if (sessionRef.current === null) {
     const entry = getCatalogProject(storage, projectId);
     if (entry === undefined) throw new Error(`unknown project "${projectId}"`);
@@ -5572,13 +5559,10 @@ function EditorWorkspace({
     state.playheadUs,
     state.playing,
   ]);
-  const resolveAudioAssetUrl = useCallback(
-    async (assetId: string): Promise<string> => {
-      const source = await mediaResolver.resolve(assetId);
-      return source.url;
-    },
-    [mediaResolver],
-  );
+  const resolveAudioAssetUrl = useCallback(async (assetId: string): Promise<string> => {
+    const source = await mediaResolverRef.current.resolve(assetId);
+    return source.url;
+  }, []);
   const exportEditableProject = useCallback(async () => {
     const entry = getCatalogProject(storage, projectId);
     if (entry === undefined) {
@@ -6642,6 +6626,9 @@ function EditorWorkspace({
             transition === undefined
           ) {
             const signal = operation.signalFor(epoch);
+            ensurePreviewAudioGraph();
+            await audioContextRef.current?.resume();
+            if (!operation.isCurrent(epoch)) return false;
             const context = audioContextRef.current;
             const destination = previewGainNodeRef.current;
             if (
@@ -8560,6 +8547,7 @@ function EditorWorkspace({
             (object) =>
               object.kind === 'image' &&
               object.assetId !== undefined &&
+              !isSyntheticScene3dAssetRecord(project.assets[object.assetId]) &&
               (imageIds === undefined || imageIds.has(object.id)),
           )
           .map((object) => object.id),
@@ -8574,6 +8562,7 @@ function EditorWorkspace({
           )
             return;
           const assetRecord = project.assets[object.assetId];
+          if (isSyntheticScene3dAssetRecord(assetRecord)) return;
           const bitmap = await targetCache.syncObject({
             objectId: object.id,
             assetId: object.assetId,
@@ -9035,7 +9024,9 @@ function EditorWorkspace({
       // For an adopted head, mixer rows are derived until an editor action saves audio.
       // Persisting defaults on open invalidates exact apply and Undo receipts.
       if (allowLegacyAudio)
-        session.synchronizeVisualProject(withProjectAudio(session.visualProject, next));
+        session.synchronizeVisualProject(withProjectAudio(session.visualProject, next), {
+          rebaseMetadata: true,
+        });
       audioStateRef.current = next;
       setAudioStateRaw(next);
     } catch (error) {
@@ -11070,6 +11061,8 @@ function EditorWorkspace({
       let activeRenderer: BrowserPixiRenderer | undefined;
       let activeRecorderCanvas: HTMLCanvasElement | undefined;
       let exportSceneCache: HtmlSceneSurfaceCache | undefined;
+      let exportScene3dRenderer: Scene3dFrameSurfaceRendererType | undefined;
+      let withSceneOccurrenceNodesFn: typeof WithSceneOccurrenceNodesFn | undefined;
       let exportImageCache: StickerImageCache | undefined;
       let stagedExportAssetId: string | undefined = retryEntry?.stagedAssetId;
       let internalCleanupUnconfirmed = retryEntry?.internalCleanupUnconfirmed === true;
@@ -11197,13 +11190,13 @@ function EditorWorkspace({
           )
             return false;
           const kind = timelineElementKindForClip(clip, exportElementKinds);
-          const assetKind = exportVisualProject.assets[clip.assetId]?.kind;
-          return isExportVisualTimelineClip(kind, assetKind);
+          const assetRecord = exportVisualProject.assets[clip.assetId];
+          return isExportVisualTimelineClip(kind, assetRecord?.kind, assetRecord);
         });
         const durationTimelineClips = allTimelineClips.filter((clip) => {
           const kind = timelineElementKindForClip(clip, exportElementKinds);
-          const assetKind = exportVisualProject.assets[clip.assetId]?.kind;
-          return isExportDurationTimelineClip(kind, assetKind);
+          const assetRecord = exportVisualProject.assets[clip.assetId];
+          return isExportDurationTimelineClip(kind, assetRecord?.kind, assetRecord);
         });
         const contentEndUs = durationTimelineClips.reduce(
           (end, clip) => Math.max(end, clip.startUs + clip.durationUs),
@@ -11329,6 +11322,11 @@ function EditorWorkspace({
         const hasHtmlScenes = Object.values(exportVisualProject.visualObjects).some(
           (object) => object.kind === 'html-scene',
         );
+        const hasLiveScene3dClips = allTimelineClips.some(
+          (clip) =>
+            timelineElementKindForClip(clip, exportElementKinds) === 'scene3d' &&
+            isSyntheticScene3dAssetRecord(exportVisualProject.assets[clip.assetId]),
+        );
         // Only scan frame samples when no playable or accepted-missing visual already satisfies the gate.
         const hasVisibleOverlays =
           exportClips.length === 0 && missingVisualIds.size === 0
@@ -11349,7 +11347,10 @@ function EditorWorkspace({
                     }),
               })
             : false;
-        if (exportLacksVisualSource(exportClips.length, hasVisibleOverlays, missingVisualIds.size))
+        if (
+          !hasLiveScene3dClips &&
+          exportLacksVisualSource(exportClips.length, hasVisibleOverlays, missingVisualIds.size)
+        )
           throw new Error('No playable visual clips are available for export');
         // Audio lanes use video leaves in the timeline model, but have no visual
         // boundary. Keep their mix inputs independent of visual preparation.
@@ -11897,6 +11898,11 @@ function EditorWorkspace({
         // unbounded browser memory. `captureFull` returns only the current
         // frame and is released before the next frame is painted.
         exportSceneCache = hasHtmlScenes ? new HtmlSceneSurfaceCache() : undefined;
+        if (hasLiveScene3dClips) {
+          const sceneSurfaceMod = await import('./scene-frame-surface.js');
+          exportScene3dRenderer = new sceneSurfaceMod.Scene3dFrameSurfaceRenderer();
+          withSceneOccurrenceNodesFn = sceneSurfaceMod.withSceneOccurrenceNodes;
+        }
         await audioContext.resume();
         setExportStatus(
           `Encoding ${totalFrames} preview-equivalent H.264/AAC frames${colorFallbackStatus}…`,
@@ -12136,6 +12142,11 @@ function EditorWorkspace({
                     width,
                     height,
                     signal: abortController.signal,
+                    objectTimesUs: resolveHtmlSceneObjectTimesUs(
+                      exportVisualProject,
+                      exportTimelineProject,
+                      timeUs,
+                    ),
                     variables: seedSceneVariables(exportVisualProject),
                     agentHtmlScenes: (
                       exportVisualProject as {
@@ -12149,6 +12160,21 @@ function EditorWorkspace({
               for (const [id, bitmap] of scenes) bitmaps.set(id, bitmap);
             }
             for (const [id, bitmap] of ownedImageCache.bitmaps(timeUs)) bitmaps.set(id, bitmap);
+            const rendered3d =
+              exportScene3dRenderer === undefined
+                ? []
+                : await exportScene3dRenderer.renderActiveOccurrences({
+                    visualProject: exportVisualProject,
+                    timelineProject: exportTimelineProject,
+                    sample: { timeUs },
+                    width,
+                    height,
+                    loadProjectAssetBlob: loadExportAssetBlob,
+                    signal: abortController.signal,
+                  });
+            for (const surface of rendered3d) {
+              bitmaps.set(surface.bitmapKey, surface.bitmap);
+            }
             applyClipGradesToTransitionBitmaps(
               exportVisualProject,
               exportTimelineProject,
@@ -12158,9 +12184,14 @@ function EditorWorkspace({
               exportColorLutResolver.resolveColorLut,
             );
             const frame = buildFrame(timeUs, visibleObjects, nestedTransition);
+            const frameWithVideo = withVideoFrameNodes(frame, nodes);
+            const frameWith3d =
+              withSceneOccurrenceNodesFn !== undefined && rendered3d.length > 0
+                ? withSceneOccurrenceNodesFn(frameWithVideo, rendered3d, width, height)
+                : frameWithVideo;
             await renderExportFrameWithFonts({
               renderer,
-              frame: withVideoFrameNodes(frame, nodes),
+              frame: frameWith3d,
               bitmaps,
               signal: abortController.signal,
               waitForFrameTextFonts,
@@ -12442,11 +12473,14 @@ function EditorWorkspace({
           : undefined;
         pendingExportUrl = URL.createObjectURL(durableBlob);
         if (options?.batch === undefined)
-          session.synchronizeVisualProject({
-            ...session.visualProject,
-            exportPreset: activeExportPreset,
-            updatedAt: new Date().toISOString(),
-          });
+          session.synchronizeVisualProject(
+            {
+              ...session.visualProject,
+              exportPreset: activeExportPreset,
+              updatedAt: new Date().toISOString(),
+            },
+            { rebaseMetadata: true },
+          );
         const completedEntry: ProjectExportProcessEntry = {
           id: entryId,
           projectId,
@@ -12560,6 +12594,7 @@ function EditorWorkspace({
         options?.batch?.signal.removeEventListener('abort', abortBatchItem);
         exportImageCache?.clear();
         exportSceneCache?.destroy();
+        exportScene3dRenderer?.clear();
         for (const timer of startTimers) window.clearTimeout(timer);
         if (mixedAudioStarted)
           try {
@@ -13769,6 +13804,8 @@ function EditorWorkspace({
       context.droppedImportProgress,
       context.missingAssetIds,
       context.confirmedMissingAssetIds,
+      context.agentPolicy,
+      context.catalogImageAssets,
       context.missingReviewRequested,
       context.missingReviewTargetAssetId,
       context.joyAgentRunProjectId,
@@ -13875,9 +13912,9 @@ function EditorWorkspace({
             projectId: controlPlaneProject.controlPlaneProjectId,
             projectTitle: controlPlaneProject.title,
             session: context.session,
-            audioState: context.audioState,
+            audioState: audioStateRef.current,
             client: mediaControlPlaneClient,
-            getPlayheadUs: () => context.state.playheadUs,
+            getPlayheadUs: () => stateRef.current.playheadUs,
             onAudioState: context.setAudioState,
             originalAssetCache: originalAssetCachePromise,
           })
@@ -16004,7 +16041,7 @@ function EditorWorkspace({
           onAutoFitChange={context.onTimelineAutoFitChange}
           snapping={context.timelineSnapping}
           onSnappingChange={context.onTimelineSnappingChange}
-          onPasteClips={pasteClipsAtPlayhead}
+          onPasteClips={context.pasteClipsAtPlayhead}
           visualProject={visualProject}
           markers={panelMarkers}
           onRevealInFlow={context.revealInFlow}
@@ -16714,7 +16751,7 @@ function EditorWorkspace({
             ? {}
             : { droppedImportProgress: context.droppedImportProgress })}
           onCancelDroppedImport={cancelDroppedImport}
-          missingAssetIds={missingAssetIds}
+          missingAssetIds={context.missingAssetIds}
           onRelinkMissing={() => {
             setMissingReviewTargetAssetId(undefined);
             setMissingReviewRequested(true);
@@ -16783,7 +16820,7 @@ function EditorWorkspace({
         seenImageRefs.add(asset.id);
         libraryImageAssets.push({ refId: asset.id, label: asset.displayName });
       }
-      for (const asset of catalogImageAssets) {
+      for (const asset of context.catalogImageAssets) {
         if (seenImageRefs.has(asset.refId)) continue;
         seenImageRefs.add(asset.refId);
         libraryImageAssets.push(asset);
@@ -16824,7 +16861,7 @@ function EditorWorkspace({
           <PersonalGenerationStudio
             projectId={controlPlaneProject.controlPlaneProjectId}
             standalone
-            privacyMode={agentPolicy.privacyMode}
+            privacyMode={context.agentPolicy.privacyMode}
             libraryImageAssets={libraryImageAssets}
             onCaptureMonitorFrame={captureMonitorFrame}
             onOpenLocalBridgesSettings={() => {
@@ -16906,6 +16943,8 @@ function EditorWorkspace({
       droppedImportProgress,
       missingAssetIds,
       confirmedMissingAssetIds,
+      catalogImageAssets,
+      pasteClipsAtPlayhead,
       missingReviewRequested,
       missingReviewTargetAssetId,
       onMissingReviewRequestHandled: handleMissingReviewRequestHandled,
@@ -17039,6 +17078,8 @@ function EditorWorkspace({
     droppedImportProgress,
     missingAssetIds,
     confirmedMissingAssetIds,
+    catalogImageAssets,
+    pasteClipsAtPlayhead,
     missingReviewRequested,
     missingReviewTargetAssetId,
     handleMissingReviewRequestHandled,

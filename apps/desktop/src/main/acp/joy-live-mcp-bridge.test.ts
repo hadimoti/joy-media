@@ -4098,4 +4098,210 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(parseToolPayload(cancelRes.json).data['status']).toBe('cancelled');
     expect(statusCalls.map((c) => c['action'])).toEqual(['get', 'list', 'cancel']);
   });
+
+  it('recovers WORKSPACE_CONFLICT back to Writable after valid joy_project_inspect and serializes concurrent writes per window', async () => {
+    const { coordinator, rpc, appliedEdits } = createHarness();
+    coordinator.setWorkspaceState(101, 'Conflict');
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      writeApprovalPolicy: 'auto-apply-reversible',
+    });
+    bridges.push(bridge);
+
+    // Before re-inspect, writes fail with WORKSPACE_CONFLICT
+    const blocked = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 201,
+      method: 'tools/call',
+      params: { name: 'joy_edit', arguments: { operation: { kind: 'trim_clip', clipId: 'c1' } } },
+    });
+    expect(parseToolPayload(blocked.json).isError).toBe(true);
+    expect(parseToolPayload(blocked.json).data['code']).toBe('WORKSPACE_CONFLICT');
+
+    // Valid head read from joy_project_inspect restores Writable state
+    const inspectResp = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 202,
+      method: 'tools/call',
+      params: { name: 'joy_project_inspect', arguments: {} },
+    });
+    expect(parseToolPayload(inspectResp.json).isError).toBe(false);
+    expect(coordinator.getWindowBinding(101)?.workspaceState).toBe('Writable');
+
+    // Concurrent requireWritable operations serialize strictly in FIFO order
+    const order: string[] = [];
+    const runWrite = (id: string, delayMs: number) =>
+      coordinator.runWindowBoundOperation({
+        windowId: 101,
+        projectId: 'proj-live-1',
+        requestId: `req-${id}`,
+        requireWritable: true,
+        run: async () => {
+          order.push(`start-${id}`);
+          await new Promise((r) => setTimeout(r, delayMs));
+          order.push(`end-${id}`);
+          return id;
+        },
+      });
+    const [a, b] = await Promise.all([runWrite('a', 30), runWrite('b', 5)]);
+    expect([a, b]).toEqual(['a', 'b']);
+    expect(order).toEqual(['start-a', 'end-a', 'start-b', 'end-b']);
+    expect(appliedEdits).toHaveLength(0);
+  });
+
+  it('rejects UNC, unknown/sqlite extensions, secret/state dirs, and blockedRoots in media.import', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'joy-import-sec-'));
+    try {
+      const blockedDir = join(tempDir, 'userData');
+      const joyStateDir = join(tempDir, '.joy-media');
+      mkdirSync(blockedDir, { recursive: true });
+      mkdirSync(joyStateDir, { recursive: true });
+      const sqliteFile = join(tempDir, 'notes.sqlite');
+      const envFile = join(tempDir, '.env');
+      const txtFile = join(tempDir, 'readme.txt');
+      const blockedVideo = join(blockedDir, 'secret.mp4');
+      const stateVideo = join(joyStateDir, 'cache.mp4');
+      writeFileSync(sqliteFile, 'fake-sqlite');
+      writeFileSync(envFile, 'SECRET=1');
+      writeFileSync(txtFile, 'plain-text');
+      writeFileSync(blockedVideo, 'fake-mp4');
+      writeFileSync(stateVideo, 'fake-mp4');
+
+      const coordinator = createDesktopSkillCoordinator();
+      const win = createMockWindow();
+      coordinator.bindWindow({
+        windowId: 202,
+        title: 'JOY Media — Security Test',
+        projectId: 'proj-sec-1',
+        workspaceState: 'Writable',
+        browserWindow: win,
+      });
+
+      const executor = createLiveProjectHeadRpcExecutor({
+        coordinator,
+        projectsRoot: tempDir,
+        blockedRoots: [blockedDir],
+        heads: {
+          readHead: async () => ({
+            projectId: 'proj-sec-1',
+            revision: 'rev-1',
+            bundle: {
+              timeline: {
+                rootCompositionId: 'comp-1',
+                compositions: {
+                  'comp-1': {
+                    name: 'Main',
+                    width: 1080,
+                    height: 1920,
+                    frameRate: { num: 30, den: 1 },
+                    durationUs: 5_000_000,
+                    tracks: [{ id: 't-v1', name: 'V1', family: 'visual', order: 0, clips: [] }],
+                  },
+                },
+              },
+              visual: { visualObjects: {}, assets: {} },
+            },
+          }),
+          commit: async () => ({ resultingRevision: 'rev-2' }),
+        },
+      });
+
+      const controller = new AbortController();
+      const badPaths = [
+        '\\\\server\\share\\video.mp4',
+        '//server/share/video.mp4',
+        sqliteFile,
+        envFile,
+        txtFile,
+        blockedVideo,
+        stateVideo,
+      ];
+      for (const filePath of badPaths) {
+        await expect(
+          executor.applyEdit(
+            {
+              projectId: 'proj-sec-1',
+              expectedRevision: 'rev-1',
+              operation: { kind: 'media.import', filePath },
+            },
+            controller.signal,
+          ),
+        ).rejects.toThrow();
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('projects captions, scenes, and kind/offset/limit filtering in discoverTargets', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const win = createMockWindow();
+    coordinator.bindWindow({
+      windowId: 303,
+      title: 'JOY Media — Targets Test',
+      projectId: 'proj-tgt-1',
+      workspaceState: 'Writable',
+      browserWindow: win,
+    });
+    const executor = createLiveProjectHeadRpcExecutor({
+      coordinator,
+      projectsRoot: null,
+      heads: {
+        readHead: async () => ({
+          projectId: 'proj-tgt-1',
+          revision: 'rev-1',
+          bundle: {
+            timeline: {
+              rootCompositionId: 'comp-1',
+              compositions: {
+                'comp-1': {
+                  name: 'Main',
+                  width: 1080,
+                  height: 1920,
+                  frameRate: { num: 30, den: 1 },
+                  durationUs: 5_000_000,
+                  tracks: [
+                    {
+                      id: 't-v1',
+                      name: 'V1',
+                      family: 'visual',
+                      order: 0,
+                      clips: [
+                        { id: 'c1', kind: 'video', startUs: 0, durationUs: 1_000_000 },
+                        { id: 'c2', kind: 'caption', startUs: 1_000_000, durationUs: 1_000_000 },
+                        { id: 'c3', kind: 'subtitle', startUs: 2_000_000, durationUs: 1_000_000 },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            visual: {
+              visualObjects: {
+                'sc-1': { kind: 'html-scene' },
+                'tx-1': { kind: 'text', text: 'Hello' },
+              },
+              assets: {},
+            },
+          },
+        }),
+        commit: async () => ({ resultingRevision: 'rev-2' }),
+      },
+    });
+    const controller = new AbortController();
+    const result = await executor.discoverTargets(
+      { kind: 'captions', offset: 1, limit: 1 },
+      controller.signal,
+    );
+    expect(result['captions']).toHaveLength(1);
+    expect((result['captions'] as Array<{ id: string }>)[0]?.id).toBe('c3');
+    expect(result['totals']).toMatchObject({
+      clips: 3,
+      captions: 2,
+      scenes: 1,
+      tracks: 1,
+      visualObjects: 2,
+    });
+  });
 });

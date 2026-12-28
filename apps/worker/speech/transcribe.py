@@ -347,12 +347,34 @@ def transcribe(request: dict, output_dir: Path) -> None:
             pass
 
     resolved_model_path = resolve_model_path(language, model_path)
-    model = whisper_cls(
-        str(resolved_model_path),
-        device="cuda",
-        compute_type="float16",
-        local_files_only=True,
-    )
+    use_cuda = False
+    try:
+        import torch  # type: ignore
+        use_cuda = bool(torch.cuda.is_available())
+    except Exception:
+        use_cuda = False
+    if use_cuda:
+        try:
+            model = whisper_cls(
+                str(resolved_model_path),
+                device="cuda",
+                compute_type="float16",
+                local_files_only=True,
+            )
+        except Exception:
+            model = whisper_cls(
+                str(resolved_model_path),
+                device="cpu",
+                compute_type="int8",
+                local_files_only=True,
+            )
+    else:
+        model = whisper_cls(
+            str(resolved_model_path),
+            device="cpu",
+            compute_type="int8",
+            local_files_only=True,
+        )
 
     # Determine processing boundaries
     start_us = 0
@@ -588,15 +610,15 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
-    req_raw = args.request
-    if os.path.isfile(req_raw):
-        with open(req_raw, "r", encoding="utf-8") as f:
-            request = json.load(f)
-    else:
-        request = json.loads(req_raw)
-
-    output_dir = Path(args.output_dir)
     try:
+        req_raw = args.request
+        if os.path.isfile(req_raw):
+            with open(req_raw, "r", encoding="utf-8") as f:
+                request = json.load(f)
+        else:
+            request = json.loads(req_raw)
+
+        output_dir = Path(args.output_dir)
         transcribe(request, output_dir)
         return 0
     except Exception as err:

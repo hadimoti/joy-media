@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import {
   createFolderProject,
@@ -7,6 +7,7 @@ import {
   ProjectPackageInspectionError,
   ProjectPackageUnpackError,
   readVerifiedSelectedProjectPackageFile,
+  resolveNonSymlinkRealPath,
   type NativePackageSelectionStamp,
 } from '@joy-media/project-persistence/desktop';
 import type { ProjectFolderWorkerRequest } from './project-folder-worker-protocol.js';
@@ -269,18 +270,34 @@ export function createFolderPackagePublication(config: {
     // reuse a stage token. Native durable replay requires fresh verification.
     const plan = selected.plan;
     clear();
+    let canonicalProjectsRoot: string;
     try {
       const root = resolve(config.projectsRoot);
-      if ((await realpath(dirname(root))) !== dirname(root)) return refused('PROJECT_ROOT_UNSAFE');
+      const parent = dirname(root);
+      let canonicalParent: string;
       try {
-        await mkdir(root);
+        canonicalParent = resolveNonSymlinkRealPath(parent);
+      } catch {
+        return refused('PROJECT_ROOT_UNSAFE');
+      }
+      const rootTarget =
+        parent === root
+          ? canonicalParent
+          : resolve(canonicalParent, root.slice(parent.length).replace(/^[\\/]+/u, ''));
+      try {
+        await mkdir(rootTarget);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
           return refused('PROJECT_ROOT_UNAVAILABLE');
       }
-      const rootInfo = await lstat(root);
-      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || (await realpath(root)) !== root)
+      const rootInfo = await lstat(rootTarget);
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
         return refused('PROJECT_ROOT_UNSAFE');
+      try {
+        canonicalProjectsRoot = resolveNonSymlinkRealPath(rootTarget);
+      } catch {
+        return refused('PROJECT_ROOT_UNSAFE');
+      }
     } catch {
       return refused('PROJECT_ROOT_UNAVAILABLE');
     }
@@ -288,7 +305,7 @@ export function createFolderPackagePublication(config: {
     try {
       const result = await createFolderProject({
         catalogPath: config.catalogPath,
-        projectsRoot: config.projectsRoot,
+        projectsRoot: canonicalProjectsRoot,
         title: plan.title,
         commit: plan.commit,
         originals: plan.originals,

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AgentHtmlSceneRecordV1, HtmlSceneDomOverrideV1 } from '@joy-media/project-schema';
 import {
   generateOpenFilmOfflineCsp,
@@ -623,6 +623,103 @@ describe('WP-2.3 prepareInOrder sequencing, Windows < 1 GiB commit throttling, a
     expect(caughtError).toBeInstanceOf(BrowserMemoryError);
     expect(memoryExceeded(fakeBrowser)).toBe(256);
     expect(memoryError(fakeBrowser)).toBeInstanceOf(BrowserMemoryError);
+  });
+
+  it('single-flights concurrent chromium.launch calls and closes browser/page if disposed mid-open', async () => {
+    const { chromium } = await import('playwright-core');
+    const { FilmPage } = await import('./vendor/openfilm/host.js');
+
+    let resolveLaunch!: (browser: Awaited<ReturnType<typeof chromium.launch>>) => void;
+    let closeCount = 0;
+    const fakeBrowser = {
+      isConnected: () => true,
+      on: () => undefined,
+      close: async () => {
+        closeCount += 1;
+      },
+    } as unknown as Awaited<ReturnType<typeof chromium.launch>>;
+    const launchSpy = vi.spyOn(chromium, 'launch').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLaunch = resolve;
+        }) as ReturnType<typeof chromium.launch>,
+    );
+
+    let activeOpens = 0;
+    let peakOpens = 0;
+    let pageCloseCount = 0;
+    const openSpy = vi.spyOn(FilmPage, 'open').mockImplementation(async () => {
+      activeOpens += 1;
+      peakOpens = Math.max(peakOpens, activeOpens);
+      await new Promise((r) => setTimeout(r, 10));
+      activeOpens -= 1;
+      return {
+        glContextCount: async () => 0,
+        seek: async () => ({ orphanedOverrideSelectors: [] }),
+        capture: async () => Buffer.from([]),
+        collectDiagnostics: () => ({ consoleErrors: [], missingAssets: [] }),
+        close: async () => {
+          pageCloseCount += 1;
+        },
+      } as unknown as InstanceType<typeof FilmPage>;
+    });
+
+    try {
+      const driver = createParallelChromiumSceneDriver({
+        executablePath: process.execPath,
+        maxWorkers: 4,
+        readWindowsMemory: () => ({ free: 8 * 2 ** 30, commit: 8 * 2 ** 30 }),
+        readBrowserMemoryMb: async () => [10],
+      });
+      const req = (i: number) => ({
+        sceneId: `s-${i}`,
+        entryUrl: `http://127.0.0.1:12345/scene-${i}.html`,
+        width: 4,
+        height: 4,
+        frameIndex: i,
+        timeSeconds: 0,
+        transparentBackground: true,
+      });
+
+      const pending = [0, 1, 2, 3].map((i) => driver.renderFrame(req(i)).catch((e) => e));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+
+      resolveLaunch(fakeBrowser);
+      await Promise.all(pending);
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+      expect(openSpy).toHaveBeenCalledTimes(4);
+      expect(peakOpens).toBeGreaterThanOrEqual(2);
+      await driver.dispose();
+      expect(closeCount).toBe(1);
+      expect(pageCloseCount).toBe(4);
+
+      // Verify disposing while chromium.launch is in flight closes the browser immediately
+      closeCount = 0;
+      launchSpy.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLaunch = resolve;
+          }) as ReturnType<typeof chromium.launch>,
+      );
+      const driver2 = createParallelChromiumSceneDriver({
+        executablePath: process.execPath,
+        maxWorkers: 2,
+        readWindowsMemory: () => ({ free: 8 * 2 ** 30, commit: 8 * 2 ** 30 }),
+        readBrowserMemoryMb: async () => [10],
+      });
+      const inflight = driver2.renderFrame(req(0)).catch((e) => e);
+      await new Promise((r) => setTimeout(r, 10));
+      const disposing = driver2.dispose();
+      resolveLaunch(fakeBrowser);
+      const outcome = await inflight;
+      await disposing;
+      expect(outcome).toBeInstanceOf(Error);
+      expect(closeCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      launchSpy.mockRestore();
+      openSpy.mockRestore();
+    }
   });
 });
 

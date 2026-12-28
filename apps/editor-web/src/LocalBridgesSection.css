@@ -167,7 +167,7 @@
 
 .local-bridge-pill:hover {
   color: var(--joy-text, #f5f5f5);
-  background: var(--joy-bg-hover, #3d3d3d);
+  background: var(--joy-bg-hover);
 }
 
 .local-bridge-pill.is-active {
@@ -189,7 +189,7 @@
 }
 
 .local-bridge-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover, #3f3f3f);
+  background: var(--joy-bg-hover);
 }
 
 .local-bridge-btn.is-primary {

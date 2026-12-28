@@ -323,10 +323,12 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
   readonly #commitThresholdBytes: number;
 
   #browser: Browser | null = null;
+  #browserLaunchPromise: Promise<Browser> | null = null;
   #memoryGuard: BrowserMemoryGuardHandle | null = null;
   #lastBrowserMemoryError: BrowserMemoryError | null = null;
   #browserWorkingSetMb = 0;
   #pool: PooledWorkerPage[] = [];
+  #openingPages = 0;
   #disposed = false;
 
   constructor(options: ParallelChromiumDriverOptions = {}) {
@@ -356,6 +358,10 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
       return this.#browser;
     }
 
+    if (this.#browserLaunchPromise !== null) {
+      return this.#browserLaunchPromise;
+    }
+
     const executablePath = this.#options.executablePath ?? findParallelChromiumExecutable();
     if (!executablePath) {
       throw new Error(
@@ -363,27 +369,51 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
       );
     }
 
-    const marker = `joy-scene-pool-${randomUUID()}`;
-    const browser = await chromium.launch({
-      executablePath,
-      headless: true,
-      args: [...OPENFILM_CHROMIUM_OFFLINE_ARGS, `--joy-scene-marker=${marker}`],
-    });
+    const launchPromise = (async () => {
+      const marker = `joy-scene-pool-${randomUUID()}`;
+      const browser = await chromium.launch({
+        executablePath,
+        headless: true,
+        args: [...OPENFILM_CHROMIUM_OFFLINE_ARGS, `--joy-scene-marker=${marker}`],
+      });
 
-    this.#browser = browser;
-    this.#lastBrowserMemoryError = null;
-    this.#memoryGuard = guardBrowserMemory(browser, marker, {
-      max: this.#options.memoryMaxMb ?? MEMORY_MAX_MB,
-      every: this.#options.memoryPollMs ?? 500,
-      ...(this.#options.readBrowserMemoryMb ? { read: this.#options.readBrowserMemoryMb } : {}),
-      onSample: (mb) => {
-        this.#browserWorkingSetMb = Math.round(mb);
-      },
-      onExceeded: (err) => {
-        this.#lastBrowserMemoryError = err;
-      },
-    });
-    return browser;
+      if (this.#disposed) {
+        await browser.close().catch(() => {});
+        throw new Error('ParallelChromiumSceneDriver has been disposed');
+      }
+
+      this.#browser = browser;
+      this.#lastBrowserMemoryError = null;
+      this.#memoryGuard = guardBrowserMemory(browser, marker, {
+        max: this.#options.memoryMaxMb ?? MEMORY_MAX_MB,
+        every: this.#options.memoryPollMs ?? 500,
+        ...(this.#options.readBrowserMemoryMb ? { read: this.#options.readBrowserMemoryMb } : {}),
+        onSample: (mb) => {
+          this.#browserWorkingSetMb = Math.round(mb);
+        },
+        onExceeded: (err) => {
+          this.#lastBrowserMemoryError = err;
+        },
+      });
+
+      if (this.#disposed) {
+        this.#memoryGuard.stop();
+        this.#memoryGuard = null;
+        this.#browser = null;
+        await browser.close().catch(() => {});
+        throw new Error('ParallelChromiumSceneDriver has been disposed');
+      }
+      return browser;
+    })();
+
+    this.#browserLaunchPromise = launchPromise;
+    try {
+      return await launchPromise;
+    } finally {
+      if (this.#browserLaunchPromise === launchPromise) {
+        this.#browserLaunchPromise = null;
+      }
+    }
   }
 
   async #recycleBrowser(): Promise<void> {
@@ -419,6 +449,7 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
     req: ParallelSceneRenderRequest,
     maxPoolSize: number,
   ): Promise<PooledWorkerPage> {
+    if (this.#disposed) throw new Error('ParallelChromiumSceneDriver has been disposed');
     const key = `${req.sceneId}|${req.entryUrl}|${req.width}x${req.height}|${req.transparentBackground ? 'alpha' : 'opaque'}`;
     const existing = this.#pool.find((entry) => !entry.busy && entry.key === key);
     if (existing) {
@@ -427,8 +458,8 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
       return existing;
     }
 
-    // Evict oldest idle page if we are at or above the current dynamic worker cap.
-    while (this.#pool.length >= maxPoolSize) {
+    // Evict oldest idle page if we are at or above the current dynamic worker cap (including in-flight opens).
+    while (this.#pool.length + this.#openingPages >= maxPoolSize) {
       const idle = this.#pool
         .filter((entry) => !entry.busy)
         .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
@@ -441,18 +472,29 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
 
     await this.#enforceWebGlBudget();
 
-    const browser = await this.#ensureBrowser();
-    const parsed = new URL(req.entryUrl);
-    const origin = parsed.origin;
-    const entry = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
-    const filmPage = await FilmPage.open(browser, origin, entry, {
-      size: { w: req.width, h: req.height },
-      transparent: req.transparentBackground,
-      black: !req.transparentBackground,
-      offline: true,
-      waitMs: this.#frameTimeoutMs,
-      readyMs: Math.max(this.#frameTimeoutMs, 15_000),
-    });
+    this.#openingPages += 1;
+    let filmPage: FilmPage;
+    try {
+      const browser = await this.#ensureBrowser();
+      if (this.#disposed) throw new Error('ParallelChromiumSceneDriver has been disposed');
+      const parsed = new URL(req.entryUrl);
+      const origin = parsed.origin;
+      const entry = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
+      filmPage = await FilmPage.open(browser, origin, entry, {
+        size: { w: req.width, h: req.height },
+        transparent: req.transparentBackground,
+        black: !req.transparentBackground,
+        offline: true,
+        waitMs: this.#frameTimeoutMs,
+        readyMs: Math.max(this.#frameTimeoutMs, 15_000),
+      });
+      if (this.#disposed) {
+        await filmPage.close().catch(() => {});
+        throw new Error('ParallelChromiumSceneDriver has been disposed');
+      }
+    } finally {
+      this.#openingPages -= 1;
+    }
 
     const pooled: PooledWorkerPage = {
       key,
@@ -641,7 +683,12 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    const pendingLaunch = this.#browserLaunchPromise;
     await this.#recycleBrowser();
+    if (pendingLaunch) {
+      await pendingLaunch.catch(() => {});
+      await this.#recycleBrowser();
+    }
   }
 }
 

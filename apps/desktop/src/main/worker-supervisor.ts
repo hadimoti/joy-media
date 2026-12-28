@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import type { WorkerConnection, WorkerStatus } from '../worker-status.js';
 export { createHostHealth } from './host-health.js';
 
@@ -170,6 +171,30 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
     );
   }
 
+  function terminateChild(proc: SupervisedChild, force: boolean): boolean {
+    if (proc.pid !== undefined && process.platform === 'win32') {
+      const args = force
+        ? ['/pid', String(proc.pid), '/T', '/F']
+        : ['/pid', String(proc.pid), '/T'];
+      try {
+        const result = spawnSync('taskkill.exe', args, {
+          stdio: 'ignore',
+          timeout: 3_000,
+          windowsHide: true,
+        });
+        if (result.error === undefined && result.status === 0) return true;
+      } catch (error) {
+        lastError = `Local service tree stop failed: ${String(error)}`;
+      }
+    }
+    try {
+      return proc.kill(force ? 'SIGKILL' : 'SIGTERM');
+    } catch (error) {
+      lastError = `Local service stop request failed: ${String(error)}`;
+      return false;
+    }
+  }
+
   function stop(killTimeoutMs = 5000): void {
     stopRequested = true;
     connection = 'stopping';
@@ -182,20 +207,11 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
       return;
     }
     const proc = child;
-    let signalled = false;
-    try {
-      signalled = proc.kill('SIGTERM');
-    } catch (error) {
-      lastError = `Local service stop request failed: ${String(error)}`;
-    }
-    if (!signalled && proc.pid !== undefined) proc.kill('SIGKILL');
+    const signalled = terminateChild(proc, false);
+    if (!signalled && proc.pid !== undefined) terminateChild(proc, true);
     setTimeout(() => {
       if (child === proc) {
-        try {
-          proc.kill('SIGKILL');
-        } catch (error) {
-          lastError = `Local service could not be stopped: ${String(error)}`;
-        }
+        terminateChild(proc, true);
       }
     }, killTimeoutMs).unref();
   }

@@ -601,7 +601,18 @@ export async function encodeProRes4444AlphaFromRgbaFrames(
     return verified;
   } catch (error) {
     stop();
-    if (existsSync(temporaryPath)) rmSync(temporaryPath, { force: true });
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      closed,
+      new Promise<void>((resolve) => {
+        closeTimer = setTimeout(resolve, 3_000);
+        closeTimer.unref?.();
+      }),
+    ]);
+    if (closeTimer !== undefined) clearTimeout(closeTimer);
+    if (existsSync(temporaryPath)) {
+      rmSync(temporaryPath, { force: true, maxRetries: 5, retryDelay: 50 });
+    }
     throw error;
   } finally {
     clearInterval(spaceTimer);

@@ -667,8 +667,15 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     const toolNames = (
       toolsList as { result: { tools: Array<{ name: string }> } }
     ).result.tools.map((t) => t.name);
-    expect(toolNames).toEqual([...JOY_MCP_TOOL_NAMES]);
-    expect(toolNames).toHaveLength(9);
+    expect(toolNames).toEqual([
+      ...JOY_MCP_TOOL_NAMES,
+      'joy_scene_write_html',
+      'joy_bridges_status',
+      'joy_generation_models',
+      'joy_generation_submit',
+      'joy_generation_status',
+    ]);
+    expect(toolNames).toHaveLength(14);
 
     const mcpWpPath = join(outRoot, 'mcp-workprint.mp4');
     const cliWpPath = join(outRoot, 'cli-workprint.mp4');

@@ -1727,11 +1727,21 @@ function applyAuthoredRangeEdit(
   );
 }
 
+function assertNoDirectTimeRemap(clip: Clip, operation: string): void {
+  if (clip.kind === 'video' && clip.timeRemap !== undefined && clip.speedCurve === undefined) {
+    throw new CommandError(
+      'COMMAND_VALIDATION_UNSUPPORTED',
+      `${operation}: clips with a direct TimeRemapV2 without an authored speed curve cannot be split, trimmed, or frozen`,
+    );
+  }
+}
+
 function applyTrimClipStart(project: SpikeProject, payload: TrimClipStartPayload): ApplyResult {
   const track = getTrack(project, payload);
   const clip = getClip(track, payload.clipId);
   const endUs = rangeEndUs({ startUs: clip.startUs, durationUs: clip.durationUs });
   const deltaUs = payload.newStartUs - clip.startUs;
+  if (deltaUs !== 0) assertNoDirectTimeRemap(clip, 'trimClipStart');
   assertClipRange(payload.newStartUs, endUs - payload.newStartUs, 'trimClipStart');
   assertNoOverlap(track, payload.newStartUs, endUs - payload.newStartUs, clip.id, 'trimClipStart');
   const trimmed: Clip = {
@@ -1754,6 +1764,7 @@ function applyTrimClipStart(project: SpikeProject, payload: TrimClipStartPayload
 function applyTrimClipEnd(project: SpikeProject, payload: TrimClipEndPayload): ApplyResult {
   const track = getTrack(project, payload);
   const clip = getClip(track, payload.clipId);
+  if (payload.newEndUs !== rangeEndUs(clip)) assertNoDirectTimeRemap(clip, 'trimClipEnd');
   assertClipRange(clip.startUs, payload.newEndUs - clip.startUs, 'trimClipEnd');
   assertNoOverlap(track, clip.startUs, payload.newEndUs - clip.startUs, clip.id, 'trimClipEnd');
   const trimmed: Clip = { ...clip, durationUs: payload.newEndUs - clip.startUs };
@@ -1788,9 +1799,13 @@ function applySplitClip(project: SpikeProject, payload: SplitClipPayload): Apply
       `splitClip: new clip id "${payload.newClipId}" already exists`,
     );
   }
+  assertNoDirectTimeRemap(clip, 'splitClip');
   const localUs = payload.atUs - clip.startUs;
   const first: Clip = { ...clip, durationUs: localUs };
-  const secondBase = shiftSourceForStartTrim(clip, localUs);
+  const { linkIdentity: _originalLinkIdentity, ...secondBase } = shiftSourceForStartTrim(
+    clip,
+    localUs,
+  );
   const second: Clip = {
     ...secondBase,
     id: payload.newClipId,
@@ -1889,7 +1904,8 @@ function applyDuplicateClip(project: SpikeProject, payload: DuplicateClipPayload
   const newStartUs = payload.newStartUs ?? clip.startUs + clip.durationUs;
   assertClipRange(newStartUs, clip.durationUs, 'duplicateClip');
   assertNoOverlap(track, newStartUs, clip.durationUs, undefined, 'duplicateClip');
-  const clone: Clip = { ...clip, id: payload.newClipId, startUs: newStartUs };
+  const { linkIdentity: _originalLinkIdentity, ...clipBase } = clip;
+  const clone: Clip = { ...clipBase, id: payload.newClipId, startUs: newStartUs };
   return {
     project: withTrackClips(project, payload, [...track.clips, clone]),
     inverse: {
@@ -2202,6 +2218,7 @@ function applyFreezeFrame(project: SpikeProject, payload: FreezeFramePayload): A
       );
     }
   }
+  assertNoDirectTimeRemap(clip, 'freezeFrame');
   const previousClips = track.clips;
   const localUs = payload.atUs - clip.startUs;
   const rate = normalizePlaybackRate(clip.playbackRate);
@@ -2220,8 +2237,9 @@ function applyFreezeFrame(project: SpikeProject, payload: FreezeFramePayload): A
     },
     0,
   );
+  const { linkIdentity: _originalLinkIdentity, ...rightBase } = clip;
   const right: VideoClip = {
-    ...clip,
+    ...rightBase,
     id: payload.rightClipId,
     startUs: payload.atUs + payload.holdUs,
     durationUs: endUs - payload.atUs,

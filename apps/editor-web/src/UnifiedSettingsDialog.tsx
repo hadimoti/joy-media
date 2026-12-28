@@ -247,8 +247,19 @@ export function UnifiedSettingsDialog({
           reason: slot.reason,
         }));
 
+  const wasOpenRef = useRef(false);
+  const lastEntryRef = useRef(entry);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const opening = !wasOpenRef.current;
+    const entryChanged = lastEntryRef.current !== entry;
+    wasOpenRef.current = true;
+    lastEntryRef.current = entry;
+    if (!opening && !entryChanged) return;
     setActiveSection(resolvedRoute.section);
     setDraftPolicy(policy);
     const nextEffort = initialWorkhorse?.reasoningEffort ?? 'medium';
@@ -276,6 +287,7 @@ export function UnifiedSettingsDialog({
     setDraftSnap(draftStoreRef.current.snapshot());
   }, [
     open,
+    entry,
     resolvedRoute.section,
     policy,
     initialWorkhorse?.reasoningEffort,

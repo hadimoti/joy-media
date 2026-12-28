@@ -216,6 +216,8 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
   let drag: DragState | undefined;
   let rafId = 0;
   let lastPointerTarget: EventTarget | null = null;
+  let pendingHoverTarget: EventTarget | null | undefined;
+  let pendingWheelTarget: EventTarget | null | undefined;
   let disposed = false;
 
   const resizeObserver =
@@ -417,9 +419,51 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
     }, SCROLL_LINGER_MS);
   };
 
+  const findActiveEntryForTarget = (target: EventTarget | null): Entry | undefined => {
+    if (!(target instanceof Node)) return undefined;
+    let current: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
+    while (current) {
+      const existing = entries.get(current);
+      if (
+        existing !== undefined &&
+        (existing.hovered || existing.scrolling || existing.draggingAxis !== undefined)
+      ) {
+        return existing;
+      }
+      current = current.parentElement;
+    }
+    return undefined;
+  };
+
   const syncAll = () => {
     rafId = 0;
     if (disposed) return;
+
+    if (pendingHoverTarget !== undefined) {
+      const target = pendingHoverTarget;
+      pendingHoverTarget = undefined;
+      updateHoveredChain(target);
+    }
+    if (pendingWheelTarget !== undefined) {
+      const target = pendingWheelTarget;
+      pendingWheelTarget = undefined;
+      if (target instanceof Node) {
+        let current: HTMLElement | null =
+          target instanceof HTMLElement ? target : target.parentElement;
+        while (current) {
+          if (!isExcluded(current)) {
+            if (
+              entries.has(current) ||
+              isScrollableOnAxis(current, win, 'y') ||
+              isScrollableOnAxis(current, win, 'x')
+            ) {
+              bumpScrolling(getOrCreateEntry(current));
+            }
+          }
+          current = current.parentElement;
+        }
+      }
+    }
 
     const topModal = getTopModal(doc);
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -437,17 +481,19 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
       const rectTop = rawRect === undefined ? 0 : rawRect.top;
       const rawInsetLeft = readAxisInsetStartPx(el, 'x');
       const cached = entry.layoutCache;
-      const cacheReusable =
+      const geometryReusable =
         cached !== undefined &&
         cached.topModal === topModal &&
         cached.rectLeft === rectLeft &&
         cached.rectTop === rectTop &&
         cached.clientWidth === el.clientWidth &&
         cached.clientHeight === el.clientHeight &&
-        cached.scrollWidth === el.scrollWidth &&
-        cached.scrollHeight === el.scrollHeight &&
         cached.insetLeft === rawInsetLeft &&
         (entry.draggingAxis !== undefined || nowMs - cached.measuredAtMs < 250);
+      const cacheReusable =
+        geometryReusable &&
+        cached.scrollWidth === el.scrollWidth &&
+        cached.scrollHeight === el.scrollHeight;
 
       let canY: boolean;
       let canX: boolean;
@@ -460,7 +506,12 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
         const blockedByModal = topModal !== undefined && !topModal.contains(el);
         canY = !blockedByModal && isScrollableOnAxis(el, win, 'y');
         canX = !blockedByModal && isScrollableOnAxis(el, win, 'x');
-        clip = canY || canX ? getVisibleClipRect(el, win) : undefined;
+        clip =
+          canY || canX
+            ? geometryReusable && cached.clip !== undefined
+              ? cached.clip
+              : getVisibleClipRect(el, win)
+            : undefined;
         entry.layoutCache = {
           canY,
           canX,
@@ -621,17 +672,19 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
         entry.hovered = false;
       }
     }
-    scheduleSync();
   };
 
   const onPointerMove = (event: PointerEvent) => {
     if (drag || event.target === lastPointerTarget) return;
-    updateHoveredChain(event.target);
+    lastPointerTarget = event.target;
+    pendingHoverTarget = event.target;
+    scheduleSync();
   };
 
   const onPointerLeave = () => {
     if (drag) return;
     lastPointerTarget = null;
+    pendingHoverTarget = undefined;
     for (const entry of entries.values()) {
       if (entry.draggingAxis === undefined) {
         entry.hovered = false;
@@ -661,19 +714,14 @@ export function installGlobalOverlayScrollbars(doc: Document = document): () => 
   };
 
   const onWheel = (event: WheelEvent) => {
-    updateHoveredChain(event.target);
-    if (event.target instanceof Node) {
-      let current: HTMLElement | null =
-        event.target instanceof HTMLElement ? event.target : event.target.parentElement;
-      while (current) {
-        if (!isExcluded(current)) {
-          if (isScrollableOnAxis(current, win, 'y') || isScrollableOnAxis(current, win, 'x')) {
-            bumpScrolling(getOrCreateEntry(current));
-          }
-        }
-        current = current.parentElement;
-      }
+    const active = findActiveEntryForTarget(event.target);
+    if (active !== undefined) {
+      bumpScrolling(active);
+      scheduleSync();
+      return;
     }
+    pendingHoverTarget = event.target;
+    pendingWheelTarget = event.target;
     scheduleSync();
   };
 

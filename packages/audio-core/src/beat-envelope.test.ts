@@ -80,6 +80,34 @@ describe('local beat envelope', () => {
     expect(envelope.confidence).toBe(0);
   });
 
+  it('emits compositionBeatTimesUs and scaled compositionBeatIntervalUs when window.mapping is provided', () => {
+    const samples = new Float32Array(3_000);
+    for (const sampleIndex of [250, 750, 1_250, 1_750, 2_250]) samples[sampleIndex] = 1;
+    const window = extractAudioObservationWindow(
+      { sampleRate: RATE, channelData: [samples], sourceOffsetUs: 0 },
+      {
+        sourceStartUs: 0,
+        durationUs: samples.length * 1_000,
+        mapping: {
+          compositionStartUs: 2_000_000,
+          compositionDurationUs: 1_500_000,
+          sourceAnchorUs: 0,
+          direction: 'forward',
+          sourcePerComposition: { numerator: 2, denominator: 1 },
+        },
+      },
+    );
+    const envelope = buildBeatEnvelope(window, { frameSizeSamples: 25, hopSamples: 25 });
+
+    expect(envelope.hasBeatGrid).toBe(true);
+    expect(envelope.beatTimesUs).toEqual([250_000, 750_000, 1_250_000, 1_750_000, 2_250_000]);
+    expect(envelope.beatIntervalUs).toBe(500_000);
+    expect(envelope.compositionBeatTimesUs).toEqual([
+      2_125_000, 2_375_000, 2_625_000, 2_875_000, 3_125_000,
+    ]);
+    expect(envelope.compositionBeatIntervalUs).toBe(250_000);
+  });
+
   it('rejects invalid envelope settings instead of fabricating a result', () => {
     expect(() =>
       buildBeatEnvelope(observe(new Float32Array(RATE)), { frameSizeSamples: 0 }),

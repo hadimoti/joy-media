@@ -31,7 +31,7 @@ import { runExportPreloadStage, EXPORT_PRELOAD_TIMEOUT_MS } from '../export-prel
 import { createAnimatedImageFrameSource } from '../animated-image-decoder.js';
 import { inspectImageAnimation } from '../animated-image-metadata.js';
 import { StickerImageCache } from '../sticker-image-cache.js';
-import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
+import { HtmlSceneSurfaceCache, resolveHtmlSceneObjectTimesUs } from '../html-scene-surfaces.js';
 import { hiddenClipIds } from '../timeline-hidden-clips.js';
 import {
   applyClipGradesToTransitionBitmaps,
@@ -544,11 +544,13 @@ export function createIsolatedCompositionCapture(
     );
     if (scenes.length > 0) {
       const activeScenes = Object.fromEntries(scenes.map((object) => [object.id, object]));
+      const objectTimesUs = resolveHtmlSceneObjectTimesUs(visualProject, timelineProject, timeUs);
       const captured = await sceneCache.captureFull(activeScenes, timeUs, {
         width,
         height,
         signal,
         variables: seedSceneVariables(visualProject),
+        objectTimesUs,
         agentHtmlScenes: (
           visualProject as {
             readonly agentHtmlScenes?: Parameters<

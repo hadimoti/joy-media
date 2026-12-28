@@ -143,6 +143,9 @@ interface RenderRequest {
   readonly range?: RenderRangeSeconds;
   readonly videoBitrate?: number;
   readonly crf?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
   readonly durationMode?: 'active' | 'composition';
   readonly busId?: string;
 }
@@ -402,6 +405,30 @@ function readRequest(requestPath: string): HeadlessRequest {
     (typeof rawCrf !== 'number' || !Number.isFinite(rawCrf) || rawCrf < 0 || rawCrf > 51)
   )
     throw new Error('Invalid offscreen render crf.');
+  const rawWidth = 'width' in request ? request.width : undefined;
+  if (
+    rawWidth !== undefined &&
+    (typeof rawWidth !== 'number' ||
+      !Number.isSafeInteger(rawWidth) ||
+      rawWidth < 16 ||
+      rawWidth > 8192)
+  )
+    throw new Error('Invalid offscreen render width.');
+  const rawHeight = 'height' in request ? request.height : undefined;
+  if (
+    rawHeight !== undefined &&
+    (typeof rawHeight !== 'number' ||
+      !Number.isSafeInteger(rawHeight) ||
+      rawHeight < 16 ||
+      rawHeight > 8192)
+  )
+    throw new Error('Invalid offscreen render height.');
+  const rawFps = 'fps' in request ? request.fps : undefined;
+  if (
+    rawFps !== undefined &&
+    (typeof rawFps !== 'number' || !Number.isFinite(rawFps) || rawFps < 1 || rawFps > 240)
+  )
+    throw new Error('Invalid offscreen render fps.');
   const rawDurationMode = 'durationMode' in request ? request.durationMode : undefined;
   if (
     rawDurationMode !== undefined &&
@@ -429,6 +456,9 @@ function readRequest(requestPath: string): HeadlessRequest {
     ...(range === undefined ? {} : { range }),
     ...(rawVideoBitrate === undefined ? {} : { videoBitrate: rawVideoBitrate }),
     ...(rawCrf === undefined ? {} : { crf: rawCrf }),
+    ...(rawWidth === undefined ? {} : { width: rawWidth }),
+    ...(rawHeight === undefined ? {} : { height: rawHeight }),
+    ...(rawFps === undefined ? {} : { fps: rawFps }),
     ...(rawDurationMode === undefined ? {} : { durationMode: rawDurationMode }),
     ...(busId === undefined ? {} : { busId }),
   };
@@ -1240,6 +1270,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           ...(request.range === undefined ? {} : { range: request.range }),
           ...(request.videoBitrate === undefined ? {} : { videoBitrate: request.videoBitrate }),
           ...(request.crf === undefined ? {} : { crf: request.crf }),
+          ...(request.width === undefined ? {} : { width: request.width }),
+          ...(request.height === undefined ? {} : { height: request.height }),
+          ...(request.fps === undefined ? {} : { fps: request.fps }),
           ...(request.durationMode === undefined ? {} : { durationMode: request.durationMode }),
           ...(request.preset === 'audio-bus' && request.busId !== undefined
             ? { busId: request.busId }
@@ -1737,9 +1770,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
                 )
               : checkedVerification(verification);
         if (
-          request.preset === 'custom' ||
-          request.preset === 'prores' ||
-          request.preset === 'png-sequence'
+          (request.preset === 'custom' ||
+            request.preset === 'prores' ||
+            request.preset === 'png-sequence') &&
+          request.fps === undefined
         ) {
           const timeline = head.bundle.timeline;
           const rate = timeline.compositions[timeline.rootCompositionId]?.frameRate;

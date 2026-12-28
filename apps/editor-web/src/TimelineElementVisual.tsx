@@ -277,37 +277,40 @@ function Waveform({
   readonly sourceIdentity?: string | undefined;
 }) {
   const pixelRatio = useDevicePixelRatio();
+  const widthPxRef = useRef(widthPx);
+  widthPxRef.current = widthPx;
   const [visible, setVisible] = useState({ startPx: 0, endPx: widthPx });
   useEffect(() => {
     const node = hostRef.current;
     if (!node) return;
-    if (widthPx <= 1024) {
-      setVisible((previous) =>
-        previous.startPx === 0 && previous.endPx === widthPx
-          ? previous
-          : { startPx: 0, endPx: widthPx },
-      );
-      return;
-    }
     const { timelineScroller, clipScroller } = resolveHorizontalScrollTarget(node);
     let rafId = 0;
     const measure = () => {
       rafId = 0;
+      const currentWidthPx = widthPxRef.current;
+      if (currentWidthPx <= 1024) {
+        setVisible((previous) =>
+          previous.startPx === 0 && previous.endPx === currentWidthPx
+            ? previous
+            : { startPx: 0, endPx: currentWidthPx },
+        );
+        return;
+      }
       const rect = node.getBoundingClientRect();
       let left = 0;
-      let right = widthPx;
-      if (widthPx > 1024 && rect.width > 0) {
+      let right = currentWidthPx;
+      if (rect.width > 0) {
         const bounds = clipScroller?.getBoundingClientRect();
         const visibleLeft = bounds ? Math.max(0, bounds.left) : 0;
         const visibleRight = bounds ? Math.min(window.innerWidth, bounds.right) : window.innerWidth;
-        const scale = widthPx / rect.width;
+        const scale = currentWidthPx / rect.width;
         if (waveformRenderer === 'canvas') {
           const rawLeft = (visibleLeft - rect.left) * scale;
           const rawRight = (visibleRight - rect.left) * scale;
           left = Math.max(
             0,
             Math.min(
-              widthPx,
+              currentWidthPx,
               Math.floor((rawLeft - WAVEFORM_TILE_STEP_PX) / WAVEFORM_TILE_STEP_PX) *
                 WAVEFORM_TILE_STEP_PX,
             ),
@@ -315,14 +318,17 @@ function Waveform({
           right = Math.max(
             left,
             Math.min(
-              widthPx,
+              currentWidthPx,
               Math.ceil((rawRight + WAVEFORM_TILE_STEP_PX) / WAVEFORM_TILE_STEP_PX) *
                 WAVEFORM_TILE_STEP_PX,
             ),
           );
         } else {
-          left = Math.max(0, Math.min(widthPx, (visibleLeft - rect.left) * scale - 100));
-          right = Math.max(left, Math.min(widthPx, (visibleRight - rect.left) * scale + 100));
+          left = Math.max(0, Math.min(currentWidthPx, (visibleLeft - rect.left) * scale - 100));
+          right = Math.max(
+            left,
+            Math.min(currentWidthPx, (visibleRight - rect.left) * scale + 100),
+          );
         }
       }
       setVisible((previous) =>
@@ -354,7 +360,7 @@ function Waveform({
       window.removeEventListener('resize', measure);
       resize?.disconnect();
     };
-  }, [hostRef, widthPx, waveformRenderer]);
+  }, [hostRef, waveformRenderer]);
   const startPx = Math.max(0, Math.min(widthPx, visible.startPx));
   const endPx = Math.max(startPx, Math.min(widthPx, visible.endPx));
   const count = Math.min(
@@ -806,7 +812,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
   const [borderPx, setBorderPx] = useState(1);
   const [filmstripViewport, setFilmstripViewport] = useState({
     start: 0,
-    end: Math.min(widthPx, 768),
+    end: 768,
   });
   const filmstripTiles = useMemo(
     () =>
@@ -888,7 +894,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
             );
       const end =
         rect.width <= 768
-          ? rect.width
+          ? 768
           : Math.min(
               rect.width,
               Math.ceil((rawEnd + FILMSTRIP_TILE_STEP_PX) / FILMSTRIP_TILE_STEP_PX) *
@@ -921,7 +927,7 @@ export const TimelineElementMedia = memo(function TimelineElementMedia({
       window.removeEventListener('resize', measure);
       resize?.disconnect();
     };
-  }, [showsFilmstrip, isInView, widthPx]);
+  }, [showsFilmstrip, isInView]);
 
   const prevFilmstripPpsRef = useRef(pixelsPerSecond);
   useEffect(() => {

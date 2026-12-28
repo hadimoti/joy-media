@@ -20,6 +20,7 @@ import { basename, delimiter, extname, isAbsolute, join, relative, resolve } fro
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { validateAndPrepareLiveRenderOutputPath } from '../live-headless-render.js';
+import { isSafeLocalPathSyntax } from '../../file-boundary.js';
 import {
   isDestructiveTimelineOperationRequest,
   type AcpWriteApprovalPolicy,
@@ -794,7 +795,35 @@ export async function startJoyLiveMcpBridge(
   const handleToolCall = async (
     name: string,
     rawArgs: Record<string, unknown>,
+    requestSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> => {
+    const createApprovalAbortScope = (windowId: number) => {
+      const approvalController = new AbortController();
+      const abortNow = (): void => {
+        if (!approvalController.signal.aborted) {
+          approvalController.abort();
+        }
+      };
+      const windowSignal = options.coordinator.getWindowAbortSignal?.(windowId);
+      const signals: AbortSignal[] = [];
+      if (windowSignal) signals.push(windowSignal);
+      if (requestSignal) signals.push(requestSignal);
+      for (const sig of signals) {
+        if (sig.aborted) {
+          abortNow();
+          break;
+        }
+        sig.addEventListener('abort', abortNow, { once: true });
+      }
+      return {
+        signal: approvalController.signal,
+        cleanup: () => {
+          for (const sig of signals) {
+            sig.removeEventListener('abort', abortNow);
+          }
+        },
+      };
+    };
     const active = options.coordinator.getActiveWindowBinding();
 
     if (name === 'joy_capabilities') {
@@ -959,12 +988,14 @@ export async function startJoyLiveMcpBridge(
           stagedProposals.set(proposalId, proposal);
           options.onStageProposal?.(proposal);
           if (proposalApprovalHandler !== undefined) {
-            const approvalController = new AbortController();
+            const approvalScope = createApprovalAbortScope(active.windowId);
             let verdict: LiveProposalApprovalVerdict = 'deferred';
             try {
-              verdict = await proposalApprovalHandler(proposal, approvalController.signal);
+              verdict = await proposalApprovalHandler(proposal, approvalScope.signal);
             } catch {
               verdict = 'deferred';
+            } finally {
+              approvalScope.cleanup();
             }
             if (verdict === 'allow-session') {
               policy = 'auto-apply-reversible';
@@ -1182,7 +1213,29 @@ export async function startJoyLiveMcpBridge(
         if (rawArgs['compact'] === true && typeof data['compactGrounding'] !== 'string') {
           const budgetTier = rawArgs['budgetTier'] === '4k' ? '4k' : 'standard';
           const compactGrounding = buildLiveCompactTimelineGrounding(data, budgetTier);
+          if (
+            data['ok'] !== false &&
+            typeof data['revision'] === 'string' &&
+            data['revision'].trim().length > 0
+          ) {
+            try {
+              options.coordinator.setWorkspaceState(active.windowId, 'Writable');
+            } catch {
+              /* ignore if window retired concurrently */
+            }
+          }
           return toolResultPayload({ ...data, compactGrounding }, false);
+        }
+        if (
+          data['ok'] !== false &&
+          typeof data['revision'] === 'string' &&
+          data['revision'].trim().length > 0
+        ) {
+          try {
+            options.coordinator.setWorkspaceState(active.windowId, 'Writable');
+          } catch {
+            /* ignore if window retired concurrently */
+          }
         }
         return toolResultPayload(data, false);
       } catch (error) {
@@ -1314,12 +1367,14 @@ export async function startJoyLiveMcpBridge(
         stagedProposals.set(proposalId, proposal);
         options.onStageProposal?.(proposal);
         if (proposalApprovalHandler !== undefined) {
-          const approvalController = new AbortController();
+          const approvalScope = createApprovalAbortScope(active.windowId);
           let verdict: LiveProposalApprovalVerdict = 'deferred';
           try {
-            verdict = await proposalApprovalHandler(proposal, approvalController.signal);
+            verdict = await proposalApprovalHandler(proposal, approvalScope.signal);
           } catch {
             verdict = 'deferred';
+          } finally {
+            approvalScope.cleanup();
           }
           if (verdict === 'allow-session') {
             policy = 'auto-apply-reversible';
@@ -1575,8 +1630,21 @@ export async function startJoyLiveMcpBridge(
         !Array.isArray(params['arguments'])
           ? (params['arguments'] as Record<string, unknown>)
           : {};
-      const result = await handleToolCall(toolName, toolArgs);
-      writeJson(res, 200, { jsonrpc: '2.0', id, result });
+      const requestAbortController = new AbortController();
+      const onReqClose = (): void => {
+        if (!res.writableEnded && !requestAbortController.signal.aborted) {
+          requestAbortController.abort();
+        }
+      };
+      req.on('close', onReqClose);
+      try {
+        const result = await handleToolCall(toolName, toolArgs, requestAbortController.signal);
+        if (!res.writableEnded) {
+          writeJson(res, 200, { jsonrpc: '2.0', id, result });
+        }
+      } finally {
+        req.off('close', onReqClose);
+      }
       return;
     }
 
@@ -4972,6 +5040,7 @@ const MAX_LIVE_EDIT_BATCH_OPS = 32;
 export function createLiveProjectHeadRpcExecutor(deps: {
   readonly coordinator: DesktopSkillCoordinator;
   readonly projectsRoot: string | null;
+  readonly blockedRoots?: readonly string[] | undefined;
   readonly heads: LiveProjectHeadPortLike;
   readonly resolveProjectFolderRoot?: ((projectId: string) => string | undefined) | undefined;
   /** Fast single-pass async worker import (`S4`): avoids main-thread readFileSync and base64 chunking. */
@@ -5082,9 +5151,79 @@ export function createLiveProjectHeadRpcExecutor(deps: {
     });
   };
 
+  const discoverProjectTargets = async (args: Readonly<Record<string, unknown>>) => {
+    const inspection = await inspectActiveProject();
+    const kindFilter =
+      typeof args['kind'] === 'string' && args['kind'].trim().length > 0
+        ? args['kind'].trim().toLowerCase()
+        : undefined;
+    const rawOffset = args['offset'];
+    const offset =
+      typeof rawOffset === 'number' && Number.isInteger(rawOffset) && rawOffset >= 0
+        ? rawOffset
+        : 0;
+    const rawLimit = args['limit'];
+    const limit =
+      typeof rawLimit === 'number' && Number.isInteger(rawLimit) && rawLimit >= 1
+        ? Math.min(rawLimit, 500)
+        : undefined;
+    const tracks = Array.isArray(inspection['tracks'])
+      ? (inspection['tracks'] as Array<Record<string, unknown>>)
+      : [];
+    const visualObjects = Array.isArray(inspection['visualObjects'])
+      ? (inspection['visualObjects'] as Array<Record<string, unknown>>)
+      : [];
+    const allClips: Array<Record<string, unknown>> = tracks.flatMap((track) => {
+      const trackId = track['id'];
+      const trackFamily = track['family'];
+      const clips = Array.isArray(track['clips'])
+        ? (track['clips'] as Array<Record<string, unknown>>)
+        : [];
+      return clips.map((clip) => ({ ...clip, trackId, trackFamily }));
+    });
+    const captions = allClips.filter((clip) => {
+      const k = String(clip['kind'] ?? '').toLowerCase();
+      return k === 'caption' || k === 'subtitle' || k === 'captions';
+    });
+    const scenes = visualObjects.filter((obj) => {
+      const k = String(obj['kind'] ?? '').toLowerCase();
+      return k.includes('scene') || k.includes('html') || k === '3d';
+    });
+    const slice = <T>(items: readonly T[]): T[] =>
+      limit === undefined ? items.slice(offset) : items.slice(offset, offset + limit);
+    const includeSection = (section: string): boolean =>
+      kindFilter === undefined || kindFilter === 'all' || kindFilter === section;
+    return {
+      ...inspection,
+      ...(includeSection('clips') || includeSection('clip') ? { clips: slice(allClips) } : {}),
+      ...(includeSection('captions') || includeSection('caption')
+        ? { captions: slice(captions) }
+        : { captions: [] }),
+      ...(includeSection('scenes') || includeSection('scene')
+        ? { scenes: slice(scenes) }
+        : { scenes: [] }),
+      ...(includeSection('tracks') || includeSection('track') ? { tracks: slice(tracks) } : {}),
+      ...(includeSection('visualobjects') || includeSection('objects')
+        ? { visualObjects: slice(visualObjects) }
+        : {}),
+      filter: {
+        kind: kindFilter ?? 'all',
+        offset,
+        ...(limit === undefined ? {} : { limit }),
+      },
+      totals: {
+        clips: allClips.length,
+        captions: captions.length,
+        scenes: scenes.length,
+        tracks: tracks.length,
+        visualObjects: visualObjects.length,
+      },
+    };
+  };
+
   return {
     inspectProject: inspectActiveProject,
-    discoverTargets: inspectActiveProject,
+    discoverTargets: discoverProjectTargets,
     applyEdit: async (args) => {
       const resolved = await resolveHeadForArgs(args);
       if (!resolved.ok) {
@@ -5149,6 +5288,100 @@ export function createLiveProjectHeadRpcExecutor(deps: {
       let anyMediaImported = false;
       const results: Array<Record<string, unknown>> = [];
 
+      const VIDEO_EXTS = new Set(['.mp4', '.mov', '.mkv', '.webm', '.avi', '.mxf', '.m4v']);
+      const AUDIO_EXTS = new Set(['.wav', '.mp3', '.aac', '.flac', '.m4a', '.ogg', '.opus']);
+      const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+      const BLOCKED_SEGMENTS = new Set([
+        '.joy-media',
+        '.env',
+        '.ssh',
+        '.aws',
+        '.gnupg',
+        '.git',
+        '.kube',
+        '.docker',
+      ]);
+      const isPathInsideOrEqualLocal = (candidate: string, ancestor: string): boolean => {
+        const normC =
+          process.platform === 'win32' ? resolve(candidate).toLowerCase() : resolve(candidate);
+        const normA =
+          process.platform === 'win32' ? resolve(ancestor).toLowerCase() : resolve(ancestor);
+        const rel = relative(normA, normC);
+        return (
+          rel === '' ||
+          (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../'))
+        );
+      };
+      const assertSafeImportSourcePath = (rawPath: string): string => {
+        if (!isSafeLocalPathSyntax(rawPath)) {
+          throw new Error(
+            'media.import rejects unsafe, UNC, device, ADS, or reserved local paths.',
+          );
+        }
+        if (rawPath.split(/[\\/]+/u).includes('..')) {
+          throw new Error('media.import rejects path traversal segments ("..").');
+        }
+        const resolvedFile = resolve(rawPath);
+        if (!existsSync(resolvedFile)) {
+          throw new Error(`Media file does not exist: "${resolvedFile}".`);
+        }
+        // Walk every ancestor segment with lstatSync to reject symlinks and junctions.
+        const winDrivePrefix = /^[A-Za-z]:\\/u.exec(resolvedFile)?.[0];
+        const root = winDrivePrefix ?? (resolvedFile.startsWith('/') ? '/' : '');
+        const rest = resolvedFile.slice(root.length);
+        const segments = rest.split(/[\\/]+/u).filter(Boolean);
+        let current = root;
+        for (const seg of segments) {
+          current = join(current, seg);
+          const segStat = lstatSync(current);
+          if (segStat.isSymbolicLink()) {
+            throw new Error('media.import rejects symlinks and junctions in source path.');
+          }
+        }
+        const lst = lstatSync(resolvedFile);
+        if (lst.isSymbolicLink() || !lst.isFile()) {
+          throw new Error('media.import rejects symlinks and non-regular files.');
+        }
+        const realFile = realpathSync(resolvedFile);
+        if (!isSafeLocalPathSyntax(realFile)) {
+          throw new Error('media.import resolved target is not a safe local path.');
+        }
+        const lowerBase = basename(realFile).toLowerCase();
+        if (
+          lowerBase === '.env' ||
+          lowerBase.startsWith('.env.') ||
+          /\.sqlite(?:-(?:wal|shm|journal))?$/iu.test(lowerBase) ||
+          /\.db(?:-(?:wal|shm|journal))?$/iu.test(lowerBase)
+        ) {
+          throw new Error('media.import blocks database and secret files.');
+        }
+        const pathParts = realFile.split(/[\\/]+/u).map((part) => part.toLowerCase());
+        if (
+          pathParts.some(
+            (part) =>
+              BLOCKED_SEGMENTS.has(part) || part.endsWith('.joyproj') || part === '.joyproj',
+          )
+        ) {
+          throw new Error(
+            'media.import blocks JOY state, project bundle, and dot-secret directories.',
+          );
+        }
+        const systemRoots =
+          process.platform === 'win32'
+            ? [
+                process.env['SystemRoot'] ?? 'C:\\Windows',
+                process.env['ProgramFiles'] ?? 'C:\\Program Files',
+                process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)',
+              ]
+            : ['/etc', '/proc', '/sys', '/dev', '/System', '/var/db'];
+        for (const blocked of [...(deps.blockedRoots ?? []), ...systemRoots]) {
+          if (blocked && isPathInsideOrEqualLocal(realFile, blocked)) {
+            throw new Error('media.import blocks protected userData and system directories.');
+          }
+        }
+        return realFile;
+      };
+
       const prepareImportedAsset = async (
         rawOp: Record<string, unknown>,
       ): Promise<LiveImportedAssetMetadata> => {
@@ -5156,23 +5389,22 @@ export function createLiveProjectHeadRpcExecutor(deps: {
         if (!rawFile) {
           throw new Error('media.import requires filePath.');
         }
-        const resolvedFile = resolve(rawFile);
-        if (!existsSync(resolvedFile)) {
-          throw new Error(`Media file does not exist: "${resolvedFile}".`);
-        }
-        const lst = lstatSync(resolvedFile);
-        if (lst.isSymbolicLink() || !lst.isFile()) {
-          throw new Error('media.import rejects symlinks and non-regular files.');
-        }
+        const resolvedFile = assertSafeImportSourcePath(rawFile);
         let importSourceFile = resolvedFile;
         let ext = extname(importSourceFile).toLowerCase();
         let tempTranscodePath: string | undefined;
-        const inferredKind: 'video' | 'audio' | 'image' =
-          rawOp['mediaKind'] === 'audio' || /\.(?:wav|mp3|aac|flac|m4a|ogg|opus)$/i.test(ext)
-            ? 'audio'
-            : rawOp['mediaKind'] === 'image' || /\.(?:png|jpe?g|webp|gif)$/i.test(ext)
-              ? 'image'
-              : 'video';
+        let inferredKind: 'video' | 'audio' | 'image';
+        if (AUDIO_EXTS.has(ext)) {
+          inferredKind = 'audio';
+        } else if (IMAGE_EXTS.has(ext)) {
+          inferredKind = 'image';
+        } else if (VIDEO_EXTS.has(ext)) {
+          inferredKind = 'video';
+        } else {
+          throw new Error(
+            `media.import rejects unsupported file extension "${ext || '(none)'}". Allowed: video, audio, or image media files.`,
+          );
+        }
         // BUG-P13-JC-13: Chromium <video> cannot decode ProRes 4444 (.mov / yuva444p12le).
         // Detect ProRes asynchronously via PATH-resolved ffprobe (plus fast 4CC header sniff
         // fallback when ffprobe is absent) and transcode asynchronously to WebM VP9 alpha (or
@@ -5276,8 +5508,7 @@ export function createLiveProjectHeadRpcExecutor(deps: {
             }
           }
         }
-        const effectiveSize =
-          importSourceFile === resolvedFile ? lst.size : lstatSync(importSourceFile).size;
+        const effectiveSize = lstatSync(importSourceFile).size;
         const mimeType = inferLiveMediaMimeType(inferredKind, ext);
         const displayName = sanitizeLiveMediaDisplayName(rawOp['displayName'], resolvedFile);
         let stagedPath = importSourceFile;

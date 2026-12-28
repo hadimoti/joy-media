@@ -1109,6 +1109,16 @@ if (invalidManagedProfile) {
   });
   // The provider calls in progress. A reload of the page ends them, since nothing will read their replies.
   const agentRequests = new AgentRequestRegistry();
+  const ipcCancelHandlers: Array<() => void> = [];
+  const abortTransientIpcRequests = (): void => {
+    for (const cancel of ipcCancelHandlers) {
+      try {
+        cancel();
+      } catch {
+        /* ignore cleanup errors during teardown */
+      }
+    }
+  };
   let agentStreamPage = {};
   const originals = createLocalOriginalWriter({
     directory: join(paths.mediaRoot, 'originals'),
@@ -1577,6 +1587,7 @@ if (invalidManagedProfile) {
   const liveRpc = createLiveProjectHeadRpcExecutor({
     coordinator: acpSkillCoordinator,
     projectsRoot: configuredProjectsRoot ?? null,
+    blockedRoots: [userData],
     heads: {
       readHead: async (projectId) =>
         (await folderPorts.heads.readHead(projectId)) as unknown as LiveProjectHeadLike | undefined,
@@ -1920,6 +1931,9 @@ if (invalidManagedProfile) {
     profileId: telegramProfileId,
     waveformPeaks,
     agentRequests,
+    onRegisterCancelHandler: (cancel) => {
+      ipcCancelHandlers.push(cancel);
+    },
     folderWorker,
     fileRegistry,
     workerSupervisor,
@@ -2533,23 +2547,59 @@ if (invalidManagedProfile) {
     }
 
     if (!isDev) {
+      const rendererRoot = join(__dirname, '..', '..', 'renderer');
+      const normalizeForCompare = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const isConfinedUnderRendererRoot = (rootDir: string, candidate: string): boolean => {
+        const rel = path.relative(normalizeForCompare(rootDir), normalizeForCompare(candidate));
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+      };
       protocol.handle(PACKAGED_RENDERER_SCHEME, (request) => {
-        const url = new URL(request.url);
+        let url: URL;
+        try {
+          url = new URL(request.url);
+        } catch {
+          return new Response('Bad Request', { status: 400 });
+        }
+        if (url.hostname !== 'renderer') {
+          return new Response('Forbidden', { status: 403 });
+        }
         if (url.pathname.startsWith('/_joy-folder-preview/'))
           return folderControl.servePreview(request);
         if (url.pathname.startsWith('/_joy-prores-preview/'))
           return folderControl.serveProresPreview(request);
         if (url.pathname.startsWith('/_joy-saved-folder-original/'))
           return folderControl.serveSavedOriginal(request);
-        const rendererRoot = join(__dirname, '..', '..', 'renderer');
-        const filePath = join(rendererRoot, url.pathname === '/' ? 'index.html' : url.pathname);
-        if (
-          url.hostname === 'renderer' &&
-          /^\/media\/reference\/[\w-]+\.(mp4|m4a)$/u.test(url.pathname)
-        ) {
+        let decodedPathname: string;
+        try {
+          decodedPathname = decodeURIComponent(url.pathname);
+        } catch {
+          return new Response('Bad Request', { status: 400 });
+        }
+        if (decodedPathname.includes('\0') || decodedPathname.includes('\\')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        const relPath =
+          decodedPathname === '/' ? 'index.html' : decodedPathname.replace(/^\/+/, '');
+        const filePath = path.resolve(rendererRoot, relPath);
+        if (!isConfinedUnderRendererRoot(rendererRoot, filePath)) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        try {
+          const realRoot = realpathSync(rendererRoot);
+          const realTarget = realpathSync(filePath);
+          if (!isConfinedUnderRendererRoot(realRoot, realTarget)) {
+            return new Response('Forbidden', { status: 403 });
+          }
+        } catch {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (/^\/media\/reference\/[\w-]+\.(mp4|m4a)$/u.test(decodedPathname)) {
           return localMediaResponse(
             filePath,
-            url.pathname.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4',
+            decodedPathname.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4',
             request.method,
             request.headers.get('range'),
           );
@@ -2865,6 +2915,8 @@ if (invalidManagedProfile) {
       agentStreamPage = {};
       waveformPeaks.revoke(waveformPage);
       waveformPage = {};
+      acpBridge.cancelAllActiveTurns();
+      abortTransientIpcRequests();
     };
     didStartLoadingHandlers.push(() => {
       invalidateFolderCatalogCache();

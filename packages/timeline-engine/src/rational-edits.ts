@@ -1,5 +1,6 @@
 import {
   applyTransaction,
+  clampPairedMediaTrimBoundary,
   fitsUnknownRateWindow,
   hasUnknownTimedMediaDuration,
 } from '@joy-media/commands';
@@ -613,6 +614,7 @@ export function applyRationalClipRate(
   clipId: string,
   playbackRate: number,
   assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = retimableVideo(clipOnTrack(context, clipId));
@@ -626,6 +628,7 @@ export function applyRationalClipRate(
   // duration and an explicit end trim sets it. Both inverses are exact, so Undo
   // restores the original microseconds instead of re-deriving them from the rate.
   const rescaledUs = Math.max(1, Math.floor(clip.durationUs * (oldRate / playbackRate) + 1e-6));
+  const startFrame = context.frameOf(clip.startUs);
   let endFrame = frameIndexAtUs(clip.startUs + rescaledUs, context.rate);
   const asset = assets?.[clip.assetId];
   if (assets && !asset && playbackRate < oldRate)
@@ -634,7 +637,7 @@ export function applyRationalClipRate(
   if (hasUnknownTimedMediaDuration(asset)) {
     // At half speed the final rounded sample can be the exclusive old end.
     // Find the last safe whole frame without inventing a source duration.
-    let low = context.frameOf(clip.startUs);
+    let low = startFrame;
     let high = endFrame;
     while (low < high) {
       const mid = low + Math.ceil((high - low) / 2);
@@ -642,8 +645,34 @@ export function applyRationalClipRate(
       else high = mid - 1;
     }
     endFrame = low;
+  } else if (asset !== undefined && endFrame > startFrame) {
+    const candidateClip = { ...clip, playbackRate };
+    const sourceAuth = authority?.(base, clip);
+    const fitsKnownWindow = (frameIdx: number): boolean => {
+      const reqEnd = context.frame(frameIdx);
+      return (
+        clampPairedMediaTrimBoundary(
+          candidateClip,
+          asset,
+          'end',
+          reqEnd,
+          sourceAuth === 'authored',
+          sourceAuth === 'unverified',
+        ) === reqEnd
+      );
+    };
+    if (!fitsKnownWindow(endFrame)) {
+      let low = startFrame;
+      let high = endFrame;
+      while (low < high) {
+        const mid = low + Math.ceil((high - low) / 2);
+        if (fitsKnownWindow(mid)) low = mid;
+        else high = mid - 1;
+      }
+      endFrame = low;
+    }
   }
-  if (endFrame <= context.frameOf(clip.startUs)) {
+  if (endFrame <= startFrame) {
     throw new RangeError('speed change must leave at least one frame');
   }
   const snappedEndUs = context.frame(endFrame);
@@ -656,7 +685,7 @@ export function applyRationalClipRate(
   if (snappedEndUs !== clip.startUs + clip.durationUs) {
     commands.push({ type: 'timeline.trimClipEnd', payload: { ...base, newEndUs: snappedEndUs } });
   }
-  return commit(project, 'Change speed', commands);
+  return commit(project, 'Change speed', commands, assets, authority);
 }
 
 export interface RationalFreezeIds {
@@ -676,6 +705,8 @@ export function applyRationalFreezeFrame(
   frameIndex: number,
   holdFrames: number,
   ids: RationalFreezeIds,
+  assets?: Readonly<Record<string, AssetRecordV1>>,
+  authority?: TrimSourceAuthority,
 ): TransactionResult {
   const context = editContext(project, target);
   const clip = retimableVideo(clipOnTrack(context, clipId));
@@ -692,11 +723,35 @@ export function applyRationalFreezeFrame(
     throw new RangeError('freeze frame must be strictly inside the clip');
   }
   const atUs = context.frame(frameIndex);
-  const holdEndUs = context.frame(frameIndex + holdFrames);
   const direction = clip.reversed === true ? -1 : 1;
   const sourceAtCutUs =
     clip.sourceInUs + Math.round((atUs - clip.startUs) * (clip.playbackRate ?? 1)) * direction;
-  const rightHalf: Clip = { ...clip, id: ids.rightClipId, startUs: atUs, durationUs: endUs - atUs };
+  const rightHalf: Clip = {
+    ...clip,
+    id: ids.rightClipId,
+    startUs: atUs,
+    durationUs: endUs - atUs,
+    sourceInUs: sourceAtCutUs,
+  };
+  let effectiveHoldFrames = holdFrames;
+  const shiftedClips = [rightHalf, ...later];
+  const phaseBounds = collectShiftPhaseBounds(context, shiftedClips, effectiveHoldFrames, assets);
+  if (phaseBounds.length > 0) {
+    const resolved = nearestPhaseShift(context.rate, effectiveHoldFrames, phaseBounds);
+    if (resolved !== undefined && resolved >= 1) {
+      effectiveHoldFrames = resolved;
+    } else {
+      // At NTSC fractional rates (period 3 frames), advancing by 1-3 frames clears a +1us phase overrun.
+      for (let extra = 1; extra <= 3; extra += 1) {
+        const candidate = holdFrames + extra;
+        if (collectShiftPhaseBounds(context, shiftedClips, candidate, assets).length === 0) {
+          effectiveHoldFrames = candidate;
+          break;
+        }
+      }
+    }
+  }
+  const holdEndUs = context.frame(frameIndex + effectiveHoldFrames);
   const freeze: VideoClip = {
     kind: 'video',
     id: ids.freezeClipId,
@@ -706,23 +761,35 @@ export function applyRationalFreezeFrame(
     sourceInUs: sourceAtCutUs,
     playbackRate: 0,
   };
-  return commit(project, 'Freeze frame', [
-    ...shiftByFrames(context, later, holdFrames),
-    {
-      type: 'timeline.splitClip',
-      payload: { ...clipCommandBase(target, clip.id), atUs, newClipId: ids.rightClipId },
-    },
-    ...reframeCommands(target, rightHalf, holdEndUs, context.frame(endFrame + holdFrames), 0),
-    {
-      type: 'timeline.insertClip',
-      payload: {
-        compositionId: target.compositionId,
-        trackId: target.trackId,
-        clip: freeze,
-        requireUnlocked: true,
+  return commit(
+    project,
+    'Freeze frame',
+    [
+      ...shiftByFrames(context, later, effectiveHoldFrames),
+      {
+        type: 'timeline.splitClip',
+        payload: { ...clipCommandBase(target, clip.id), atUs, newClipId: ids.rightClipId },
       },
-    },
-  ]);
+      ...reframeCommands(
+        target,
+        rightHalf,
+        holdEndUs,
+        context.frame(endFrame + effectiveHoldFrames),
+        0,
+      ),
+      {
+        type: 'timeline.insertClip',
+        payload: {
+          compositionId: target.compositionId,
+          trackId: target.trackId,
+          clip: freeze,
+          requireUnlocked: true,
+        },
+      },
+    ],
+    assets,
+    authority,
+  );
 }
 
 /**

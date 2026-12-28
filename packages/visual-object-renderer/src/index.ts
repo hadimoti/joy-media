@@ -175,6 +175,7 @@ export function visualObjectToRenderNode(
   imageGrade?: ColorGradeIR,
   projectFontFamilies?: ReadonlySet<string>,
   textGradientOverrides?: TextGradientAnimationOverrides,
+  compositionViewport?: { readonly width: number; readonly height: number },
 ): RenderNode | undefined {
   const { object, transform } = resolved;
   if (object.kind === 'null' || object.kind === 'camera') return undefined;
@@ -251,7 +252,14 @@ export function visualObjectToRenderNode(
 
   if (object.kind === 'html-scene') {
     // RGBA pixels arrive out-of-band via Pixi videoBitmaps keyed by object id.
-    const viewport = { width: 1080, height: 1920 };
+    const viewport =
+      compositionViewport !== undefined &&
+      Number.isFinite(compositionViewport.width) &&
+      compositionViewport.width > 0 &&
+      Number.isFinite(compositionViewport.height) &&
+      compositionViewport.height > 0
+        ? { width: compositionViewport.width, height: compositionViewport.height }
+        : { width: 1080, height: 1920 };
     return {
       kind: 'video-frame',
       id: object.id,
@@ -359,6 +367,7 @@ export function buildRenderFrameIR(
       options.clipGradesByImageId?.[resolved.object.id],
       options.projectFontFamilies,
       textGradientOverrides,
+      { width, height },
     );
     if (node) {
       const rotationRadians = ((node.transform.rotationDeg ?? 0) * Math.PI) / 180;
@@ -855,10 +864,7 @@ function textDocumentSpans(
   return spans;
 }
 
-function textFillToIR(
-  fill: TextFillV1,
-  overrides?: TextGradientAnimationOverrides,
-): TextFillIR {
+function textFillToIR(fill: TextFillV1, overrides?: TextGradientAnimationOverrides): TextFillIR {
   if (fill.kind === 'solid') return { kind: 'solid', color: parseTextColor(fill.color) };
   const angleDeg = overrides?.gradientAngleDeg ?? fill.angleDeg;
   const gradientPhase = overrides?.gradientPhase;
@@ -869,9 +875,7 @@ function textFillToIR(
     ...(fill.start !== undefined && fill.end !== undefined
       ? { start: { ...fill.start }, end: { ...fill.end } }
       : {}),
-    ...(gradientPhase !== undefined && Number.isFinite(gradientPhase)
-      ? { gradientPhase }
-      : {}),
+    ...(gradientPhase !== undefined && Number.isFinite(gradientPhase) ? { gradientPhase } : {}),
   };
 }
 

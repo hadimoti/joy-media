@@ -24,7 +24,9 @@ export interface BeatEnvelopeInputLike {
   readonly silent?: boolean | undefined;
   readonly hasBeatGrid?: boolean | undefined;
   readonly beatTimesUs: readonly number[];
+  readonly compositionBeatTimesUs?: readonly number[] | undefined;
   readonly beatIntervalUs?: number | undefined;
+  readonly compositionBeatIntervalUs?: number | undefined;
   readonly confidence?: number | undefined;
   readonly onsets?: readonly BeatOnsetInputLike[] | undefined;
 }
@@ -209,7 +211,12 @@ export function extractCueSecondsFromEnvelope(
     return { cuesSec: [], strengths: [], firstBeatSec: null, bpm: null };
   }
 
-  const beatCues = beatTimesUsToSeconds(envelope.beatTimesUs ?? []);
+  const hasCompositionBeatTimes =
+    Array.isArray(envelope.compositionBeatTimesUs) && envelope.compositionBeatTimesUs.length > 0;
+  const preferredBeatUs = hasCompositionBeatTimes
+    ? envelope.compositionBeatTimesUs!
+    : (envelope.beatTimesUs ?? []);
+  const beatCues = beatTimesUsToSeconds(preferredBeatUs);
   const cuesSec: number[] = [];
   const strengths: number[] = [];
 
@@ -246,12 +253,19 @@ export function extractCueSecondsFromEnvelope(
   }
 
   const firstBeatSec = cuesSec.length > 0 ? cuesSec[0]! : null;
+  const preferredIntervalUs =
+    hasCompositionBeatTimes &&
+    typeof envelope.compositionBeatIntervalUs === 'number' &&
+    Number.isFinite(envelope.compositionBeatIntervalUs) &&
+    envelope.compositionBeatIntervalUs > 0
+      ? envelope.compositionBeatIntervalUs
+      : envelope.beatIntervalUs;
   const bpm =
     envelope.hasBeatGrid !== false &&
-    typeof envelope.beatIntervalUs === 'number' &&
-    Number.isFinite(envelope.beatIntervalUs) &&
-    envelope.beatIntervalUs > 0
-      ? 60_000_000 / envelope.beatIntervalUs
+    typeof preferredIntervalUs === 'number' &&
+    Number.isFinite(preferredIntervalUs) &&
+    preferredIntervalUs > 0
+      ? 60_000_000 / preferredIntervalUs
       : null;
 
   return { cuesSec, strengths, firstBeatSec, bpm };
@@ -696,7 +710,12 @@ export function extractCueSecondsFromEnvelope(envelope, options = {}) {
     return { cuesSec: [], strengths: [], firstBeatSec: null, bpm: null };
   }
 
-  const beatCues = beatTimesUsToSeconds(envelope.beatTimesUs ?? []);
+  const hasCompositionBeatTimes =
+    Array.isArray(envelope.compositionBeatTimesUs) && envelope.compositionBeatTimesUs.length > 0;
+  const preferredBeatUs = hasCompositionBeatTimes
+    ? envelope.compositionBeatTimesUs
+    : (envelope.beatTimesUs ?? []);
+  const beatCues = beatTimesUsToSeconds(preferredBeatUs);
   const cuesSec = [];
   const strengths = [];
 
@@ -733,12 +752,19 @@ export function extractCueSecondsFromEnvelope(envelope, options = {}) {
   }
 
   const firstBeatSec = cuesSec.length > 0 ? cuesSec[0] : null;
+  const preferredIntervalUs =
+    hasCompositionBeatTimes &&
+    typeof envelope.compositionBeatIntervalUs === 'number' &&
+    Number.isFinite(envelope.compositionBeatIntervalUs) &&
+    envelope.compositionBeatIntervalUs > 0
+      ? envelope.compositionBeatIntervalUs
+      : envelope.beatIntervalUs;
   const bpm =
     envelope.hasBeatGrid !== false &&
-    typeof envelope.beatIntervalUs === 'number' &&
-    Number.isFinite(envelope.beatIntervalUs) &&
-    envelope.beatIntervalUs > 0
-      ? 60_000_000 / envelope.beatIntervalUs
+    typeof preferredIntervalUs === 'number' &&
+    Number.isFinite(preferredIntervalUs) &&
+    preferredIntervalUs > 0
+      ? 60_000_000 / preferredIntervalUs
       : null;
 
   return { cuesSec, strengths, firstBeatSec, bpm };

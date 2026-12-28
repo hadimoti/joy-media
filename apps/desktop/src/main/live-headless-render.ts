@@ -124,7 +124,7 @@ export interface LiveNativeHeadlessRenderDeps {
           readonly cwd: string;
           readonly env: NodeJS.ProcessEnv;
           readonly windowsHide: boolean;
-          readonly stdio: 'ignore';
+          readonly stdio: ['pipe', 'ignore', 'ignore'];
         },
       ) => ChildProcess)
     | undefined;
@@ -166,6 +166,9 @@ export async function executeNativeLiveHeadlessRender(
     preset: presetConfig.preset,
     crf: presetConfig.crf,
     ...(presetConfig.videoBitrate !== undefined ? { videoBitrate: presetConfig.videoBitrate } : {}),
+    ...(input.width !== undefined ? { width: input.width } : {}),
+    ...(input.height !== undefined ? { height: input.height } : {}),
+    ...(input.fps !== undefined ? { fps: input.fps } : {}),
     durationMode: 'active',
     liveSnapshot: {
       headPath,
@@ -185,11 +188,17 @@ export async function executeNativeLiveHeadlessRender(
   writeFileSync(requestPath, JSON.stringify(renderRequest), 'utf8');
 
   const { command, prefixArgs } = deps.resolveElectronLaunch();
-  const spawnArgs = [...prefixArgs, `${HEADLESS_RENDER_ARGUMENT}${requestPath}`];
+  const spawnArgs = [
+    ...prefixArgs,
+    `${HEADLESS_RENDER_ARGUMENT}${requestPath}`,
+    '--joy-media-parent-pipe',
+  ];
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
   delete env['ELECTRON_RUN_AS_NODE'];
 
   const timeoutMs = deps.timeoutMs ?? LIVE_RENDER_TIMEOUT_MS;
+  let activeChild: ChildProcess | undefined;
+  let childClosedPromise: Promise<void> | undefined;
 
   try {
     await new Promise<void>((resolveChild, rejectChild) => {
@@ -201,7 +210,12 @@ export async function executeNativeLiveHeadlessRender(
         cwd: tmpdir(),
         env,
         windowsHide: true,
-        stdio: 'ignore',
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      activeChild = child;
+      childClosedPromise = new Promise<void>((resolveClose) => {
+        child.once('close', () => resolveClose());
+        child.once('error', () => resolveClose());
       });
       let settled = false;
       const finish = (err?: Error) => {
@@ -295,6 +309,18 @@ export async function executeNativeLiveHeadlessRender(
           : (input.fps ?? 30),
     };
   } finally {
+    if (activeChild && activeChild.exitCode === null && childClosedPromise) {
+      stopTree(activeChild);
+      await Promise.race([
+        childClosedPromise,
+        new Promise<void>((resolveWait) => {
+          const waitTimer = setTimeout(resolveWait, 4_000);
+          if (typeof waitTimer === 'object' && waitTimer !== null && 'unref' in waitTimer) {
+            (waitTimer as { unref: () => void }).unref();
+          }
+        }),
+      ]);
+    }
     try {
       rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {

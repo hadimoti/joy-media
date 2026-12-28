@@ -281,6 +281,7 @@ export interface IpcHandlerDeps {
   readonly workerSupervisor: WorkerSupervisor;
   /** The provider calls in progress. The entry point shares it with the window, which ends them on reload. */
   readonly agentRequests?: AgentRequestRegistry;
+  readonly onRegisterCancelHandler?: (cancel: () => void) => void;
   /** The `desktop.media.*` handlers (media-channel.ts). Absent means every media call is refused. */
   readonly mediaChannel?: Readonly<
     Record<MediaChannel, (payload: unknown) => MediaResult | Promise<MediaResult>>
@@ -453,6 +454,17 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
   const workhorseProbe: { current?: AbortController | undefined } = {};
   const providerSpeechRequests = new Map<string, AbortController>();
   const activeStockDownloads = new Map<string, AbortController>();
+  const abortTransientRequests = (): void => {
+    for (const controller of providerSpeechRequests.values()) {
+      controller.abort();
+    }
+    providerSpeechRequests.clear();
+    for (const controller of activeStockDownloads.values()) {
+      controller.abort();
+    }
+    activeStockDownloads.clear();
+  };
+  deps.onRegisterCancelHandler?.(abortTransientRequests);
 
   /** The kind of drive a folder is on, asked for gently: a failure means "unknown",
    * never a broken settings dialog. */
@@ -2692,7 +2704,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         payload === undefined
           ? deps.localDatabase.getAssetLibraryDirectory()
           : (payload as { directory: string }).directory;
-      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir))
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir))
         return { ok: false, error: 'Library root is not configured.' };
       const catalogPath = path.join(dir, 'catalog.json');
       try {

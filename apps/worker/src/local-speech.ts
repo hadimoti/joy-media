@@ -17,7 +17,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -189,13 +189,110 @@ export function resolveSpeechRunnerRoot(moduleUrl: string): string {
   );
 }
 
+const MODEL_DIR_ALIASES: Readonly<
+  Partial<Record<'chatterbox-en' | 'chatterbox-fa', readonly string[]>>
+> = {
+  'chatterbox-en': ['chatterbox-en', 'chatterbox-english'],
+  'chatterbox-fa': ['chatterbox-fa', 'chatterbox-persian'],
+};
+
+function resolveDefaultSpeechModelDir(env: NodeJS.ProcessEnv): string | undefined {
+  const explicit = env.JOY_MEDIA_SPEECH_MODEL_DIR?.trim();
+  if (explicit) return explicit;
+  const home =
+    env.HOME?.trim() || env.USERPROFILE?.trim() || (env === process.env ? homedir() : '');
+  if (!home || !isAbsolute(home)) return undefined;
+  const candidate = resolve(home, '.joy-media', 'models', 'speech');
+  return isLocalDirectory(candidate) ? candidate : undefined;
+}
+
+function resolveAliasedModelPath(
+  baseDir: string | undefined,
+  modelId: 'kokoro-82m' | 'chatterbox-en' | 'chatterbox-fa',
+): string {
+  if (!baseDir) return '';
+  const aliases = modelId === 'kokoro-82m' ? [modelId] : (MODEL_DIR_ALIASES[modelId] ?? [modelId]);
+  for (const name of aliases) {
+    const candidate = resolve(baseDir, name);
+    if (isLocalDirectory(candidate)) return candidate;
+  }
+  return resolve(baseDir, modelId);
+}
+
+function resolveSpeechPresetHints(
+  modelDir: string,
+  modelId: 'chatterbox-en' | 'chatterbox-fa',
+  voiceId: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): {
+  readonly presetsDir?: string;
+  readonly condsPath?: string;
+  readonly defaultExaggeration?: number;
+} {
+  const explicitPresets = env.JOY_MEDIA_SPEECH_PRESETS_DIR?.trim();
+  const candidates = [
+    ...(explicitPresets ? [resolve(explicitPresets)] : []),
+    resolve(dirname(modelDir), 'presets'),
+    ...(resolveDefaultSpeechModelDir(env)
+      ? [resolve(resolveDefaultSpeechModelDir(env)!, 'presets')]
+      : []),
+  ];
+  const presetsDir = candidates.find((dir) => isLocalDirectory(dir));
+  if (!presetsDir) return {};
+  if (!voiceId || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(voiceId)) {
+    return { presetsDir };
+  }
+  let condsPath: string | undefined;
+  const aliases = MODEL_DIR_ALIASES[modelId] ?? [modelId];
+  for (const alias of aliases) {
+    const candidate = resolve(presetsDir, alias, voiceId, 'conds.pt');
+    if (isNonemptyFile(candidate)) {
+      condsPath = candidate;
+      break;
+    }
+  }
+  let defaultExaggeration: number | undefined;
+  const manifestPath = resolve(presetsDir, 'preset_manifest.json');
+  if (isNonemptyFile(manifestPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+        voices?: Array<Record<string, unknown>>;
+      };
+      const match = Array.isArray(parsed.voices)
+        ? parsed.voices.find(
+            (v) =>
+              v &&
+              v['id'] === voiceId &&
+              (v['modelId'] === modelId ||
+                (modelId === 'chatterbox-fa' && v['modelId'] === 'chatterbox-persian') ||
+                (modelId === 'chatterbox-en' && v['modelId'] === 'chatterbox-english')),
+          )
+        : undefined;
+      if (
+        match &&
+        typeof match['defaultExaggeration'] === 'number' &&
+        Number.isFinite(match['defaultExaggeration'])
+      ) {
+        defaultExaggeration = match['defaultExaggeration'];
+      }
+    } catch {
+      /* ignore unreadable manifest hints */
+    }
+  }
+  return {
+    presetsDir,
+    ...(condsPath === undefined ? {} : { condsPath }),
+    ...(defaultExaggeration === undefined ? {} : { defaultExaggeration }),
+  };
+}
+
 /** Build capability state only from local paths; the cached probe checks imports without loading weights. */
 export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): SpeechAvailability {
   const sttPython = env.JOY_MEDIA_SPEECH_STT_PYTHON?.trim() ?? '';
   const ttsPython = env.JOY_MEDIA_SPEECH_TTS_PYTHON?.trim() ?? '';
   const runnerDir = env.JOY_MEDIA_SPEECH_RUNNER_DIR?.trim();
   const scriptDir = runnerDir || env.JOY_MEDIA_SPEECH_SCRIPT_DIR?.trim() || speechRoot;
-  const modelDir = env.JOY_MEDIA_SPEECH_MODEL_DIR?.trim();
+  const modelDir = resolveDefaultSpeechModelDir(env);
   const ffmpegPath = env.JOY_MEDIA_SPEECH_FFMPEG?.trim();
   const supervisorPython = env.JOY_MEDIA_SPEECH_SUPERVISOR_PYTHON?.trim();
   const transcribeModel =
@@ -262,7 +359,7 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
     ],
   ] as const;
   for (const [modelId, key, scriptName, modules] of models) {
-    const modelPath = env[key]?.trim() || (modelDir ? resolve(modelDir, modelId) : '');
+    const modelPath = env[key]?.trim() || resolveAliasedModelPath(modelDir, modelId);
     if (!isLocalFile(ttsPython)) continue;
     const scriptPath =
       modelId.startsWith('chatterbox-') && env.JOY_MEDIA_SPEECH_CHATTERBOX_SCRIPT?.trim()
@@ -389,6 +486,7 @@ function dependenciesAvailable(python: string, modules: readonly string[]): bool
     shell: false,
     stdio: 'ignore',
     timeout: 5_000,
+    ...(process.platform === 'win32' ? { env: { ...process.env, PYTHONUTF8: '1' } } : {}),
   });
   const ready = result.status === 0;
   dependencyProbeCache.set(key, ready);
@@ -568,6 +666,10 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       }
       const isStt = transcribe !== undefined;
       const speechModelId = isStt ? transcribe.modelId : synthesize!.modelId;
+      const presetHints =
+        !isStt && (speechModelId === 'chatterbox-en' || speechModelId === 'chatterbox-fa')
+          ? resolveSpeechPresetHints(model.modelPath, speechModelId, synthesize!.voiceId)
+          : undefined;
       const request = {
         protocol: 'joy.speech.v1',
         type: options.jobType,
@@ -579,6 +681,11 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
         ...(isStt && transcribe.range !== undefined ? { range: transcribe.range } : {}),
         ...(synthesize === undefined ? {} : { text: synthesize.text }),
         ...(synthesize?.voiceId === undefined ? {} : { voiceId: synthesize.voiceId }),
+        ...(presetHints?.presetsDir === undefined ? {} : { presetsDir: presetHints.presetsDir }),
+        ...(presetHints?.condsPath === undefined ? {} : { condsPath: presetHints.condsPath }),
+        ...(presetHints?.defaultExaggeration === undefined
+          ? {}
+          : { defaultExaggeration: presetHints.defaultExaggeration }),
       };
       writeFileSync(requestPath, JSON.stringify(request), { encoding: 'utf8', mode: 0o600 });
       if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');

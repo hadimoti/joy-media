@@ -13,6 +13,7 @@ import { extname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { UpscaleJobPayload } from '@joy-media/job-protocol';
+import { killProcessTree } from './local-masking.js';
 
 export interface UpscalingRunner {
   readonly command: string;
@@ -194,7 +195,7 @@ async function runRunner(
   });
   while (child.exitCode === null) {
     if (cancelled()) {
-      child.kill();
+      killProcessTree(child);
       await completed.catch(() => undefined);
       return false;
     }

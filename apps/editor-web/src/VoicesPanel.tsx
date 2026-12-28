@@ -176,6 +176,15 @@ export function VoicesPanel({
               onChange={(next) => {
                 const lang = next === 'fa-IR' ? 'fa-IR' : 'en-US';
                 setLanguage(lang);
+                if (lang === 'fa-IR' && voiceId !== 'chatterbox-fa') {
+                  if (voiceOptions.some((opt) => opt.value === 'chatterbox-fa')) {
+                    setVoiceId('chatterbox-fa');
+                  }
+                } else if (lang === 'en-US' && voiceId === 'chatterbox-fa') {
+                  if (voiceOptions.some((opt) => opt.value === 'kokoro-en')) {
+                    setVoiceId('kokoro-en');
+                  }
+                }
               }}
             />
             <AccessibleSelect

@@ -1165,6 +1165,12 @@ export function routeCreativeSkillRequest(
     } else if (wantsCaptionResize) {
       collected = ['caption.setTemplate'];
       if (hasAffTextContent) collected.push('caption.setSegmentText');
+    } else if (hasAffTextContent && !hasAffInsertTitle && !hasCaptionMention) {
+      collected = hasAffFontOrTemplate
+        ? ['text.setContent', 'text.setTemplate']
+        : ['text.setContent'];
+    } else if (hasAffFontOrTemplate && !hasAffInsertTitle && !hasCaptionMention) {
+      collected = ['text.setTemplate'];
     } else {
       collected = isCaptionOnly
         ? ['caption.setSegmentText', 'caption.setSegmentTiming', 'caption.setTemplate']

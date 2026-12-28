@@ -398,7 +398,7 @@ export function TimelineCaptionsDrawer({
                   dir="auto"
                   rows={1}
                   aria-label={`Cue ${segment.id} text`}
-                  defaultValue={text}
+                  value={text}
                   onChange={(event) => onUpdateCue(segment.id, { text: event.currentTarget.value })}
                 />
                 <button

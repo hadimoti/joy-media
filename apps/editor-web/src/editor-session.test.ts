@@ -1114,4 +1114,68 @@ describe('EditorSession', () => {
       [...values.keys()].some((key) => key.startsWith('joy-media.editor-compound-write.v1:')),
     ).toBe(false);
   });
+
+  it('keeps undo and jumpToHistory working after renameProjectTitle and synchronizeVisualProject metadata/audio updates', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const rootId = session.timelineProject.rootCompositionId;
+    const baseAudio = session.visualProject.audio ?? {
+      clips: {},
+      buses: [
+        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+      ],
+      effects: [],
+    };
+
+    // Snapshot compound edit followed by inline rename and export preset/audio sync.
+    session.dispatchCompound('Split with visual snapshot', {
+      document: {
+        ...session.visualProject,
+        visualObjects: { ...session.visualProject.visualObjects },
+      },
+      timeline: {
+        label: 'Split product',
+        commands: [
+          {
+            type: 'timeline.splitClip',
+            payload: {
+              compositionId: rootId,
+              trackId: 'track-0',
+              clipId: 'product',
+              atUs: 15_000_000,
+              newClipId: 'product-split-rebase',
+            },
+          },
+        ],
+      },
+    });
+    session.renameProjectTitle('Renamed After Edit');
+    session.synchronizeVisualProject(
+      {
+        ...session.visualProject,
+        exportPreset: 'youtube-1080',
+        audio: {
+          ...baseAudio,
+          clips: {
+            ...baseAudio.clips,
+            'product-split-rebase': { gain: 1, pan: 0, mute: false, solo: false },
+          },
+        },
+      },
+      { rebaseMetadata: true },
+    );
+
+    expect(() => session.undo()).not.toThrow();
+    expect(session.visualProject.title).toBe('Renamed After Edit');
+    expect(session.visualProject.exportPreset).toBe('youtube-1080');
+    expect(() => session.redo()).not.toThrow();
+    expect(session.visualProject.title).toBe('Renamed After Edit');
+    expect(session.visualProject.exportPreset).toBe('youtube-1080');
+    expect(session.visualProject.audio?.clips['product-split-rebase']).toBeDefined();
+    expect(() => session.jumpToHistory(0)).not.toThrow();
+    expect(session.visualProject.title).toBe('Renamed After Edit');
+  });
 });

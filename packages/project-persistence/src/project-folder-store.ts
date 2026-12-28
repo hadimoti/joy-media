@@ -180,6 +180,58 @@ function qualified(root: string): boolean {
   return qualifyWin32Drive(drive.slice(0, 2).toUpperCase());
 }
 
+export function sameCanonicalRealPath(left: string, right: string): boolean {
+  const norm = (value: string): string => {
+    const resolved = resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return norm(left) === norm(right);
+}
+
+/**
+ * Walk every ancestor from filesystem root using lstatSync (rejecting symlinks and
+ * Windows junctions) and return the canonical native realpath, safely handling
+ * Windows drive/folder casing and 8.3 short names (e.g. `USERNA~1`).
+ */
+export function resolveNonSymlinkRealPath(rawPath: string): string {
+  const resolved = resolve(rawPath);
+  const parts: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    parts.push(cursor);
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  parts.reverse();
+  let canonicalParent: string | undefined;
+  for (let i = 0; i < parts.length; i++) {
+    const segment = basename(parts[i]!);
+    const candidate = canonicalParent === undefined ? parts[i]! : join(canonicalParent, segment);
+    const stat = lstatSync(candidate);
+    if (stat.isSymbolicLink()) {
+      throw new Error('Unsafe path');
+    }
+    if (i < parts.length - 1 && !stat.isDirectory()) {
+      throw new Error('Unsafe path');
+    }
+    const real = realpathSync.native(candidate);
+    const isWin32ShortName = process.platform === 'win32' && /~\d+/u.test(segment);
+    if (
+      !sameCanonicalRealPath(real, candidate) &&
+      !(
+        isWin32ShortName &&
+        canonicalParent !== undefined &&
+        sameCanonicalRealPath(dirname(real), canonicalParent)
+      )
+    ) {
+      throw new Error('Unsafe path');
+    }
+    canonicalParent = real;
+  }
+  return canonicalParent!;
+}
+
 function readIdentity(path: string, directory: boolean): Identity {
   const info = lstatSync(path, { bigint: true });
   if (
@@ -187,10 +239,10 @@ function readIdentity(path: string, directory: boolean): Identity {
     (directory && !info.isDirectory()) ||
     info.ino === 0n ||
     info.dev === 0n ||
-    info.birthtimeNs <= 0n ||
-    realpathSync(path) !== resolve(path)
+    info.birthtimeNs <= 0n
   )
     throw new Error('Unsafe path');
+  resolveNonSymlinkRealPath(path);
   return { dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs };
 }
 function identity(path: string): Identity {
@@ -461,18 +513,22 @@ export async function createProjectFolder(
 ): Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId) || typeof title !== 'string' || !parent || !validCreation(creation))
     return folderError('invalid-input', 'Invalid folder input');
-  const base = resolve(parent),
-    root = join(base, projectFolderName(title, projectId));
-  if (!qualified(base))
+  const baseInput = resolve(parent);
+  if (!qualified(baseInput))
     return folderError('unsupported', 'This drive is not qualified for project editing');
+  let base: string;
+  try {
+    base = resolveNonSymlinkRealPath(baseInput);
+  } catch {
+    return folderError('unsafe-path', 'Project parent is an alias');
+  }
+  const root = join(base, projectFolderName(title, projectId));
   let stage = '';
   let stageFd: number | undefined;
   let assetsFd: number | undefined;
   let parentFd: number | undefined;
   let published = false;
   try {
-    if (realpathSync(base) !== base)
-      return folderError('unsafe-path', 'Project parent is an alias');
     const parentIdentity = readIdentity(base, true);
     if (
       expectedParentIdentity !== undefined &&
@@ -730,6 +786,7 @@ async function attach(
       mode === 'read-only' ? immutablePath(databasePath) : databasePath,
       { readOnly: mode === 'read-only' },
     );
+    projectDb.exec('PRAGMA busy_timeout = 5000');
     if (process.platform === 'linux' && mode === 'write') {
       const dbMode = projectDb.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
       const leaseMode = lease.prepare('PRAGMA journal_mode').get() as { journal_mode: string };

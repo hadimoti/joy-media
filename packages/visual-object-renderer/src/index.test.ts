@@ -112,6 +112,38 @@ describe('visualObjectToRenderNode', () => {
     expect(node).toBeDefined();
     expect(node!.opacity).toBe(0.5);
   });
+
+  it('uses optional composition viewport for html-scene nodes and defaults to 1080x1920', () => {
+    const obj = makeObject({ id: 'scene-1', kind: 'html-scene', agentSceneId: 's1' });
+    expect(visualObjectToRenderNode(resolved(obj))).toMatchObject({
+      kind: 'video-frame',
+      width: 1080,
+      height: 1920,
+    });
+    for (const vp of [
+      { width: 1920, height: 1080 },
+      { width: 3840, height: 2160 },
+      { width: 1080, height: 1080 },
+      { width: 1080, height: 1350 },
+    ]) {
+      const node = visualObjectToRenderNode(
+        resolved(obj),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        vp,
+      );
+      expect(node).toMatchObject({ kind: 'video-frame', width: vp.width, height: vp.height });
+      const frame = buildRenderFrameIR('comp-1', 0, vp.width, vp.height, [resolved(obj)]);
+      expect(frame.nodes[0]).toMatchObject({
+        kind: 'video-frame',
+        width: vp.width,
+        height: vp.height,
+      });
+    }
+  });
 });
 
 describe('transformToRenderTransform', () => {

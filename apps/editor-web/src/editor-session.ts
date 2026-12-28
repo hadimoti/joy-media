@@ -1144,14 +1144,21 @@ export class EditorSession {
    * already-recorded edit (for example creating default audio rows for newly
    * inserted timeline clips) so one Undo still reverses the user's action.
    */
-  synchronizeVisualProject(next: JoyProjectV1): JoyProjectV1 {
+  synchronizeVisualProject(
+    next: JoyProjectV1,
+    options?: { readonly rebaseMetadata?: boolean },
+  ): JoyProjectV1 {
     this.#assertPersistenceReady();
     this.#assertSnapshotCoverage(next);
+    const prev = this.#visualObjects.present;
     // Persist and validate before swapping the live document. Quota or schema
     // failures must leave the in-memory session on the last durable revision.
     const project = this.#visualObjectPersistence.saveSnapshot(next, false);
     this.#visualObjects.replacePresent(project);
     this.#visualObjectRevision += 1;
+    if (options?.rebaseMetadata === true) {
+      this.#rebaseSnapshotMetadata(prev, project, true);
+    }
     this.timelineMediaCacheScope.synchronizeAssets(project.assets);
     return project;
   }
@@ -1353,11 +1360,67 @@ export class EditorSession {
   /** Persist project metadata without adding a creative undo entry. */
   renameProjectTitle(title: string): JoyProjectV1 {
     this.#assertPersistenceReady();
-    const next = { ...this.#visualObjects.present, title, updatedAt: new Date().toISOString() };
+    const prev = this.#visualObjects.present;
+    const next = { ...prev, title, updatedAt: new Date().toISOString() };
     this.#visualObjectPersistence.saveSnapshot(next, false);
     this.#visualObjects.replacePresent(next);
     this.#visualObjectRevision += 1;
+    this.#rebaseSnapshotMetadata(prev, next, false);
     return next;
+  }
+
+  /**
+   * Carry non-undoable metadata (`title`, `exportPreset`, `updatedAt`, and
+   * optionally derived `audio`) onto snapshot undo/redo entries so inline
+   * renames, export preset updates, and derived audio bookkeeping never brick
+   * `undo()` / `jumpToHistory()` with `PERSISTENCE_HISTORY_CONFLICT`.
+   */
+  #rebaseSnapshotMetadata(
+    prev: JoyProjectV1,
+    next: JoyProjectV1,
+    includeDerivedAudio: boolean,
+  ): void {
+    const hasTitle = prev.title !== next.title;
+    const hasExportPreset = prev.exportPreset !== next.exportPreset;
+    const hasUpdatedAt = prev.updatedAt !== next.updatedAt;
+    const hasAudio =
+      includeDerivedAudio && JSON.stringify(prev.audio) !== JSON.stringify(next.audio);
+    if (!hasTitle && !hasExportPreset && !hasUpdatedAt && !hasAudio) return;
+
+    const applyMetadata = (target: JoyProjectV1): JoyProjectV1 => {
+      if (!hasTitle && !hasExportPreset && !hasUpdatedAt) return target;
+      const copy: Record<string, unknown> = { ...target };
+      if (hasTitle) copy['title'] = next.title;
+      if (hasExportPreset) {
+        if (next.exportPreset === undefined) delete copy['exportPreset'];
+        else copy['exportPreset'] = next.exportPreset;
+      }
+      if (hasUpdatedAt) {
+        if (next.updatedAt === undefined) delete copy['updatedAt'];
+        else copy['updatedAt'] = next.updatedAt;
+      }
+      return copy as unknown as JoyProjectV1;
+    };
+
+    const topUndo = this.#snapshotUndo.at(-1);
+    const prevCanonical = hasAudio ? canonicalJson(prev) : undefined;
+    if (hasAudio && topUndo !== undefined && canonicalJson(topUndo.after) === prevCanonical) {
+      const nextAfter: Record<string, unknown> = { ...topUndo.after };
+      if (next.audio === undefined) delete nextAfter['audio'];
+      else nextAfter['audio'] = next.audio;
+      topUndo.after = nextAfter as unknown as JoyProjectV1;
+    }
+
+    if (hasTitle || hasExportPreset || hasUpdatedAt) {
+      for (const entry of this.#snapshotUndo) {
+        entry.before = applyMetadata(entry.before);
+        entry.after = applyMetadata(entry.after);
+      }
+      for (const entry of this.#snapshotRedo) {
+        entry.before = applyMetadata(entry.before);
+        entry.after = applyMetadata(entry.after);
+      }
+    }
   }
 
   undo(): void {
@@ -1624,7 +1687,7 @@ export class EditorSession {
   }
 
   #assertVisualSnapshotMatches(expected: JoyProjectV1, direction: 'Undo' | 'Redo'): void {
-    if (JSON.stringify(this.#visualObjects.present) !== JSON.stringify(expected)) {
+    if (canonicalJson(this.#visualObjects.present) !== canonicalJson(expected)) {
       throw new PersistenceError(
         'PERSISTENCE_HISTORY_CONFLICT',
         `${direction} conflict: the visual document changed since this history snapshot`,
@@ -1836,6 +1899,17 @@ export function recoverEditorSessionCompoundWrite(
   visualProjectId: string,
 ): void {
   recoverPreparedCompoundWrite(storage, { timelineProjectId, visualProjectId });
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(item as Record<string, unknown>).sort()) {
+      sorted[k] = (item as Record<string, unknown>)[k];
+    }
+    return sorted;
+  });
 }
 
 function recoverPreparedCompoundWrite(

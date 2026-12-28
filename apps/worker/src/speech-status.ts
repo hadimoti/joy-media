@@ -212,14 +212,36 @@ export async function verifyPersianCheckpointFile(
   }
 }
 
+const PRESET_MODEL_ALIASES: Readonly<Record<SpeechPresetModelId, readonly string[]>> = {
+  'chatterbox-en': ['chatterbox-en', 'chatterbox-english'],
+  'chatterbox-fa': ['chatterbox-fa', 'chatterbox-persian'],
+};
+
+function resolveDefaultModelDir(env: NodeJS.ProcessEnv): string | undefined {
+  const explicit = env.JOY_MEDIA_SPEECH_MODEL_DIR?.trim() ?? '';
+  if (explicit.length > 0) return explicit;
+  const homeDir =
+    env.HOME?.trim() || env.USERPROFILE?.trim() || (env === process.env ? homedir() : '');
+  if (homeDir.length > 0 && isAbsolute(homeDir)) {
+    const candidate = resolve(homeDir, '.joy-media', 'models', 'speech');
+    if (isNonSymlinkDirectory(candidate)) return candidate;
+  }
+  return undefined;
+}
+
 function configuredPersianCheckpointPath(env: NodeJS.ProcessEnv): string | undefined {
   const explicitModelPath = env.JOY_MEDIA_SPEECH_CHATTERBOX_FA_MODEL_PATH?.trim() || '';
-  const modelDir = env.JOY_MEDIA_SPEECH_MODEL_DIR?.trim() ?? '';
   if (explicitModelPath)
     return isAbsolute(explicitModelPath)
       ? resolve(explicitModelPath, PERSIAN_CHECKPOINT_NAME)
       : undefined;
-  return modelDir ? resolve(modelDir, 'chatterbox-fa', PERSIAN_CHECKPOINT_NAME) : undefined;
+  const modelDir = resolveDefaultModelDir(env);
+  if (!modelDir) return undefined;
+  for (const alias of PRESET_MODEL_ALIASES['chatterbox-fa']) {
+    const dir = resolve(modelDir, alias);
+    if (isNonSymlinkDirectory(dir)) return resolve(dir, PERSIAN_CHECKPOINT_NAME);
+  }
+  return resolve(modelDir, 'chatterbox-fa', PERSIAN_CHECKPOINT_NAME);
 }
 
 function isNonSymlinkDirectory(dirPath: string): boolean {
@@ -296,19 +318,24 @@ function isPresetReadyOnDisk(
   modelId: SpeechPresetModelId,
   voiceId: string,
 ): boolean {
-  const modelDir = resolve(presetsDir, modelId);
-  if (!isNonSymlinkDirectory(modelDir)) return false;
-  const voiceDir = resolve(modelDir, voiceId);
-  if (!isNonSymlinkDirectory(voiceDir)) return false;
-  try {
-    if (!isPathInsideRoot(presetsRealPath, realpathSync(voiceDir))) return false;
-  } catch {
-    return false;
+  for (const dirName of PRESET_MODEL_ALIASES[modelId]) {
+    const modelDir = resolve(presetsDir, dirName);
+    if (!isNonSymlinkDirectory(modelDir)) continue;
+    const voiceDir = resolve(modelDir, voiceId);
+    if (!isNonSymlinkDirectory(voiceDir)) continue;
+    try {
+      if (!isPathInsideRoot(presetsRealPath, realpathSync(voiceDir))) continue;
+    } catch {
+      continue;
+    }
+    if (
+      isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'conds.pt')) ||
+      isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'reference_24k.wav'))
+    ) {
+      return true;
+    }
   }
-  return (
-    isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'conds.pt')) ||
-    isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'reference_24k.wav'))
-  );
+  return false;
 }
 
 type PresetManifestReadResult =
@@ -424,32 +451,38 @@ function scanPresetDirectories(
   presetsRealPath: string,
 ): SpeechPresetSummaryV1[] {
   const voices: SpeechPresetSummaryV1[] = [];
+  const seen = new Set<string>();
   for (const modelId of PRESET_SCAN_MODEL_ORDER) {
-    const modelDir = resolve(presetsDir, modelId);
-    if (!isNonSymlinkDirectory(modelDir)) continue;
-    try {
-      if (!isPathInsideRoot(presetsRealPath, realpathSync(modelDir))) continue;
-      const entries = readdirSync(modelDir, { withFileTypes: true })
-        .sort((left, right) => left.name.localeCompare(right.name))
-        .slice(0, MAX_PRESETS_PER_MODEL);
-      for (const entry of entries) {
-        if (entry.isSymbolicLink() || !entry.isDirectory() || !PRESET_VOICE_ID.test(entry.name)) {
-          continue;
+    for (const dirName of PRESET_MODEL_ALIASES[modelId]) {
+      const modelDir = resolve(presetsDir, dirName);
+      if (!isNonSymlinkDirectory(modelDir)) continue;
+      try {
+        if (!isPathInsideRoot(presetsRealPath, realpathSync(modelDir))) continue;
+        const entries = readdirSync(modelDir, { withFileTypes: true })
+          .sort((left, right) => left.name.localeCompare(right.name))
+          .slice(0, MAX_PRESETS_PER_MODEL);
+        for (const entry of entries) {
+          if (entry.isSymbolicLink() || !entry.isDirectory() || !PRESET_VOICE_ID.test(entry.name)) {
+            continue;
+          }
+          const key = `${modelId}:${entry.name}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const ready = isPresetReadyOnDisk(presetsDir, presetsRealPath, modelId, entry.name);
+          voices.push({
+            id: entry.name,
+            label: formatPresetLabel(entry.name),
+            modelId,
+            language: PRESET_MODEL_LANGUAGE[modelId],
+            license: 'not-specified',
+            commercialAllowed: false,
+            requiresReferenceAudio: false,
+            ready,
+          });
         }
-        const ready = isPresetReadyOnDisk(presetsDir, presetsRealPath, modelId, entry.name);
-        voices.push({
-          id: entry.name,
-          label: formatPresetLabel(entry.name),
-          modelId,
-          language: PRESET_MODEL_LANGUAGE[modelId],
-          license: 'not-specified',
-          commercialAllowed: false,
-          requiresReferenceAudio: false,
-          ready,
-        });
+      } catch {
+        continue;
       }
-    } catch {
-      continue;
     }
   }
   return voices;

@@ -143,13 +143,13 @@ describe('joyCodeProjectSessionHandlers catalog & folder storage route parity', 
         data: { schemaVersion: 1, status: 'stale', currentIndexRevision: 'idx-254' },
       });
 
-      // 3-byte UTF-8 > 512 KiB rejected cleanly as invalid-record (NOT STORAGE_UNAVAILABLE)
+      // 3-byte UTF-8 > 2 MiB rejected cleanly as invalid-record (NOT STORAGE_UNAVAILABLE)
       const utf8Heavy = makeRecord('catalog-p1', 255);
       (utf8Heavy.sessions[0]!.conversation.messages as unknown[]).push(
-        ...Array.from({ length: 24 }, (_, idx) => ({
+        ...Array.from({ length: 40 }, (_, idx) => ({
           id: `m-${idx}`,
           role: 'user',
-          body: '\u2014'.repeat(8_000),
+          body: '\u2014'.repeat(20_000),
           createdAt: NOW,
         })),
       );

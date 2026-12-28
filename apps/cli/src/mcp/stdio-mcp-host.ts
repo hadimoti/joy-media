@@ -188,6 +188,12 @@ function pruneMcpUndoStack(txDb: DatabaseSync, projectId: string): void {
   txDb
     .prepare(
       `DELETE FROM mcp_undo_stack
+       WHERE project_id = ? AND undone = 1`,
+    )
+    .run(projectId);
+  txDb
+    .prepare(
+      `DELETE FROM mcp_undo_stack
        WHERE project_id = ?
          AND undone = 0
          AND seq NOT IN (
@@ -198,6 +204,32 @@ function pruneMcpUndoStack(txDb: DatabaseSync, projectId: string): void {
          )`,
     )
     .run(projectId, projectId, JOY_MCP_MAX_UNDO_DEPTH);
+}
+
+function computeContiguousMcpUndoDepth(
+  txDb: DatabaseSync,
+  projectId: string,
+  headRevision: string,
+): number {
+  const rows = txDb
+    .prepare(
+      `SELECT applied_revision, base_revision FROM mcp_undo_stack
+       WHERE project_id = ? AND undone = 0
+       ORDER BY seq DESC
+       LIMIT ?`,
+    )
+    .all(projectId, JOY_MCP_MAX_UNDO_DEPTH) as Array<{
+    readonly applied_revision: string;
+    readonly base_revision: string;
+  }>;
+  let cursor = headRevision;
+  let depth = 0;
+  for (const row of rows) {
+    if (row.applied_revision !== cursor) break;
+    depth += 1;
+    cursor = row.base_revision;
+  }
+  return depth;
 }
 
 function readMcpOperationReplay<T extends { readonly replayed?: boolean }>(
@@ -2074,6 +2106,15 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
         );
         const discovered = await openProjectFolderDiscover(confined, mode);
         if (!discovered.ok) {
+          if (discovered.code === 'busy') {
+            throw new JoyMcpError(
+              JOY_MCP_ERROR_CODES.DATABASE_LOCKED,
+              scrubMcpSecrets(discovered.message),
+              'tool',
+              -32002,
+              { retryable: true, sqliteCode: 'SQLITE_BUSY', reasonCode: discovered.code },
+            );
+          }
           throw new JoyMcpError(
             JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
             scrubMcpSecrets(discovered.message),
@@ -2113,6 +2154,15 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
           );
           const opened = await openProjectFolder(confined, projectId, mode);
           if (!opened.ok) {
+            if (opened.code === 'busy') {
+              throw new JoyMcpError(
+                JOY_MCP_ERROR_CODES.DATABASE_LOCKED,
+                scrubMcpSecrets(opened.message),
+                'tool',
+                -32002,
+                { retryable: true, sqliteCode: 'SQLITE_BUSY', reasonCode: opened.code },
+              );
+            }
             throw new JoyMcpError(
               JOY_MCP_ERROR_CODES.PROJECT_NOT_FOUND,
               scrubMcpSecrets(opened.message),
@@ -2979,7 +3029,9 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
             if (baseBundle === undefined || baseRevision === undefined) {
               const hasMcpUndoHistory =
                 headDb
-                  .prepare('SELECT 1 AS ok FROM mcp_undo_stack WHERE project_id = ? LIMIT 1')
+                  .prepare(
+                    'SELECT 1 AS ok FROM mcp_undo_stack WHERE project_id = ? AND undone = 0 LIMIT 1',
+                  )
                   .get(projectId) !== undefined;
               if (!hasMcpUndoHistory) {
                 const nativeUndo = store.readUndoHead(projectId, input.expectedRevision);
@@ -3036,13 +3088,11 @@ export function createNodeJoyMcpAdapter(options: JoyStdioMcpHostOptions = {}): J
                       )
                       .run(resultingRevision, projectId, baseRevision);
                   }
-                  const remainingRow = txDb
-                    .prepare(
-                      `SELECT count(*) AS count FROM mcp_undo_stack
-                       WHERE project_id = ? AND undone = 0`,
-                    )
-                    .get(projectId) as { readonly count?: number } | undefined;
-                  const remainingUndoDepth = Number(remainingRow?.count ?? 0);
+                  const remainingUndoDepth = computeContiguousMcpUndoDepth(
+                    txDb,
+                    projectId,
+                    resultingRevision,
+                  );
                   const receipt: JoyMcpUndoReceipt = {
                     projectId,
                     previousRevision: input.expectedRevision,

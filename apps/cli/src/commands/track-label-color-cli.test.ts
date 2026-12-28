@@ -96,12 +96,12 @@ it('describes catalog-bound saved history in edit help', () => {
   const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   try {
     expect(printCommandHelp('edit')).toBe(true);
-    const line = output.mock.calls
-      .flat()
-      .map(String)
-      .find((entry) => entry.includes('timeline.setTrackLabelColor'));
-    expect(line).toContain('catalog-bound');
-    expect(line).toContain('saved command history');
+    const lines = output.mock.calls.flat().map(String);
+    const idx = lines.findIndex((entry) => entry.includes('timeline.setTrackLabelColor'));
+    expect(idx).toBeGreaterThanOrEqual(0);
+    const entry = `${lines[idx] ?? ''} ${lines[idx + 1] ?? ''}`;
+    expect(entry).toContain('catalog-bound');
+    expect(entry).toContain('saved command history');
   } finally {
     output.mockRestore();
   }

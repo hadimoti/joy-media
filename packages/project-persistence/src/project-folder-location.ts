@@ -19,6 +19,7 @@ import {
 } from 'node:fs';
 import {
   basename,
+  dirname,
   isAbsolute,
   join,
   normalize,
@@ -47,6 +48,7 @@ import {
   openProjectFolder,
   openProjectFolderDiscover,
   projectFolderName,
+  sameCanonicalRealPath,
   sameProjectFolderBinding,
   withProjectFolderOperation,
   type ProjectFolderBinding,
@@ -284,7 +286,11 @@ function walkAncestorsNoSymlink(
     } catch {
       return folderError('unsafe-path', 'Could not canonicalize path');
     }
-    if (comparablePath(realNext) !== comparablePath(resolve(next))) {
+    const isWin32ShortName = process.platform === 'win32' && /~\d+/u.test(seg);
+    if (
+      !sameCanonicalRealPath(realNext, resolve(next)) &&
+      !(isWin32ShortName && sameCanonicalRealPath(dirname(realNext), current))
+    ) {
       return folderError(
         'unsafe-path',
         'Path resolves through an unexpected alias or reparse point',
@@ -715,13 +721,20 @@ function validateTitle(title: string): FolderResult<string> {
   return { ok: true, value: trimmed };
 }
 
-function cleanupWalSidecars(dbPath: string): void {
-  for (const suffix of ['-wal', '-shm', '-journal']) {
-    const sidecar = dbPath + suffix;
-    if (existsNoFollow(sidecar)) {
-      rmSync(sidecar, { force: true });
-    }
+class WalCheckpointBusyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WalCheckpointBusyError';
   }
+}
+
+function checkpointWalTruncate(db: DatabaseSync): boolean {
+  const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as
+    | { readonly busy?: unknown; readonly log?: unknown; readonly checkpointed?: unknown }
+    | undefined;
+  return (
+    checkpoint !== undefined && checkpoint.busy === 0 && checkpoint.log === checkpoint.checkpointed
+  );
 }
 
 function updateFolderDisplayTitleInDatabase(
@@ -803,7 +816,9 @@ function updateFolderDisplayTitleInDatabase(
       'INSERT INTO joy_folder_profile (project_id, display_name, updated_at) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.updated_at',
     ).run(projectId, newTitle, new Date().toISOString());
 
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    if (!checkpointWalTruncate(db)) {
+      return folderError('busy', 'Project database WAL checkpoint is busy');
+    }
     const check = db.prepare('PRAGMA quick_check').get() as
       { readonly quick_check?: string } | undefined;
     if (check?.quick_check !== 'ok') {
@@ -812,7 +827,6 @@ function updateFolderDisplayTitleInDatabase(
   } finally {
     db.close();
   }
-  cleanupWalSidecars(dbPath);
   return { ok: true, value: { revision } };
 }
 
@@ -988,29 +1002,45 @@ export async function renameProjectFolder(
   const sqliteBackupDir = mkdtempSync(join(rootCanonical, '.joy-rename-backup-'));
   const sqliteBackupPath = join(sqliteBackupDir, 'project.sqlite');
   let moved: RelocateExecution | undefined;
-  const rollbackRename = () => {
+  const rollbackRename = (restoreBackup = true) => {
     if (moved) {
       moved.rollback();
     }
-    if (!moved || !moved.usedCrossDeviceFallback) {
+    if (restoreBackup && (!moved || !moved.usedCrossDeviceFallback)) {
       const targetDb = join(sourceCanonical, 'project.sqlite');
-      cleanupWalSidecars(targetDb);
-      if (existsNoFollow(sqliteBackupPath)) {
+      if (
+        !existsNoFollow(`${targetDb}-wal`) &&
+        !existsNoFollow(`${targetDb}-journal`) &&
+        existsNoFollow(sqliteBackupPath)
+      ) {
         restoreFileBytesInPlaceSync(sqliteBackupPath, targetDb);
       }
     }
   };
   try {
     const sourceDbPath = join(sourceCanonical, 'project.sqlite');
-    if (existsNoFollow(`${sourceDbPath}-wal`)) {
+    if (existsNoFollow(`${sourceDbPath}-wal`) || existsNoFollow(`${sourceDbPath}-journal`)) {
       const ckDb = new DatabaseSync(sourceDbPath);
       try {
         ckDb.exec('PRAGMA busy_timeout = 5000');
-        ckDb.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        if (!checkpointWalTruncate(ckDb)) {
+          return folderError(
+            'busy',
+            'Project database is busy; could not checkpoint WAL before rename',
+          );
+        }
+      } catch (error) {
+        const errcode = (error as { errcode?: number }).errcode;
+        if (errcode === 5 || errcode === 6) {
+          return folderError(
+            'busy',
+            'Project database is busy; could not checkpoint WAL before rename',
+          );
+        }
+        throw error;
       } finally {
         ckDb.close();
       }
-      cleanupWalSidecars(sourceDbPath);
     }
     copyFileVerifiedSync(sourceDbPath, sqliteBackupPath);
     if (!sameDirectory) {
@@ -1030,7 +1060,7 @@ export async function renameProjectFolder(
       title,
     );
     if (!updated.ok) {
-      rollbackRename();
+      rollbackRename(updated.code !== 'busy');
       return updated;
     }
 
@@ -1503,9 +1533,8 @@ export function rewriteStagedProjectDatabaseIdentity(
     // Rebuild only this private staging database, before either caller publishes it.
     // A failed rebuild or incomplete checkpoint must abort the staged import.
     db.exec('VACUUM');
-    const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
-    if (checkpoint?.busy !== 0 || checkpoint.log !== checkpoint.checkpointed) {
-      throw new Error('Staged project database checkpoint failed');
+    if (!checkpointWalTruncate(db)) {
+      throw new WalCheckpointBusyError('Staged project database checkpoint failed');
     }
     const check = db.prepare('PRAGMA quick_check').get() as
       { readonly quick_check?: string } | undefined;
@@ -1515,7 +1544,6 @@ export function rewriteStagedProjectDatabaseIdentity(
   } finally {
     db.close();
   }
-  cleanupWalSidecars(databasePath);
   return { revision: resultingRevision };
 }
 
@@ -1655,11 +1683,12 @@ export async function duplicateProjectFolder(
       anchor.exec(
         'PRAGMA journal_mode=WAL; CREATE TABLE joy_anchor (version INTEGER NOT NULL); INSERT INTO joy_anchor VALUES (1)',
       );
-      anchor.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      if (!checkpointWalTruncate(anchor)) {
+        return folderError('busy', 'Anchor database WAL checkpoint is busy');
+      }
     } finally {
       anchor.close();
     }
-    cleanupWalSidecars(anchorPath);
 
     const stagedDbPath = join(stageDir, 'project.sqlite');
     copyFileVerifiedSync(join(sourceCanonical, 'project.sqlite'), stagedDbPath);
@@ -1731,13 +1760,16 @@ export async function duplicateProjectFolder(
         assetSha256s: preflight.value.assetSha256s,
       },
     };
-  } catch {
+  } catch (error) {
     if (published && existsNoFollow(destinationCanonical)) {
       try {
         rmSync(destinationCanonical, { recursive: true, force: true });
       } catch {
         /* best-effort rollback */
       }
+    }
+    if (error instanceof WalCheckpointBusyError) {
+      return folderError('busy', error.message);
     }
     return folderError('io', 'Project duplication failed');
   } finally {

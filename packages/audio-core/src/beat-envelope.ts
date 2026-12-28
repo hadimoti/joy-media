@@ -42,7 +42,11 @@ export interface BeatEnvelopeEstimate {
   readonly hasBeatGrid: boolean;
   /** Observed onset times only; this function never extrapolates missing beats. */
   readonly beatTimesUs: readonly number[];
+  /** Mapped composition-time beat timestamps (sorted ascending) when `window.mapping` is set. */
+  readonly compositionBeatTimesUs?: readonly number[];
   readonly beatIntervalUs?: number;
+  /** Median interval between mapped composition-time beats when `window.mapping` is set. */
+  readonly compositionBeatIntervalUs?: number;
   /** Heuristic regularity confidence in [0, 1], never model comprehension. */
   readonly confidence: number;
 }
@@ -152,6 +156,10 @@ export function buildBeatEnvelope(
 
   const onsets = onsetCandidates.map(({ rms: _rms, ...onset }) => onset);
   const beat = estimateBeatGrid(onsets);
+  const compositionBeat =
+    window.mapping !== undefined && beat.hasBeatGrid
+      ? estimateCompositionBeatTimes(onsets)
+      : undefined;
   return {
     algorithmVersion: BEAT_ENVELOPE_ALGORITHM_VERSION,
     envelope,
@@ -159,6 +167,14 @@ export function buildBeatEnvelope(
     silent: false,
     hasBeatGrid: beat.hasBeatGrid,
     beatTimesUs: beat.beatTimesUs,
+    ...(compositionBeat === undefined
+      ? {}
+      : {
+          compositionBeatTimesUs: compositionBeat.beatTimesUs,
+          ...(compositionBeat.beatIntervalUs === undefined
+            ? {}
+            : { compositionBeatIntervalUs: compositionBeat.beatIntervalUs }),
+        }),
     ...(beat.beatIntervalUs === undefined ? {} : { beatIntervalUs: beat.beatIntervalUs }),
     confidence: beat.confidence,
   };
@@ -225,6 +241,27 @@ function sourceSampleIndexForOutputSample(
     (BigInt(sampleIndex) * BigInt(window.sourceSampleRate)) / BigInt(window.sampleRate),
   );
   return Math.min(window.sourceEndSample - 1, window.sourceStartSample + relativeSourceSample);
+}
+
+function estimateCompositionBeatTimes(onsets: readonly AudioOnsetEvidence[]):
+  | {
+      readonly beatTimesUs: readonly number[];
+      readonly beatIntervalUs?: number;
+    }
+  | undefined {
+  const mappedTimes = onsets
+    .map((onset) => onset.compositionTimeUs)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
+    .sort((left, right) => left - right);
+  if (mappedTimes.length < MIN_ONSETS_FOR_BEAT_GRID) return undefined;
+  const intervals = mappedTimes
+    .slice(1)
+    .map((timeUs, index) => timeUs - mappedTimes[index]!)
+    .filter((interval) => interval > 0);
+  return {
+    beatTimesUs: mappedTimes,
+    ...(intervals.length > 0 ? { beatIntervalUs: Math.round(median(intervals)) } : {}),
+  };
 }
 
 function estimateBeatGrid(onsets: readonly AudioOnsetEvidence[]): {

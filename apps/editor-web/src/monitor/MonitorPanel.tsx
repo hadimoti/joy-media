@@ -43,7 +43,7 @@ import { buildRenderFrameIR, type ResolvedObject } from '@joy-media/visual-objec
 import { effectRegistry } from '@joy-media/visual-effects';
 import { createMonitorBackend, type MonitorBackend } from './monitor-pixi-backend.js';
 import type { PreviewFrame } from './monitor-pixi-protocol.js';
-import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
+import { HtmlSceneSurfaceCache, resolveHtmlSceneObjectTimesUs } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { setMonitorPixelReader, setMonitorUngradedPixelReader } from '../monitor-readback.js';
 import { TIMELINE_OBJECT_IDS } from '../editor-project.js';
@@ -1587,10 +1587,16 @@ function MonitorPanelContent({
     // during play and pause; Auto resolves to its current adaptive quality here.
     const pixelScale =
       monitorPixelScale(activePreviewQuality, devicePixelRatio) * monitorView.view.zoom;
+    const objectTimesUs = resolveHtmlSceneObjectTimesUs(
+      previewVisualProject,
+      timelineProject,
+      state.playheadUs,
+    );
     void sceneCache
       .sync(Object.fromEntries(visibleScenes.map((scene) => [scene.id, scene])), state.playheadUs, {
         pixelScale,
         variables: seedSceneVariables(previewVisualProject),
+        objectTimesUs,
         agentHtmlScenes: (
           previewVisualProject as { readonly agentHtmlScenes?: JoyProjectV3['agentHtmlScenes'] }
         ).agentHtmlScenes,

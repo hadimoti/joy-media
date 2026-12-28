@@ -37,6 +37,7 @@ import { isLocalProcessAlive } from './asset-catalog-lock.js';
 import { deleteJoyCodeSessionProjectRowsInTransaction } from './joy-code-session-store.js';
 import {
   canCarrySnapshotHistory,
+  MAX_COMMAND_HISTORY_ROWS,
   type StoredCommandHistoryRow,
 } from './project-command-history-rebase.js';
 
@@ -953,6 +954,20 @@ export class SqliteProjectHeadStore {
           JSON.stringify(change.inverse),
           resultingRevision,
         );
+      // Prune oldest rows so history stays within MAX_COMMAND_HISTORY_ROWS (32)
+      // and canCarrySnapshotHistory never permanently disables snapshot carry.
+      this.db
+        .prepare(
+          `DELETE FROM project_head_command_history
+           WHERE project_id = ?
+             AND position NOT IN (
+               SELECT position FROM project_head_command_history
+               WHERE project_id = ?
+               ORDER BY position DESC
+               LIMIT ?
+             )`,
+        )
+        .run(projectId, projectId, MAX_COMMAND_HISTORY_ROWS);
       return;
     }
     if (tip === undefined || tip['head_revision'] !== request.expectedRevision) {

@@ -37,10 +37,7 @@ export interface PreviewOverlaySlot {
 export interface PreviewOverlayPoolHooks {
   readonly createVideo?: () => HTMLVideoElement;
   readonly createCanvas?: () => HTMLCanvasElement;
-  readonly createDecoder?: (
-    video: HTMLVideoElement,
-    canvas: HTMLCanvasElement,
-  ) => HtmlMediaDecoder;
+  readonly createDecoder?: (video: HTMLVideoElement, canvas: HTMLCanvasElement) => HtmlMediaDecoder;
   readonly seekAndWait?: typeof seekAndWaitForPreviewMediaFrame;
 }
 
@@ -123,15 +120,13 @@ function waitForOverlayLoadedData(
 export class PreviewVideoOverlayPool {
   readonly #slots = new Map<string, PreviewOverlaySlot>();
   readonly #resolvedSources = new Map<string, PreviewOverlayResolvedSource>();
-  readonly #inFlightLoads = new Set<string>();
+  readonly #inFlightLoads = new Map<string, symbol>();
+  #activeClipIds: ReadonlySet<string> = new Set();
   #playingAbort: AbortController | null = null;
   readonly #maxSlots: number;
   readonly #createVideo: () => HTMLVideoElement;
   readonly #createCanvas: () => HTMLCanvasElement;
-  readonly #createDecoder: (
-    video: HTMLVideoElement,
-    canvas: HTMLCanvasElement,
-  ) => HtmlMediaDecoder;
+  readonly #createDecoder: (video: HTMLVideoElement, canvas: HTMLCanvasElement) => HtmlMediaDecoder;
   readonly #seekAndWait: typeof seekAndWaitForPreviewMediaFrame;
   #useSeq = 0;
   #pausedAbort: AbortController | null = null;
@@ -168,6 +163,7 @@ export class PreviewVideoOverlayPool {
     }
     this.#resolvedSources.clear();
     this.#inFlightLoads.clear();
+    this.#activeClipIds = new Set();
   }
 
   pauseAll(): void {
@@ -190,19 +186,30 @@ export class PreviewVideoOverlayPool {
     this.#slots.clear();
   }
 
-  #acquireSlot(clipId: string): PreviewOverlaySlot {
+  #acquireSlot(
+    clipId: string,
+    activeIds: ReadonlySet<string> = this.#activeClipIds,
+  ): PreviewOverlaySlot {
     const existing = this.#slots.get(clipId);
     if (existing !== undefined) {
       existing.lastUsedSeq = ++this.#useSeq;
       return existing;
     }
     if (this.#slots.size >= this.#maxSlots) {
-      let oldest: PreviewOverlaySlot | undefined;
+      let oldestInactive: PreviewOverlaySlot | undefined;
+      let oldestAny: PreviewOverlaySlot | undefined;
       for (const candidate of this.#slots.values()) {
-        if (oldest === undefined || candidate.lastUsedSeq < oldest.lastUsedSeq) {
-          oldest = candidate;
+        if (oldestAny === undefined || candidate.lastUsedSeq < oldestAny.lastUsedSeq) {
+          oldestAny = candidate;
+        }
+        if (
+          !activeIds.has(candidate.clipId) &&
+          (oldestInactive === undefined || candidate.lastUsedSeq < oldestInactive.lastUsedSeq)
+        ) {
+          oldestInactive = candidate;
         }
       }
+      const oldest = oldestInactive ?? oldestAny;
       if (oldest !== undefined) {
         this.#slots.delete(oldest.clipId);
         oldest.video.pause();
@@ -273,57 +280,60 @@ export class PreviewVideoOverlayPool {
     const controller = new AbortController();
     this.#pausedAbort = controller;
     const activeIds = new Set(input.clips.map((clip) => clip.id));
+    this.#activeClipIds = activeIds;
     this.#pauseInactiveSlots(activeIds);
     if (input.clips.length === 0 || this.#disposed) return [];
 
     const results = await Promise.all(
-      input.clips.slice(0, this.#maxSlots).map(async (clip): Promise<DecodedPreviewFrame | undefined> => {
-        try {
-          const effAssetId = input.getEffectiveAssetId?.(clip);
-          const resolved = await this.#resolveSource(clip, input.resolveSourceUrl, effAssetId);
-          if (
-            resolved === undefined ||
-            this.#disposed ||
-            controller.signal.aborted ||
-            !input.isCurrent()
-          ) {
+      input.clips
+        .slice(0, this.#maxSlots)
+        .map(async (clip): Promise<DecodedPreviewFrame | undefined> => {
+          try {
+            const effAssetId = input.getEffectiveAssetId?.(clip);
+            const resolved = await this.#resolveSource(clip, input.resolveSourceUrl, effAssetId);
+            if (
+              resolved === undefined ||
+              this.#disposed ||
+              controller.signal.aborted ||
+              !input.isCurrent()
+            ) {
+              return undefined;
+            }
+            const slot = this.#acquireSlot(clip.id, activeIds);
+            slot.video.pause();
+            const sourceTimeUs = sourceTimeForTransitionSample(clip, input.playheadUs, undefined);
+            if (slot.sourceUrl !== resolved.url) {
+              forgetPreviewMediaPresentation(slot.video);
+              setHtmlMediaSource(slot.video, resolved.url);
+              slot.sourceUrl = resolved.url;
+            }
+            slot.isProxy = resolved.isProxy === true;
+            await this.#seekAndWait(slot.video, {
+              signal: controller.signal,
+              sourceUrl: resolved.url,
+              expectedTimeSeconds: sourceTimeUs / 1_000_000,
+            });
+            if (this.#disposed || controller.signal.aborted || !input.isCurrent()) return undefined;
+            if (
+              slot.video.src !== resolved.url ||
+              slot.video.videoWidth === 0 ||
+              slot.video.videoHeight === 0
+            ) {
+              return undefined;
+            }
+            const decoded = slot.decoder.captureCurrentFrame(input.nextToken());
+            if (decoded.bitmap === undefined) return undefined;
+            return input.buildFrame(
+              clip,
+              decoded,
+              { width: slot.video.videoWidth, height: slot.video.videoHeight },
+              input.playheadUs,
+              slot.isProxy,
+            );
+          } catch {
             return undefined;
           }
-          const slot = this.#acquireSlot(clip.id);
-          slot.video.pause();
-          const sourceTimeUs = sourceTimeForTransitionSample(clip, input.playheadUs, undefined);
-          if (slot.sourceUrl !== resolved.url) {
-            forgetPreviewMediaPresentation(slot.video);
-            setHtmlMediaSource(slot.video, resolved.url);
-            slot.sourceUrl = resolved.url;
-          }
-          slot.isProxy = resolved.isProxy === true;
-          await this.#seekAndWait(slot.video, {
-            signal: controller.signal,
-            sourceUrl: resolved.url,
-            expectedTimeSeconds: sourceTimeUs / 1_000_000,
-          });
-          if (this.#disposed || controller.signal.aborted || !input.isCurrent()) return undefined;
-          if (
-            slot.video.src !== resolved.url ||
-            slot.video.videoWidth === 0 ||
-            slot.video.videoHeight === 0
-          ) {
-            return undefined;
-          }
-          const decoded = slot.decoder.captureCurrentFrame(input.nextToken());
-          if (decoded.bitmap === undefined) return undefined;
-          return input.buildFrame(
-            clip,
-            decoded,
-            { width: slot.video.videoWidth, height: slot.video.videoHeight },
-            input.playheadUs,
-            slot.isProxy,
-          );
-        } catch {
-          return undefined;
-        }
-      }),
+        }),
     );
     if (this.#pausedAbort === controller) this.#pausedAbort = null;
     return results.filter((entry): entry is DecodedPreviewFrame => entry !== undefined);
@@ -344,62 +354,76 @@ export class PreviewVideoOverlayPool {
     const playController = new AbortController();
     this.#playingAbort = playController;
     const activeIds = new Set(input.clips.map((clip) => clip.id));
+    this.#activeClipIds = activeIds;
     this.#pauseInactiveSlots(activeIds);
     if (input.clips.length === 0 || this.#disposed) return [];
 
     const frames = await Promise.all(
-      input.clips.slice(0, this.#maxSlots).map(async (clip): Promise<DecodedPreviewFrame | undefined> => {
-        try {
+      input.clips
+        .slice(0, this.#maxSlots)
+        .map(async (clip): Promise<DecodedPreviewFrame | undefined> => {
           const effAssetId = input.getEffectiveAssetId?.(clip);
-          const resolved = await this.#resolveSource(clip, input.resolveSourceUrl, effAssetId);
-          if (
-            resolved === undefined ||
-            this.#disposed ||
-            playController.signal.aborted ||
-            !input.isCurrent()
-          )
-            return undefined;
-          const slot = this.#acquireSlot(clip.id);
-          const sourceTimeUs = sourceTimeForTransitionSample(clip, input.playheadUs, undefined);
-          const expectedSec = Math.max(0, sourceTimeUs / 1_000_000);
-          if (slot.sourceUrl !== resolved.url || slot.video.src !== resolved.url) {
-            forgetPreviewMediaPresentation(slot.video);
-            setHtmlMediaSource(slot.video, resolved.url);
-            slot.sourceUrl = resolved.url;
-            await waitForOverlayLoadedData(slot.video, resolved.url, playController.signal);
+          const loadKey = this.#sourceCacheKey(clip, effAssetId);
+          const loadToken = Symbol(loadKey);
+          this.#inFlightLoads.set(loadKey, loadToken);
+          try {
+            const resolved = await this.#resolveSource(clip, input.resolveSourceUrl, effAssetId);
+            if (
+              resolved === undefined ||
+              this.#disposed ||
+              playController.signal.aborted ||
+              !input.isCurrent()
+            )
+              return undefined;
+            const slot = this.#acquireSlot(clip.id, activeIds);
+            const sourceTimeUs = sourceTimeForTransitionSample(clip, input.playheadUs, undefined);
+            const expectedSec = Math.max(0, sourceTimeUs / 1_000_000);
+            if (slot.sourceUrl !== resolved.url || slot.video.src !== resolved.url) {
+              forgetPreviewMediaPresentation(slot.video);
+              setHtmlMediaSource(slot.video, resolved.url);
+              slot.sourceUrl = resolved.url;
+              await waitForOverlayLoadedData(slot.video, resolved.url, playController.signal);
+              if (this.#disposed || playController.signal.aborted || !input.isCurrent())
+                return undefined;
+            }
+            slot.isProxy = resolved.isProxy === true;
+            const rate = normalizePlaybackRate(clip.playbackRate);
+            const isNormalForward =
+              rate !== 0 && clip.reversed !== true && clip.timeRemap === undefined;
+            slot.video.muted = true;
+            slot.video.playbackRate = isNormalForward ? rate : 1;
+            slot.video.currentTime = expectedSec;
+            if (isNormalForward) {
+              await slot.video.play().catch(() => undefined);
+            } else {
+              slot.video.pause();
+            }
             if (this.#disposed || playController.signal.aborted || !input.isCurrent())
               return undefined;
-          }
-          slot.isProxy = resolved.isProxy === true;
-          const rate = normalizePlaybackRate(clip.playbackRate);
-          const isNormalForward =
-            rate !== 0 && clip.reversed !== true && clip.timeRemap === undefined;
-          slot.video.muted = true;
-          slot.video.playbackRate = isNormalForward ? rate : 1;
-          slot.video.currentTime = expectedSec;
-          if (isNormalForward) {
-            await slot.video.play().catch(() => undefined);
-          } else {
-            slot.video.pause();
-          }
-          if (this.#disposed || playController.signal.aborted || !input.isCurrent())
+            if (
+              slot.video.readyState < 2 ||
+              slot.video.videoWidth === 0 ||
+              slot.video.videoHeight === 0
+            ) {
+              return undefined;
+            }
+            const decoded = slot.decoder.captureCurrentFrame(input.nextToken());
+            if (decoded.bitmap === undefined) return undefined;
+            return input.buildFrame(
+              clip,
+              decoded,
+              { width: slot.video.videoWidth, height: slot.video.videoHeight },
+              input.playheadUs,
+              slot.isProxy,
+            );
+          } catch {
             return undefined;
-          if (slot.video.readyState < 2 || slot.video.videoWidth === 0 || slot.video.videoHeight === 0) {
-            return undefined;
+          } finally {
+            if (this.#inFlightLoads.get(loadKey) === loadToken) {
+              this.#inFlightLoads.delete(loadKey);
+            }
           }
-          const decoded = slot.decoder.captureCurrentFrame(input.nextToken());
-          if (decoded.bitmap === undefined) return undefined;
-          return input.buildFrame(
-            clip,
-            decoded,
-            { width: slot.video.videoWidth, height: slot.video.videoHeight },
-            input.playheadUs,
-            slot.isProxy,
-          );
-        } catch {
-          return undefined;
-        }
-      }),
+        }),
     );
     return frames.filter((entry): entry is DecodedPreviewFrame => entry !== undefined);
   }
@@ -415,6 +439,7 @@ export class PreviewVideoOverlayPool {
   }): readonly DecodedPreviewFrame[] {
     if (this.#disposed) return [];
     const activeIds = new Set(input.clips.map((clip) => clip.id));
+    this.#activeClipIds = activeIds;
     this.#pauseInactiveSlots(activeIds);
     if (input.clips.length === 0) return [];
 
@@ -438,8 +463,7 @@ export class PreviewVideoOverlayPool {
       const sourceTimeUs = sourceTimeForTransitionSample(clip, input.compositionTimeUs, undefined);
       const expectedSec = Math.max(0, sourceTimeUs / 1_000_000);
       const rate = normalizePlaybackRate(clip.playbackRate);
-      const isNormalForward =
-        rate !== 0 && clip.reversed !== true && clip.timeRemap === undefined;
+      const isNormalForward = rate !== 0 && clip.reversed !== true && clip.timeRemap === undefined;
       if (isNormalForward) {
         if (slot.video.playbackRate !== rate) slot.video.playbackRate = rate;
         if (slot.video.paused && input.compositionTimeUs < clip.startUs + clip.durationUs) {
@@ -490,13 +514,14 @@ export class PreviewVideoOverlayPool {
   ): void {
     const loadKey = this.#sourceCacheKey(clip, effectiveAssetId);
     if (this.#inFlightLoads.has(loadKey) || this.#disposed) return;
-    this.#inFlightLoads.add(loadKey);
+    const loadToken = Symbol(loadKey);
+    this.#inFlightLoads.set(loadKey, loadToken);
     const signal = this.#playingAbort?.signal;
     void (async () => {
       try {
         const resolved = await this.#resolveSource(clip, resolveSourceUrl, effectiveAssetId);
         if (resolved === undefined || this.#disposed || signal?.aborted || !isCurrent()) return;
-        const slot = this.#acquireSlot(clip.id);
+        const slot = this.#acquireSlot(clip.id, this.#activeClipIds);
         if (slot.sourceUrl !== resolved.url || slot.video.src !== resolved.url) {
           forgetPreviewMediaPresentation(slot.video);
           setHtmlMediaSource(slot.video, resolved.url);
@@ -518,7 +543,9 @@ export class PreviewVideoOverlayPool {
       } catch {
         // Non-fatal: overlay slot retries on next tick if clip remains active.
       } finally {
-        this.#inFlightLoads.delete(loadKey);
+        if (this.#inFlightLoads.get(loadKey) === loadToken) {
+          this.#inFlightLoads.delete(loadKey);
+        }
       }
     })();
   }

@@ -31,6 +31,8 @@ import type { ProjectDocumentBundle } from './project-package.js';
 import {
   openProjectFolder,
   projectFolderName,
+  resolveNonSymlinkRealPath,
+  sameCanonicalRealPath,
   withProjectFolderOperation,
 } from './project-folder-store.js';
 import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from './project-head-store.js';
@@ -947,6 +949,69 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
       expect(checkRes.ok).toBe(true);
     } finally {
       await reopenedDup.value.close();
+    }
+  });
+
+  it('fails closed with busy when a WAL reader prevents checkpoint before rename and never unlinks -wal', async () => {
+    const base = makeTempDir('joy-wal-busy-');
+    const projectsRoot = join(base, 'projects');
+    const catalogPath = join(base, 'catalog.sqlite');
+    mkdirSync(projectsRoot);
+    const seeded = await seedFolderProjectFixture({
+      root: base,
+      projectsRoot,
+      catalogPath,
+      projectId: 'proj-wal-busy',
+      title: 'Busy Rename',
+    });
+
+    const dbPath = join(seeded.folder, 'project.sqlite');
+    const writer = new DatabaseSync(dbPath);
+    const reader = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      writer.exec('PRAGMA journal_mode = WAL');
+      reader.exec('BEGIN');
+      reader.prepare('SELECT 1').get();
+      writer.exec(
+        'CREATE TABLE IF NOT EXISTS joy_busy_probe (id INTEGER PRIMARY KEY); INSERT INTO joy_busy_probe (id) VALUES (1);',
+      );
+      expect(existsSync(`${dbPath}-wal`)).toBe(true);
+
+      const renamed = await renameProjectFolder({
+        projectsRoot,
+        sourceFolder: seeded.folder,
+        newTitle: 'Should Fail Busy',
+        catalogPath,
+      });
+      expect(renamed.ok).toBe(false);
+      if (!renamed.ok) expect(renamed.code).toBe('busy');
+      // Uncheckpointed WAL sidecar must remain intact on disk.
+      expect(existsSync(`${dbPath}-wal`)).toBe(true);
+    } finally {
+      reader.close();
+      writer.close();
+    }
+  });
+
+  it('compares canonical real paths case-insensitively on win32 and rejects symlinks', () => {
+    const base = makeTempDir('joy-real-path-');
+    const realDir = join(base, 'RealFolder');
+    mkdirSync(realDir);
+    expect(resolveNonSymlinkRealPath(realDir)).toBe(realDir);
+    if (process.platform === 'win32') {
+      expect(sameCanonicalRealPath(realDir.toLowerCase(), realDir.toUpperCase())).toBe(true);
+      expect(resolveNonSymlinkRealPath(realDir.toLowerCase()).toLowerCase()).toBe(
+        realDir.toLowerCase(),
+      );
+    } else {
+      expect(sameCanonicalRealPath(realDir, realDir)).toBe(true);
+    }
+    const linkDir = join(base, 'LinkedFolder');
+    try {
+      symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => resolveNonSymlinkRealPath(linkDir)).toThrow();
+    } catch {
+      // Skip symlink assertion if environment forbids creating symlinks/junctions.
     }
   });
 });

@@ -481,12 +481,24 @@ function TimeProjection({
       }),
     [durationUs, fitContentDurationUs, laneViewportWidthPx, activeRate, viewport.pixelsPerSecond],
   );
+  const sliderZoomRafRef = useRef<number | undefined>(undefined);
+  const pendingSliderZoomRef = useRef<number | undefined>(undefined);
+  const applyZoomRef = useRef<(nextPps: number, anchorClientX?: number) => void>(() => undefined);
 
   useEffect(() => {
     if (viewport.pixelsPerSecond > zoomBounds.maxPps) {
       onViewportChange({ ...viewport, pixelsPerSecond: zoomBounds.maxPps });
     }
   }, [zoomBounds.maxPps, viewport, onViewportChange]);
+
+  useEffect(
+    () => () => {
+      if (sliderZoomRafRef.current !== undefined) {
+        cancelAnimationFrame(sliderZoomRafRef.current);
+      }
+    },
+    [],
+  );
 
   const applyZoom = (nextPps: number, anchorClientX?: number) => {
     const scroll = rootRef.current?.querySelector('.timeline-tracks');
@@ -537,6 +549,7 @@ function TimeProjection({
       pixelsPerSecond: clamped,
     });
   };
+  applyZoomRef.current = applyZoom;
 
   useLayoutEffect(() => {
     const pending = pendingZoomScrollRef.current;
@@ -565,6 +578,7 @@ function TimeProjection({
     if (scroll instanceof HTMLElement) {
       scroll.scrollLeft = 0;
       scroll.style.setProperty('--timeline-scroll-left', '0px');
+      scroll.dispatchEvent(new Event('scroll'));
     }
   };
 
@@ -663,15 +677,20 @@ function TimeProjection({
                 zoomBounds.minPps,
                 zoomBounds.maxPps,
               )}
-              onChange={(event) =>
-                applyZoom(
-                  sliderToPixelsPerSecond(
-                    event.currentTarget.valueAsNumber,
-                    zoomBounds.minPps,
-                    zoomBounds.maxPps,
-                  ),
-                )
-              }
+              onChange={(event) => {
+                pendingSliderZoomRef.current = sliderToPixelsPerSecond(
+                  event.currentTarget.valueAsNumber,
+                  zoomBounds.minPps,
+                  zoomBounds.maxPps,
+                );
+                if (sliderZoomRafRef.current !== undefined) return;
+                sliderZoomRafRef.current = requestAnimationFrame(() => {
+                  sliderZoomRafRef.current = undefined;
+                  const targetPps = pendingSliderZoomRef.current;
+                  pendingSliderZoomRef.current = undefined;
+                  if (targetPps !== undefined) applyZoomRef.current(targetPps);
+                });
+              }}
             />
             <button
               type="button"

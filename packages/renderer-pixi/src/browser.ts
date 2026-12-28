@@ -370,7 +370,7 @@ interface LayerContainer extends Container {
   /** Last kind observed for this layer — used to avoid reallocating on kind change. */
   kind: VisualRenderNode['kind'];
   /** Last applied effect stack signature (skip filter rebuild when unchanged). */
-  effectsKey?: string;
+  effectsKey?: string | undefined;
   /** Grade filter is tracked separately so its curve texture can be released. */
   colorGradeFilter?: ReturnType<typeof buildPixiColorGradeFilter>;
   /** Persistent CPU canvas and GPU texture for a decoded video node. */
@@ -542,10 +542,11 @@ export async function createBrowserPixiRenderer(
   let monitorView: BrowserPixiMonitorView | undefined;
   let surface: BrowserPixiSurfaceSize | undefined;
   let requestedSize: { width: number; height: number; pixelScale: number | undefined } | undefined;
-  const invalidateSize = (): void => {
+  const onContextRestored = (): void => {
     requestedSize = undefined;
+    if (!disposed) redraw();
   };
-  app.canvas.addEventListener?.('webglcontextrestored', invalidateSize);
+  app.canvas.addEventListener?.('webglcontextrestored', onContextRestored);
 
   const assertAlive = (): void => {
     if (disposed) throw new Error(`${BROWSER_PACKAGE_ENTRY}: renderer has been destroyed`);
@@ -1372,6 +1373,7 @@ export async function createBrowserPixiRenderer(
     if (layer.effectsKey === key) return;
     layer.effectsKey = key;
     const previousGradeFilter = layer.colorGradeFilter;
+    const previousFilters = Array.isArray(layer.filters) ? [...layer.filters] : [];
     const gradeFilter = buildPixiColorGradeFilter(grade, resolvedLut);
     layer.colorGradeFilter = gradeFilter;
     const input = effects?.find((effect) => effect.enabled && effect.kind === 'log100-input');
@@ -1384,6 +1386,16 @@ export async function createBrowserPixiRenderer(
       ),
     ];
     layer.filters = filters.length > 0 ? filters : null;
+    for (const prev of previousFilters) {
+      if (
+        prev !== previousGradeFilter &&
+        prev !== gradeFilter &&
+        !filters.includes(prev) &&
+        typeof (prev as { destroy?: () => void }).destroy === 'function'
+      ) {
+        (prev as { destroy: () => void }).destroy();
+      }
+    }
     if (previousGradeFilter !== gradeFilter) disposePixiColorGradeFilter(previousGradeFilter);
   };
 
@@ -1413,12 +1425,47 @@ export async function createBrowserPixiRenderer(
     return container;
   };
 
+  const destroyLayerFilters = (layer: LayerContainer): void => {
+    const gradeFilter = layer.colorGradeFilter;
+    const filters = Array.isArray(layer.filters) ? layer.filters : [];
+    for (const filter of filters) {
+      if (
+        filter !== gradeFilter &&
+        typeof (filter as { destroy?: () => void }).destroy === 'function'
+      ) {
+        (filter as { destroy: () => void }).destroy();
+      }
+    }
+    layer.filters = null;
+  };
+
+  const destroyLayerResources = (layer: LayerContainer): void => {
+    clearTextBackground(layer);
+    disposeTextGradient(layer.visual);
+    destroyLayerFilters(layer);
+    disposePixiColorGradeFilter(layer.colorGradeFilter);
+    layer.colorGradeFilter = undefined;
+    if (layer.videoTexture !== undefined) {
+      layer.videoTexture.destroy(true);
+      layer.videoTexture = undefined;
+    }
+    if (layer.videoCanvas !== undefined) {
+      layer.videoCanvas.width = 0;
+      layer.videoCanvas.height = 0;
+      layer.videoCanvas = undefined;
+    }
+    if (layer.transitionTexture !== undefined) {
+      layer.transitionTexture.destroy(true);
+      layer.transitionTexture = undefined;
+    }
+  };
+
   const replaceVisual = (
     layer: LayerContainer,
     visual: Graphics | Sprite | BrowserTextVisual,
   ): void => {
-    clearTextBackground(layer);
-    disposeTextGradient(layer.visual);
+    destroyLayerResources(layer);
+    layer.effectsKey = undefined;
     layer.visual.destroy();
     layer.mask = null;
     if (layer.cropMask !== undefined) {
@@ -1429,8 +1476,6 @@ export async function createBrowserPixiRenderer(
     layer.removeChildren();
     layer.addChild(visual);
     layer.visual = visual;
-    layer.videoCanvas = undefined;
-    layer.videoTexture = undefined;
   };
 
   const paint = (
@@ -1518,7 +1563,7 @@ export async function createBrowserPixiRenderer(
     }
     for (const [id, layer] of spriteMap) {
       if (!seen.has(id)) {
-        disposePixiColorGradeFilter(layer.colorGradeFilter);
+        destroyLayerResources(layer);
         layer.destroy({ children: true });
         spriteMap.delete(id);
       }
@@ -1720,16 +1765,20 @@ export async function createBrowserPixiRenderer(
     destroy(): void {
       if (disposed) return;
       disposed = true;
-      app.canvas.removeEventListener?.('webglcontextrestored', invalidateSize);
+      app.canvas.removeEventListener?.('webglcontextrestored', onContextRestored);
       canvasFonts?.removeEventListener('loadingdone', refreshTextForLoadedFonts);
       disposePixiColorGradeFilter(masterGradeFilter);
-      for (const layer of spriteMap.values()) disposePixiColorGradeFilter(layer.colorGradeFilter);
+      content.filters = null;
+      for (const layer of spriteMap.values()) destroyLayerResources(layer);
       spriteMap.clear();
+      for (const child of [...transitionLayer.children]) {
+        destroyTransitionLayer(child as TransitionLayerContainer);
+      }
       // Pixi's boolean `true` destroy shorthand also releases its process-wide
       // resource pools. Multiple preview renderers can briefly coexist while
       // React replaces a panel, so clearing those shared pools here invalidates
       // CanvasText textures that still belong to the surviving renderer.
-      app.destroy({ removeView: true }, { children: true, texture: true });
+      app.destroy({ removeView: true }, { children: true, texture: true, textureSource: true });
     },
   };
 }
@@ -1766,6 +1815,16 @@ function destroyTransitionLayer(container: TransitionLayerContainer): void {
   container.glHandle?.destroy();
   container.fromTexture?.destroy(true);
   container.toTexture?.destroy(true);
+  if (container.fromCanvas !== undefined) {
+    container.fromCanvas.width = 0;
+    container.fromCanvas.height = 0;
+    container.fromCanvas = undefined;
+  }
+  if (container.toCanvas !== undefined) {
+    container.toCanvas.width = 0;
+    container.toCanvas.height = 0;
+    container.toCanvas = undefined;
+  }
   container.destroy({ children: true });
 }
 

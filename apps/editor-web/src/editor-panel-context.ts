@@ -94,6 +94,8 @@ export interface EditorPanelContextValue {
   /** Missing project media, kept current for dock panels with first-render closures. */
   readonly missingAssetIds: ReadonlySet<string>;
   readonly confirmedMissingAssetIds?: ReadonlySet<string>;
+  readonly catalogImageAssets: ReadonlyArray<{ readonly refId: string; readonly label: string }>;
+  readonly pasteClipsAtPlayhead: () => void;
   /** Opens the Missing media review from dock-panel relink actions. */
   readonly missingReviewRequested: boolean;
   readonly missingReviewTargetAssetId: string | undefined;

@@ -15,6 +15,7 @@ import {
   type PointerEvent,
 } from 'react';
 import './designer-ui-polish.css';
+import { downloadBrowserTextFile } from './browser-text-download.js';
 import type { TimelineSurfaceAnchors } from './timeline-surface-anchors.js';
 import { trimGestureKey } from './timeline-trim-gesture.js';
 import { trimSourceAuthority } from './timeline-trim-authority.js';
@@ -546,6 +547,14 @@ interface TimelineClipDispatcher {
   readonly onRestoreSelection: () => void;
   readonly onRelinkMissingAsset: (assetId: string) => void;
   readonly onClipAudioOverlayCommit: (edit: ClipAudioOverlayCommit) => void;
+  readonly readRateStretchKey: (trackId: string, clipId: string) => string | undefined;
+  readonly resolveRateStretch: (
+    trackId: string,
+    clipId: string,
+    edge: 'start' | 'end',
+    timeUs: number,
+  ) => RateStretchResult | undefined;
+  readonly applyRateStretch: (trackId: string, clipId: string, result: RateStretchResult) => void;
 }
 
 interface TimelineClipProps {
@@ -555,13 +564,7 @@ interface TimelineClipProps {
   readonly childDurationUs?: number | undefined;
   readonly elementKind: TimelineElementPresentationKind;
   readonly dispatcher: TimelineClipDispatcher;
-  readonly rateStretch?:
-    | {
-        readonly readKey: () => string | undefined;
-        readonly resolve: (edge: 'start' | 'end', timeUs: number) => RateStretchResult | undefined;
-        readonly apply: (result: RateStretchResult) => void;
-      }
-    | undefined;
+  readonly canRateStretch?: boolean | undefined;
   /** Set when the clip has an effect, a filter or a transition: shows a small icon for each. */
   readonly effectFlags?: ClipEffectFlags | undefined;
   readonly loadAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
@@ -627,7 +630,7 @@ const TimelineClip = memo(function TimelineClip({
   childDurationUs,
   elementKind,
   dispatcher,
-  rateStretch,
+  canRateStretch = false,
   effectFlags,
   loadAssetBlob,
   projectWaveform,
@@ -772,7 +775,12 @@ const TimelineClip = memo(function TimelineClip({
     event.preventDefault();
     if (event.button !== 0 || trimRef.current) return;
     const mode = editTool === 'rate-stretch' ? editTool : trimGestureMode(event, editTool);
-    const key = mode === 'rate-stretch' ? rateStretch?.readKey() : readTrimKey(clip.id);
+    const key =
+      mode === 'rate-stretch'
+        ? canRateStretch
+          ? dispatcher.readRateStretchKey(trackId, clip.id)
+          : undefined
+        : readTrimKey(clip.id);
     if (key === undefined) return;
     const parent = event.currentTarget.parentElement!;
     const pointerId = event.pointerId;
@@ -807,7 +815,9 @@ const TimelineClip = memo(function TimelineClip({
     const trim = trimRef.current;
     if (
       trim?.mode === 'rate-stretch' &&
-      (editTool !== 'rate-stretch' || trim.key !== rateStretch?.readKey())
+      (editTool !== 'rate-stretch' ||
+        !canRateStretch ||
+        trim.key !== dispatcher.readRateStretchKey(trackId, clip.id))
     ) {
       trim.cancel();
     }
@@ -992,7 +1002,7 @@ const TimelineClip = memo(function TimelineClip({
   const laneClass = `timeline-clip--lane-${Math.min(laneIndex, 3)}`;
 
   const atStartLimit =
-    !rateStretch &&
+    !canRateStretch &&
     frameRate !== undefined &&
     atMediaLimit(
       clip,
@@ -1004,7 +1014,7 @@ const TimelineClip = memo(function TimelineClip({
       childDurationUs,
     );
   const atEndLimit =
-    !rateStretch &&
+    !canRateStretch &&
     frameRate !== undefined &&
     atMediaLimit(
       clip,
@@ -1026,7 +1036,7 @@ const TimelineClip = memo(function TimelineClip({
       aria-pressed={selected}
       aria-label={`${label}, ${durationLabel}, ${startLabel}–${endLabel}${missingName !== undefined ? ', media missing' : ''}`}
       aria-roledescription="timeline clip"
-      data-rate-stretch={rateStretch === undefined ? undefined : true}
+      data-rate-stretch={canRateStretch ? true : undefined}
       // Defect 209: Chromium could start a native HTML5 drag (arrow with a small '+') when a
       // press-and-hold selected the clip text. That cancelled the pointer stream mid-gesture.
       draggable={false}
@@ -1192,12 +1202,12 @@ const TimelineClip = memo(function TimelineClip({
         if (trim !== null) {
           if (trim.pointerId !== event.pointerId) return;
           if (trim.mode === 'rate-stretch') {
-            if (!rateStretch || trim.key !== rateStretch.readKey()) {
+            if (!canRateStretch || trim.key !== dispatcher.readRateStretchKey(trackId, clip.id)) {
               trim.cancel();
               return;
             }
             const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, 'rate-stretch');
-            const next = rateStretch.resolve(trim.edge, requestedUs);
+            const next = dispatcher.resolveRateStretch(trackId, clip.id, trim.edge, requestedUs);
             if (!next || event.clientX === trim.originX) {
               setTrimPreview(undefined);
               return;
@@ -1272,15 +1282,15 @@ const TimelineClip = memo(function TimelineClip({
           if (locked) return;
           if (trim.mode === 'rate-stretch') {
             if (
-              !rateStretch ||
+              !canRateStretch ||
               editTool !== 'rate-stretch' ||
-              trim.key !== rateStretch.readKey() ||
+              trim.key !== dispatcher.readRateStretchKey(trackId, clip.id) ||
               event.clientX === trim.originX
             )
               return;
             const requestedUs = trimTimeUs(trim.edge, event.clientX, trim.originX, 'rate-stretch');
-            const result = rateStretch.resolve(trim.edge, requestedUs);
-            if (result) rateStretch.apply(result);
+            const result = dispatcher.resolveRateStretch(trackId, clip.id, trim.edge, requestedUs);
+            if (result) dispatcher.applyRateStretch(trackId, clip.id, result);
             return;
           }
           if (editTool === 'rate-stretch' || trim.key !== readTrimKey(clip.id)) return;
@@ -1344,17 +1354,17 @@ const TimelineClip = memo(function TimelineClip({
         }
       }}
     >
-      {!locked && (editTool !== 'rate-stretch' || rateStretch !== undefined) && (
+      {!locked && (editTool !== 'rate-stretch' || canRateStretch) && (
         <>
           <button
             type="button"
             className="timeline-clip-trim timeline-clip-trim-start"
             data-trim-edge="start"
             data-source-limit={atStartLimit || undefined}
-            aria-label={`${rateStretch ? 'Stretch' : 'Trim'} start of ${label}`}
+            aria-label={`${canRateStretch ? 'Stretch' : 'Trim'} start of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowRight"
             title={
-              rateStretch
+              canRateStretch
                 ? 'Rate Stretch · Arrow keys move the edge'
                 : `Trim start · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Right trims one frame inward${atStartLimit ? ' · Source limit reached' : ''}`
             }
@@ -1385,7 +1395,7 @@ const TimelineClip = memo(function TimelineClip({
               if (timeUs === undefined) return;
               event.preventDefault();
               event.stopPropagation();
-              if (!rateStretch && resolveTrim(clip, 'start', timeUs) === clip.startUs) return;
+              if (!canRateStretch && resolveTrim(clip, 'start', timeUs) === clip.startUs) return;
               onTrim(clip.id, 'start', timeUs);
             }}
           />
@@ -1394,10 +1404,10 @@ const TimelineClip = memo(function TimelineClip({
             className="timeline-clip-trim timeline-clip-trim-end"
             data-trim-edge="end"
             data-source-limit={atEndLimit || undefined}
-            aria-label={`${rateStretch ? 'Stretch' : 'Trim'} end of ${label}`}
+            aria-label={`${canRateStretch ? 'Stretch' : 'Trim'} end of ${label}`}
             aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft"
             title={
-              rateStretch
+              canRateStretch
                 ? 'Rate Stretch · Arrow keys move the edge'
                 : `Trim end · Arrow keys nudge 0.1s; Shift nudges 1s; Alt+Left trims one frame inward${atEndLimit ? ' · Source limit reached' : ''}`
             }
@@ -1429,7 +1439,7 @@ const TimelineClip = memo(function TimelineClip({
               event.preventDefault();
               event.stopPropagation();
               if (
-                !rateStretch &&
+                !canRateStretch &&
                 resolveTrim(clip, 'end', timeUs) === clip.startUs + clip.durationUs
               )
                 return;
@@ -5812,6 +5822,10 @@ export function TimelinePanel({
         },
       });
     },
+    readRateStretchKey: (trackId, clipId) => rateStretchFor(trackId, clipId)?.readKey(),
+    resolveRateStretch: (trackId, clipId, edge, timeUs) =>
+      rateStretchFor(trackId, clipId)?.resolve(edge, timeUs),
+    applyRateStretch: (trackId, clipId, result) => rateStretchFor(trackId, clipId)?.apply(result),
   };
   const clipDispatcher = useMemo<TimelineClipDispatcher>(
     () => ({
@@ -5853,6 +5867,12 @@ export function TimelinePanel({
         clipDispatcherImplRef.current.onRelinkMissingAsset(assetId),
       onClipAudioOverlayCommit: (edit) =>
         clipDispatcherImplRef.current.onClipAudioOverlayCommit(edit),
+      readRateStretchKey: (trackId, clipId) =>
+        clipDispatcherImplRef.current.readRateStretchKey(trackId, clipId),
+      resolveRateStretch: (trackId, clipId, edge, timeUs) =>
+        clipDispatcherImplRef.current.resolveRateStretch(trackId, clipId, edge, timeUs),
+      applyRateStretch: (trackId, clipId, result) =>
+        clipDispatcherImplRef.current.applyRateStretch(trackId, clipId, result),
     }),
     [],
   );
@@ -6574,9 +6594,7 @@ export function TimelinePanel({
                 <span
                   className="timeline-split-guide"
                   style={{
-                    left: timelineOriginStyle(
-                      timeToPixel(splitGuideUs, { ...viewport, originUs: 0 }),
-                    ),
+                    left: timelineOriginStyle(timeToPixel(splitGuideUs, zeroOriginViewport)),
                   }}
                   aria-hidden="true"
                 />
@@ -7088,7 +7106,7 @@ export function TimelinePanel({
                             trackId={track.id}
                             gap={gap}
                             trackLabel={`${trackCode} ${trackName}`}
-                            viewport={{ ...viewport, originUs: 0 }}
+                            viewport={zeroOriginViewport}
                             selected={selectedGapKey === gapKey}
                             locked={track.locked === true}
                             onSelect={(nextKey) => {
@@ -7103,7 +7121,7 @@ export function TimelinePanel({
                         <span
                           className="timeline-file-drop-indicator"
                           style={{
-                            left: `${timeToPixel(fileDropIndicator.timeUs, { ...viewport, originUs: 0 })}px`,
+                            left: `${timeToPixel(fileDropIndicator.timeUs, zeroOriginViewport)}px`,
                           }}
                           aria-hidden="true"
                         />
@@ -7118,7 +7136,7 @@ export function TimelinePanel({
                                 selected ? 'timeline-marker is-selected' : 'timeline-marker'
                               }
                               style={{
-                                left: `${timeToPixel(marker.timeUs, { ...viewport, originUs: 0 })}px`,
+                                left: `${timeToPixel(marker.timeUs, zeroOriginViewport)}px`,
                               }}
                             >
                               <button
@@ -7165,7 +7183,7 @@ export function TimelinePanel({
                             data-start-us={landing.startUs}
                             role="presentation"
                             style={{
-                              left: `${timeToPixel(landing.startUs, { ...viewport, originUs: 0 })}px`,
+                              left: `${timeToPixel(landing.startUs, zeroOriginViewport)}px`,
                               width: `${Math.max(6, (landing.durationUs * viewport.pixelsPerSecond) / 1_000_000 - 1)}px`,
                             }}
                           />
@@ -7214,7 +7232,7 @@ export function TimelinePanel({
                               ? project.compositions[clip.compositionId]?.durationUs
                               : undefined
                           }
-                          rateStretch={rateStretchFor(track.id, clip.id)}
+                          canRateStretch={rateStretchFor(track.id, clip.id) !== undefined}
                           {...(clipEffectFlags[clip.id] === undefined
                             ? {}
                             : { effectFlags: clipEffectFlags[clip.id] })}
@@ -7288,7 +7306,7 @@ export function TimelinePanel({
                               leftClipId={left.id}
                               rightClipId={right.id}
                               boundaryUs={right.startUs}
-                              viewport={{ ...viewport, originUs: 0 }}
+                              viewport={zeroOriginViewport}
                               onSeek={onSeek}
                             />
                           );
@@ -7313,7 +7331,7 @@ export function TimelinePanel({
                               leftClipId={transition.leftClipId}
                               rightClipId={transition.rightClipId}
                               boundaryUs={right.startUs}
-                              viewport={{ ...viewport, originUs: 0 }}
+                              viewport={zeroOriginViewport}
                               onSeek={onSeek}
                             />
                           );
@@ -7377,7 +7395,7 @@ export function TimelinePanel({
                   <span
                     className="timeline-file-drop-indicator"
                     style={{
-                      left: `${timeToPixel(fileDropIndicator.timeUs, { ...viewport, originUs: 0 })}px`,
+                      left: `${timeToPixel(fileDropIndicator.timeUs, zeroOriginViewport)}px`,
                     }}
                     aria-hidden="true"
                   />
@@ -7411,7 +7429,7 @@ export function TimelinePanel({
                     artifacts={artifacts}
                     laneWidthPx={laneWidthPx}
                     playheadUs={playheadUs}
-                    timeToPixel={(timeUs) => timeToPixel(timeUs, { ...viewport, originUs: 0 })}
+                    timeToPixel={(timeUs) => timeToPixel(timeUs, zeroOriginViewport)}
                     onDispatchArtifacts={onDispatchArtifacts}
                     onSeek={onSeek}
                   />
@@ -7622,7 +7640,7 @@ export function TimelinePanel({
                   startUs: Math.max(0, Math.round(atUs)),
                   endUs: Math.max(0, Math.round(atUs)) + 2_000_000,
                   wordIds: [],
-                  text: 'New caption',
+                  textOverride: 'New caption',
                 },
               ],
             };
@@ -7644,7 +7662,7 @@ export function TimelinePanel({
                       ...seg,
                       ...(patch.startUs === undefined ? {} : { startUs: patch.startUs }),
                       ...(patch.endUs === undefined ? {} : { endUs: patch.endUs }),
-                      ...(patch.text === undefined ? {} : { text: patch.text }),
+                      ...(patch.text === undefined ? {} : { textOverride: patch.text }),
                     }
                   : seg,
               ),
@@ -7669,6 +7687,8 @@ export function TimelinePanel({
             });
           }}
           onExportSubtitles={(format, content) => {
+            const docId = Object.values(visualProject?.captionDocuments ?? {})[0]?.id ?? 'captions';
+            downloadBrowserTextFile(`${docId}.${format}`, content);
             panelContext?.showToast?.(
               `Exported ${format.toUpperCase()} (${content.length} chars)`,
               'success',

@@ -56,7 +56,7 @@ export const FONT_GRID = `(()=>{const SIZE=/^((?:[^"'(),\\/]*?\\s)?)\\+?((?:\\d+
  * Tracks active WebGL contexts created by the page on `window.filmHost.gl` so hosts can recycle
  * pages before Chromium evicts old contexts (> 12–16 active WebGL contexts).
  */
-export const GL_COUNT = `(()=>{const H=window.filmHost;if(!H||H.gl!=null)return;H.gl=0;const seen=new WeakSet();for(const C of[window.HTMLCanvasElement,window.OffscreenCanvas]){const P=C&&C.prototype;if(!P||!P.getContext)continue;const get=P.getContext;P.getContext=function getContext(type,...rest){const made=get.call(this,type,...rest);if(made&&/webgl/i.test(String(type))&&!seen.has(this)){seen.add(this);H.gl+=1}return made}}})();`;
+export const GL_COUNT = `(()=>{const H=window.filmHost;if(!H||H.gl!=null)return;H.gl=0;const seen=new WeakSet();for(const C of[window.HTMLCanvasElement,window.OffscreenCanvas]){const P=C&&C.prototype;if(!P||!P.getContext)continue;const get=P.getContext;P.getContext=function getContext(type,attrs,...rest){const isGl=/webgl/i.test(String(type));const nextAttrs=isGl?Object.assign({},attrs,{preserveDrawingBuffer:true}):attrs;const made=get.call(this,type,nextAttrs,...rest);if(made&&isGl&&!seen.has(this)){seen.add(this);H.gl+=1}return made}}})();`;
 
 /** Builds the deterministic host prelude setting `window.filmHost = { version: '0.1', name: 'joy-media', ... }`. */
 export function createHostFlag(platform = currentPlatform()): string {

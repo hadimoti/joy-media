@@ -44,7 +44,7 @@
 }
 
 .pa-gen-provider-pill:hover {
-  background: var(--joy-bg-hover, #3d3d3d);
+  background: var(--joy-bg-hover);
   color: var(--joy-text, #f5f5f5);
 }
 
@@ -135,7 +135,7 @@
 }
 
 .pa-gen-secondary-btn:hover:not(:disabled) {
-  background: var(--joy-bg-hover, #3d3d3d);
+  background: var(--joy-bg-hover);
 }
 
 .pa-gen-primary-btn {

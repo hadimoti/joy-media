@@ -331,6 +331,7 @@ function InspectClip({
         kind={elementKind}
         widthPx={layoutWidthPx}
         pixelsPerSecond={viewport.pixelsPerSecond}
+        waveformRenderer="canvas"
         {...(item.media === undefined ? {} : { media: item.media })}
         {...(loadAssetBlob === undefined ? {} : { loadAssetBlob })}
         projectWaveform={projectWaveform}

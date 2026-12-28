@@ -1284,3 +1284,91 @@ describe('timeline.setClipRate keeps an odd length from growing', () => {
     expect(odd - clip.durationUs).toBeLessThanOrEqual(2);
   });
 });
+
+describe('linkIdentity stripping and direct TimeRemapV2 guards', () => {
+  const linkedClip = () => ({
+    ...makeVideoClip('clip-a', 0, 4 * SECOND_US),
+    linkIdentity: 'link-id-original',
+  });
+
+  it('strips linkIdentity from newly created clips in splitClip, duplicateClip, and freezeFrame', () => {
+    const project = withClips(emptySpikeProject(), 'track-0', [linkedClip()]);
+
+    const split = applyCommand(project, {
+      type: 'timeline.splitClip',
+      payload: { ...TARGET, clipId: 'clip-a', atUs: 2 * SECOND_US, newClipId: 'clip-b' },
+    }).project;
+    const splitClips = split.compositions.root!.tracks[0]!.clips;
+    expect(splitClips.find((c) => c.id === 'clip-a')?.linkIdentity).toBe('link-id-original');
+    expect(splitClips.find((c) => c.id === 'clip-b')?.linkIdentity).toBeUndefined();
+
+    const dup = applyCommand(project, {
+      type: 'timeline.duplicateClip',
+      payload: { ...TARGET, clipId: 'clip-a', newClipId: 'clip-dup' },
+    }).project;
+    const dupClips = dup.compositions.root!.tracks[0]!.clips;
+    expect(dupClips.find((c) => c.id === 'clip-a')?.linkIdentity).toBe('link-id-original');
+    expect(dupClips.find((c) => c.id === 'clip-dup')?.linkIdentity).toBeUndefined();
+
+    const frozen = applyCommand(project, {
+      type: 'timeline.freezeFrame',
+      payload: {
+        ...TARGET,
+        clipId: 'clip-a',
+        atUs: 2 * SECOND_US,
+        holdUs: SECOND_US,
+        freezeClipId: 'clip-freeze',
+        rightClipId: 'clip-right',
+      },
+    }).project;
+    const frozenClips = frozen.compositions.root!.tracks[0]!.clips;
+    expect(frozenClips.find((c) => c.id === 'clip-a')?.linkIdentity).toBe('link-id-original');
+    expect(frozenClips.find((c) => c.id === 'clip-freeze')?.linkIdentity).toBeUndefined();
+    expect(frozenClips.find((c) => c.id === 'clip-right')?.linkIdentity).toBeUndefined();
+  });
+
+  it('rejects split, trim, and freezeFrame on clips with direct TimeRemapV2 without speedCurve', () => {
+    const remapped = {
+      ...makeVideoClip('clip-a', 0, 4 * SECOND_US),
+      timeRemap: {
+        version: 2 as const,
+        direction: 'forward' as const,
+        keyframes: [
+          { timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' as const },
+          { timeUs: 4 * SECOND_US, sourceTimeUs: 2 * SECOND_US, interpolation: 'linear' as const },
+        ],
+      },
+    };
+    const project = withClips(emptySpikeProject(), 'track-0', [remapped]);
+
+    for (const command of [
+      {
+        type: 'timeline.splitClip' as const,
+        payload: { ...TARGET, clipId: 'clip-a', atUs: 2 * SECOND_US, newClipId: 'clip-b' },
+      },
+      {
+        type: 'timeline.trimClipStart' as const,
+        payload: { ...TARGET, clipId: 'clip-a', newStartUs: SECOND_US },
+      },
+      {
+        type: 'timeline.trimClipEnd' as const,
+        payload: { ...TARGET, clipId: 'clip-a', newEndUs: 3 * SECOND_US },
+      },
+      {
+        type: 'timeline.freezeFrame' as const,
+        payload: {
+          ...TARGET,
+          clipId: 'clip-a',
+          atUs: 2 * SECOND_US,
+          holdUs: SECOND_US,
+          freezeClipId: 'clip-freeze',
+          rightClipId: 'clip-right',
+        },
+      },
+    ]) {
+      expect(() => applyCommand(project, command)).toThrow(
+        expect.objectContaining({ code: 'COMMAND_VALIDATION_UNSUPPORTED' }),
+      );
+    }
+  });
+});

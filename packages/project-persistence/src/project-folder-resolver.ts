@@ -10,7 +10,7 @@ import {
   type BigIntStats,
 } from 'node:fs';
 import { link, unlink, open, mkdtemp, rm } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   folderError,
   MAX_FOLDER_ORIGINAL_BYTES,
@@ -24,6 +24,8 @@ import {
   beginFolderOperation,
   folderAssetsPath,
   folderDatabase,
+  resolveNonSymlinkRealPath,
+  sameCanonicalRealPath,
   validateFolderPaths,
   withProjectFolderOperation,
 } from './project-folder-store.js';
@@ -157,7 +159,10 @@ async function resolveProjectFolderAsset(
     if (
       !stat.isFile() ||
       stat.isSymbolicLink() ||
-      realpathSync(path) !== join(realpathSync(folderAssetsPath(handle)), basename(path))
+      !sameCanonicalRealPath(
+        realpathSync.native(path),
+        join(realpathSync.native(folderAssetsPath(handle)), basename(path)),
+      )
     )
       return folderError('unsafe-path', 'Original is a link or outside the project');
     if (stat.size !== asset.bytes)
@@ -198,12 +203,13 @@ async function importAsset(
   let temp = '';
   try {
     const info = lstatSync(source.path, { bigint: true });
-    if (
-      !info.isFile() ||
-      info.isSymbolicLink() ||
-      realpathSync(source.path) !== resolve(source.path)
-    )
+    if (!info.isFile() || info.isSymbolicLink())
       return folderError('unsafe-path', 'Source is a link or alias');
+    try {
+      resolveNonSymlinkRealPath(source.path);
+    } catch {
+      return folderError('unsafe-path', 'Source is a link or alias');
+    }
     if (info.size < 1n || info.size > BigInt(MAX_FOLDER_ORIGINAL_BYTES))
       return folderError('invalid-input', 'Original size is outside supported limits');
     const input = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -297,8 +303,10 @@ async function importAsset(
       if (
         !destInfo.isFile() ||
         destInfo.isSymbolicLink() ||
-        realpathSync(destination) !==
-          join(realpathSync(folderAssetsPath(handle)), basename(destination))
+        !sameCanonicalRealPath(
+          realpathSync.native(destination),
+          join(realpathSync.native(folderAssetsPath(handle)), basename(destination)),
+        )
       )
         return folderError('unsafe-path', 'Existing original is not a safe file');
       const actual = await digestFile(destination);
@@ -465,8 +473,13 @@ export async function materializeProjectFolderAsset(
   let createdLeaf: BigIntStats | undefined;
   let scratch: { verified(): void; dispose(): void } | undefined;
   try {
-    if (!scratchRoot || realpathSync(scratchRoot) !== resolve(scratchRoot))
+    if (!scratchRoot) return folderError('unsafe-path', 'Private scratch root is unsafe');
+    let canonicalScratchRoot: string;
+    try {
+      canonicalScratchRoot = resolveNonSymlinkRealPath(scratchRoot);
+    } catch {
       return folderError('unsafe-path', 'Private scratch root is unsafe');
+    }
     signal?.throwIfAborted();
     const located = await resolveProjectFolderAsset(handle, query, signal);
     if (!located.ok) return located;
@@ -487,7 +500,7 @@ export async function materializeProjectFolderAsset(
         opened.size !== asset.bytes
       )
         return folderError('changed', 'Original changed before reading');
-      directory = await mkdtemp(join(resolve(scratchRoot), 'joy-verified-'));
+      directory = await mkdtemp(join(canonicalScratchRoot, 'joy-verified-'));
       if (options?.onCopyCreated) createdDirectory = lstatSync(directory, { bigint: true });
       const target = join(directory, 'original.bin');
       const output = await open(target, 'wx', 0o600);

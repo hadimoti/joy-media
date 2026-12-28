@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   deriveFolderDuplicateBundle,
@@ -18,6 +18,7 @@ import {
   openProjectFolder,
   readSavedProjectLifecycleFromDatabase,
   readSavedProjectOperationReceiptFromDatabase,
+  resolveNonSymlinkRealPath,
   sameProjectFolderBinding,
   validateFolderProjectInitialOriginals,
   withProjectFolderOperation,
@@ -183,10 +184,10 @@ export async function duplicateSavedFolder(
       return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
     let scratch: string;
     try {
-      scratch = await realpath(context.scratchRoot ?? tmpdir());
+      scratch = resolveNonSymlinkRealPath(context.scratchRoot ?? tmpdir());
     } catch (error) {
       if (unavailableDirectory(error)) return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
-      throw error;
+      return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
     }
     if (contains(source.root, scratch)) return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
     // Materialize through the existing verified, streamed original service.
@@ -237,26 +238,30 @@ export async function duplicateSavedFolder(
         materializedOriginals: originals,
       });
       if (!validated.ok) return refused('DUPLICATE_ORIGINAL_UNAVAILABLE');
+      let canonicalRoot: string;
       try {
-        if ((await realpath(dirname(root))) !== dirname(root))
-          return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
+        const parent = dirname(root);
+        const canonicalParent = resolveNonSymlinkRealPath(parent);
+        const rootTarget =
+          parent === root ? canonicalParent : join(canonicalParent, basename(root));
         try {
-          await mkdir(root);
+          await mkdir(rootTarget);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         }
-        const info = await lstat(root);
-        if (!info.isDirectory() || info.isSymbolicLink() || (await realpath(root)) !== root)
+        const info = await lstat(rootTarget);
+        if (!info.isDirectory() || info.isSymbolicLink())
           return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
+        canonicalRoot = resolveNonSymlinkRealPath(rootTarget);
       } catch (error) {
         if (unavailableDirectory(error)) return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
-        throw error;
+        return refused('DUPLICATE_DESTINATION_UNAVAILABLE');
       }
       // After starting publication, never claim a definite refusal. Existing
       // creation intent and exact operation receipt own all reconciliation.
       const created = await createFolderProject({
         catalogPath,
-        projectsRoot: root,
+        projectsRoot: canonicalRoot,
         title: request.title,
         commit,
         materializedOriginals: originals,

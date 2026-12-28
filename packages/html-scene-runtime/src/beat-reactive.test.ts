@@ -55,6 +55,36 @@ describe('beat-reactive pure time & grid helpers', () => {
     expect(extracted.bpm).toBeCloseTo(120, 8);
   });
 
+  it('prefers compositionBeatTimesUs and compositionBeatIntervalUs when present with hasBeatGrid: true', async () => {
+    const mapped: BeatEnvelopeInputLike = {
+      silent: false,
+      hasBeatGrid: true,
+      beatTimesUs: [250_000, 750_000, 1_250_000],
+      beatIntervalUs: 500_000,
+      compositionBeatTimesUs: [2_125_000, 2_375_000, 2_625_000],
+      compositionBeatIntervalUs: 250_000,
+      onsets: [
+        { sourceTimeUs: 250_000, compositionTimeUs: 2_125_000, strength: 0.8 },
+        { sourceTimeUs: 750_000, compositionTimeUs: 2_375_000, strength: 0.5 },
+        { sourceTimeUs: 1_250_000, compositionTimeUs: 2_625_000, strength: 0.9 },
+      ],
+    };
+    const extracted = extractCueSecondsFromEnvelope(mapped);
+    expect(extracted.cuesSec).toEqual([2.125, 2.375, 2.625]);
+    expect(extracted.strengths).toEqual([0.8, 0.5, 0.9]);
+    expect(extracted.firstBeatSec).toBe(2.125);
+    expect(extracted.bpm).toBeCloseTo(240, 8);
+
+    const dataUrl = `data:text/javascript;base64,${Buffer.from(
+      BEAT_REACTIVE_BROWSER_MODULE,
+      'utf8',
+    ).toString('base64')}`;
+    const browserMod = (await import(dataUrl)) as {
+      extractCueSecondsFromEnvelope: typeof extractCueSecondsFromEnvelope;
+    };
+    expect(browserMod.extractCueSecondsFromEnvelope(mapped)).toEqual(extracted);
+  });
+
   it('handles silent envelopes and onset fallback without inventing BPM when hasBeatGrid is false', () => {
     expect(
       extractCueSecondsFromEnvelope({

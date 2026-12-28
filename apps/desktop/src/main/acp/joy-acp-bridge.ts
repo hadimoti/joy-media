@@ -345,6 +345,7 @@ export interface JoyAcpBridge {
         readonly sessionId?: string | undefined;
       }
     | undefined;
+  cancelAllActiveTurns(): void;
   dispose(): void;
 }
 
@@ -852,6 +853,7 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
     'search',
     'glob',
     'joy_project_inspect',
+    'joy_project_targets',
     'joy_targets_discover',
     'joy_capabilities',
     'joy_list_operations',
@@ -3053,6 +3055,29 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         };
       }
       return undefined;
+    },
+
+    cancelAllActiveTurns(): void {
+      for (const [permId, perm] of pendingPermissions) {
+        pendingPermissions.delete(permId);
+        perm.resolve(null);
+      }
+      for (const entry of conversations.values()) {
+        if (!entry.inFlight) continue;
+        entry.cancelled = true;
+        flushPendingText(entry);
+        try {
+          entry.session.cancel();
+        } catch {
+          try {
+            entry.session.close({ now: true });
+          } catch {
+            /* ignore close failure during cancellation */
+          }
+        }
+        entry.inFlight = false;
+        entry.activeSink = null;
+      }
     },
 
     dispose(): void {

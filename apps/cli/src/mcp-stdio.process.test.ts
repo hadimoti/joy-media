@@ -187,7 +187,7 @@ async function handshakeAndListTools(
   server.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const listed = await server.receive();
   const names = (listed.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
-  expect(names).toHaveLength(11);
+  expect(names).toHaveLength(15);
   expect(names).toEqual([
     'joy_capabilities',
     'joy_project_open',
@@ -200,6 +200,10 @@ async function handshakeAndListTools(
     'joy_list_operations',
     'joy_scene_write_html',
     'joy_scene_inspect_frame',
+    'joy_bridges_status',
+    'joy_generation_models',
+    'joy_generation_submit',
+    'joy_generation_status',
   ]);
 }
 
@@ -520,7 +524,7 @@ describe('built joy-media mcp stdio process', () => {
     // S5 MCP: confirm all 11 tools, geometry capability on joy_capabilities, and fused preset fallback + joy_undo
     serverB.send({ jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} });
     const toolsResp = (await serverB.receive()) as { result: { tools: Array<{ name: string }> } };
-    expect(toolsResp.result.tools).toHaveLength(11);
+    expect(toolsResp.result.tools).toHaveLength(15);
 
     serverB.send({
       jsonrpc: '2.0',
