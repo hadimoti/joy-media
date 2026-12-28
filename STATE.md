@@ -46,7 +46,8 @@ See [`RELEASE_NOTES_v1.2.3.md`](RELEASE_NOTES_v1.2.3.md) and [`docs/USER-GUIDE-v
 
 ---
 
-## 3. Release Status (`v1.2.3`)
+## 3. Release Status (`v1.2.3` Pre-Publication)
 
-- **Immutable Release Artifacts & Site Checksums:** Final Windows x64 binaries (`joy-media-setup.exe`, `joy-media-windows-x64-v1.2.3.zip`, `joy-media.exe`, `joy-worker.exe`, `joy-media-bundle.mjs`, `joy-media-release-manifest.json`) are published with verified SHA-256 digests in `apps/site/release/v1.2.3/SHA256SUMS.txt` and `apps/site/scripts/build.mjs --require-sums`.
+- **Tagged & Published Release:** `v1.2.2` remains the latest tagged public release until final `v1.2.3` CI, Windows x64 installer packaging, and the six immutable payload SHA-256 checksums (`apps/site/release/v1.2.3/SHA256SUMS.txt`) are committed and tagged.
+- **Placeholder Protection:** `apps/site/scripts/build.mjs` emits `hash_source=placeholder` for `v1.2.3` until final immutable artifacts exist and aborts if `--require-sums` / `SITE_REQUIRE_SUMS=1` is set without `v1.2.3` checksums.
 - **Historical Checksum Preservation:** `v1.1.0`, `v1.1.1`, `v1.2.0`, `v1.2.1`, and `v1.2.2` `SHA256SUMS.txt` records remain intact under `apps/site/release/`.

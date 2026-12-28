@@ -95,6 +95,10 @@ JOY Media v1.2.3 supports connecting user-hosted local servers over loopback HTT
 - **Strata** ([Niko1221/Strata](https://github.com/Niko1221/Strata), MIT License): optional external OpenAI-compatible local LLM server.
 - **WanGP** ([deepbeepmeep/WanGP](https://github.com/deepbeepmeep/WanGP), WanGP Community License 2.0): external third-party project by DeepBeepMeep accessed solely as a separate process over MCP v2.1 HTTP (§7.4). JOY Media is an independent MIT project and is neither affiliated with nor endorsed by DeepBeepMeep. Users performing Direct Output Sales of WanGP-generated outputs should review WanGP Community License 2.0 §6.2 (`"Made with WanGP"` notice).
 
+## Optional Persian Chatterbox speech checkpoint provenance
+
+The local speech preflight does not verify the selected Persian Chatterbox checkpoint. The upstream [MIT license change](https://huggingface.co/ramin-mahmoodi/Chatterbox-Persian-Expressive/commit/db2ce3243b6e93af0b3e44bda1287cb530731a24) and [checkpoint record](https://huggingface.co/ramin-mahmoodi/Chatterbox-Persian-Expressive/commit/036bc77f73899e38a068c011ab554ae4b073e77b) identify a weights release with SHA-256 `6afe503b1b1202633ecaa3bc931358c26769d3532775cd4df1020ff014e53847` and size 2,143,989,752 bytes. Older checkpoints may have noncommercial terms. The engine, tokenizer, base weights, reference audio, and dependencies require separate review; this reference does not establish distribution rights.
+
 ## Showcase video soundtrack
 
 The JOY Media website showcase video (`apps/site/assets/video/joy-media-v123-showcase.webm`) uses background music by Sascha Ende (`ende.app`), licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
