@@ -233,6 +233,11 @@ export interface JoyAgentRunRequest {
   readonly contextWindowTokens?: number;
   /** Explicit 5-class permission policy enforced by the Worker tool loop. */
   readonly permissionPolicy?: JoyAgentPermissionPolicy;
+  /** Optional live local visual bridge egress metadata forwarded to `local-generation` permission checks. */
+  readonly localVisualTarget?: {
+    readonly isLanBridge?: boolean | undefined;
+    readonly dataLeavesDevice?: boolean | undefined;
+  };
   /** Optional bounded budget overrides clamped to `CEILING_JOY_AGENT_POLICY` in the Worker. */
   readonly budgetPolicy?: JoyAgentBudgetPolicyInput;
 }
@@ -702,6 +707,20 @@ function isSafeSkillGuidanceText(value: unknown, maxBytes: number): value is str
   );
 }
 
+function isSafeLocalVisualTarget(
+  value: unknown,
+): value is {
+  readonly isLanBridge?: boolean | undefined;
+  readonly dataLeavesDevice?: boolean | undefined;
+} {
+  if (!isRecord(value)) return false;
+  return (
+    Object.keys(value).every((key) => key === 'isLanBridge' || key === 'dataLeavesDevice') &&
+    (value.isLanBridge === undefined || typeof value.isLanBridge === 'boolean') &&
+    (value.dataLeavesDevice === undefined || typeof value.dataLeavesDevice === 'boolean')
+  );
+}
+
 function isSafePermissionPolicy(value: unknown): value is JoyAgentPermissionPolicy {
   if (
     !isRecord(value) ||
@@ -907,6 +926,8 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           request.contextWindowTokens <= 2_000_000)) &&
       (request.permissionPolicy === undefined ||
         isSafePermissionPolicy(request.permissionPolicy)) &&
+      (request.localVisualTarget === undefined ||
+        isSafeLocalVisualTarget(request.localVisualTarget)) &&
       (request.budgetPolicy === undefined || isSafeBudgetPolicyInput(request.budgetPolicy)) &&
       Object.keys(request).every((key) =>
         [
@@ -925,6 +946,7 @@ export function isMainToWorkerMessage(value: unknown): value is MainToWorkerMess
           'contextWindowTokens',
           'streamVersion',
           'permissionPolicy',
+          'localVisualTarget',
           'budgetPolicy',
         ].includes(key),
       )

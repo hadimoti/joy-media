@@ -189,6 +189,31 @@ function isInsideCanonicalRoot(
   return firstSegment !== '..';
 }
 
+function canonicalizeRootPath(absRoot: string): string {
+  try {
+    return realpathSync.native(absRoot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return absRoot;
+    }
+  }
+  let cursor = absRoot;
+  for (;;) {
+    const parent = dirname(cursor);
+    if (parent === cursor) return absRoot;
+    cursor = parent;
+    try {
+      const canonicalAncestor = realpathSync.native(cursor);
+      const suffix = relative(cursor, absRoot);
+      return suffix === '' ? canonicalAncestor : join(canonicalAncestor, suffix);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return absRoot;
+      }
+    }
+  }
+}
+
 export function assertNoSymlinkOrJunctionInPath(
   absPath: string,
   options: {
@@ -273,12 +298,7 @@ export function assertNoSymlinkOrJunctionInPath(
     const allowEqual = options.allowEqualRoot === true;
     const inside = options.allowedRoots.some((rawRoot) => {
       const absRoot = resolve(rawRoot);
-      let canonRoot = absRoot;
-      try {
-        canonRoot = realpathSync.native(absRoot);
-      } catch {
-        // Root does not exist yet; compare resolved path.
-      }
+      const canonRoot = canonicalizeRootPath(absRoot);
       return isInsideCanonicalRoot(canonicalPath, canonRoot, allowEqual);
     });
     if (!inside) {
@@ -590,7 +610,12 @@ function resolveOutputDestination(
     options.allowedOutputRoots && options.allowedOutputRoots.length > 0
       ? options.allowedOutputRoots[0]!
       : (resolvedProjectDir ?? process.cwd());
-  const rawDest = join(resolve(defaultRoot), 'generated', `wangp-${options.kind}-${safeJob}${ext}`);
+  const resolvedDefaultRoot = resolve(defaultRoot);
+  const generatedDir =
+    basename(resolvedDefaultRoot).toLowerCase() === 'generated'
+      ? resolvedDefaultRoot
+      : join(resolvedDefaultRoot, 'generated');
+  const rawDest = join(generatedDir, `wangp-${options.kind}-${safeJob}${ext}`);
   return resolveSafeOutputPath(rawDest, {
     allowedRoots: options.allowedOutputRoots,
     forbidJoyproj: options.forbidJoyprojOutput,

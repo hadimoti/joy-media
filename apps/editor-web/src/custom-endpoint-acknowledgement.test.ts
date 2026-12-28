@@ -125,4 +125,15 @@ describe('custom endpoint acknowledgement', () => {
     );
     expect(mayRestoreProviderProfile({ ...profile, profileId: 'p2' })).toBe(false);
   });
+
+  it('exempts Strata bridge profiles (loopback and opted-in LAN) from custom-endpoint consent', () => {
+    expect(requiresCustomEndpointConsent('strata', 'http://127.0.0.1:8080/v1')).toBe(false);
+    expect(requiresCustomEndpointConsent('strata', 'http://192.168.1.50:8080/v1')).toBe(false);
+    expect(() =>
+      assertCustomEndpointConsentHolds('strata', 'http://192.168.1.50:8080/v1', 'prof-strata-lan'),
+    ).not.toThrow();
+    expect(
+      mayRestoreProviderProfile({ provider: 'strata', baseUrl: 'http://192.168.1.50:8080/v1' }),
+    ).toBe(true);
+  });
 });

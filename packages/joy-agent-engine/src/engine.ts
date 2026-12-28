@@ -72,6 +72,8 @@ export interface JoyAgentEngineOptions {
   readonly adapter?: JoyAgentAdapterKind;
   readonly permissionPolicy?: JoyAgentPermissionPolicy;
   readonly isApproved?: CreateJoyAgentToolsOptions['isApproved'];
+  readonly localVisualTarget?: CreateJoyAgentToolsOptions['localVisualTarget'];
+  readonly resolvePermissionTarget?: CreateJoyAgentToolsOptions['resolvePermissionTarget'];
   readonly ledger?: JoyAgentBudgetLedger;
   readonly capability?: JoyAgentCapability;
   readonly onEvent?: (event: JoyAgentSafeEvent) => void;
@@ -299,6 +301,12 @@ export class JoyAgentEngine {
         ? {}
         : { permissionPolicy: this.options.permissionPolicy }),
       ...(this.options.isApproved === undefined ? {} : { isApproved: this.options.isApproved }),
+      ...(this.options.localVisualTarget === undefined
+        ? {}
+        : { localVisualTarget: this.options.localVisualTarget }),
+      ...(this.options.resolvePermissionTarget === undefined
+        ? {}
+        : { resolvePermissionTarget: this.options.resolvePermissionTarget }),
       ...(this.options.stageLimitMs === undefined
         ? {}
         : { stageLimitMs: this.options.stageLimitMs }),

@@ -126,7 +126,16 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
         strata: { ...current.strata, ...patch },
       };
       try {
-        await persistConfig(next);
+        const saved = await persistConfig(next);
+        if (
+          saved.strata.profileId &&
+          (patch.baseUrl !== undefined ||
+            patch.allowLan !== undefined ||
+            patch.defaultModelId !== undefined ||
+            patch.defaultEffort !== undefined)
+        ) {
+          onSlotsChanged?.();
+        }
       } catch (err) {
         setStrataNotice({
           text: err instanceof Error ? err.message : 'Could not save Strata bridge settings.',
@@ -134,7 +143,7 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
         });
       }
     },
-    [persistConfig],
+    [onSlotsChanged, persistConfig],
   );
 
   const updateWangp = useCallback(
@@ -207,6 +216,9 @@ export function LocalBridgesSection({ onSlotsChanged }: LocalBridgesSectionProps
       });
       setConfig(res.config);
       setStrataModels(res.inspection.models);
+      if (res.config.strata.profileId) {
+        onSlotsChanged?.();
+      }
       const modelLabel =
         res.config.strata.defaultModelId || res.inspection.models[0]?.id || 'no model reported';
       setStrataNotice({

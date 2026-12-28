@@ -291,4 +291,66 @@ describe('LocalBridgesSection (Strata LLM + WanGP Visuals)', () => {
       accountRefId: 'wangp-oauth-1',
     });
   });
+
+  it('refreshes active Workhorse slot after linked Strata settings update and inspect', async () => {
+    const onSlotsChanged = vi.fn();
+    const linkedConfig = {
+      ...createDefaultLocalBridgesConfig(),
+      strata: {
+        ...createDefaultLocalBridgesConfig().strata,
+        enabled: true,
+        profileId: 'prof-strata-linked',
+        defaultModelId: 'nemochonk-95b',
+      },
+    };
+    const origInvoke = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (channel: string, payload?: unknown) => {
+      if (channel === 'desktop.local-bridges.get') {
+        return { config: linkedConfig, hasStrataApiKey: true, hasWangpBearerToken: false };
+      }
+      if (channel === 'desktop.local-bridges.inspect-strata') {
+        return {
+          inspection: {
+            ok: true,
+            loaded: true,
+            origin: 'http://127.0.0.1:8080',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            models: [{ id: 'nemochonk-95b', name: 'NemoChonk 95B', maxOutputTokens: 32768 }],
+            capabilities: {
+              supportsTools: true,
+              supportsParallelToolCalls: true,
+              supportsVision: true,
+              isSleeping: false,
+            },
+          },
+          config: linkedConfig,
+        };
+      }
+      return origInvoke(channel, payload);
+    });
+
+    await act(async () => {
+      root.render(<LocalBridgesSection onSlotsChanged={onSlotsChanged} />);
+      await flushMicrotasks();
+    });
+
+    const syncStrataBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="strata-test-sync-btn"]',
+    )!;
+    await act(async () => {
+      syncStrataBtn.click();
+      await flushMicrotasks();
+    });
+    expect(onSlotsChanged).toHaveBeenCalledTimes(1);
+
+    const allowLanToggle = container.querySelector<HTMLInputElement>(
+      '[data-testid="strata-allow-lan-toggle"]',
+    )!;
+    expect(allowLanToggle).not.toBeNull();
+    await act(async () => {
+      allowLanToggle.click();
+      await flushMicrotasks();
+    });
+    expect(onSlotsChanged).toHaveBeenCalledTimes(2);
+  });
 });

@@ -41,6 +41,7 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.personal-generation.cancel-or-stop',
   'desktop.personal-generation.retry-download',
   'desktop.personal-generation.reconcile',
+  'desktop.personal-generation.stage-frame',
   'desktop.local-bridges.get',
   'desktop.local-bridges.save',
   'desktop.local-bridges.set-secret',

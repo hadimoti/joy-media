@@ -722,4 +722,115 @@ describe('PersonalGenerationOrchestrator (PA-Q / PA-V)', () => {
     const snap = await orch.discover('wangp');
     expect(snap.providerId).toBe('wangp');
   });
+
+  it('rejects UNC, arbitrary absolute, and .joyproj approvedRootId values without creating directories', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-root-'));
+    const unapprovedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-unapproved-'));
+    tempDirs.push(rootDir, unapprovedDir);
+    const db = createMemorySettingsDb(rootDir);
+    const runway = makeAdapter('runway');
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling: makeAdapter('kling') },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+    });
+
+    const badRoots = [
+      '\\\\attacker\\share\\evil',
+      '//attacker/share/evil',
+      unapprovedDir,
+      path.join(rootDir, 'demo.joyproj'),
+    ];
+    for (const badRoot of badRoots) {
+      await expect(
+        orch.quote({
+          projectId: 'proj-1',
+          approvedRootId: badRoot,
+          providerId: 'runway',
+          modelId: 'gen4_turbo',
+          mediaKind: 'video',
+          prompt: 'Should be refused',
+        }),
+      ).rejects.toThrow(/unapproved generation output root/i);
+    }
+    expect(runway.quote).not.toHaveBeenCalled();
+    await expect(fs.stat(path.join(unapprovedDir, 'generated'))).rejects.toThrow();
+
+    // Omitted or 'default' approvedRootId resolves to defaultLibraryRoot()
+    const okQuote = await orch.quote({
+      projectId: 'proj-1',
+      approvedRootId: 'default',
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Allowed default root',
+    });
+    expect(okQuote.approvedRootId).toBe(rootDir);
+  });
+
+  it('enforces local-only privacy mode inside cancelOrStop before remote cancel calls', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'joy-pa-orch-cancel-local-'));
+    tempDirs.push(rootDir);
+    const db = createMemorySettingsDb(rootDir);
+    let localOnly = false;
+    const runway = makeAdapter('runway', {
+      poll: vi.fn(async (req) => ({
+        status: 'succeeded' as const,
+        data: {
+          durableJobId: req.durableJobId,
+          providerTaskRef: req.providerTaskRef,
+          remoteState: 'running' as const,
+          progressPercent: 10,
+        },
+      })),
+    });
+
+    const orch = createPersonalGenerationOrchestrator({
+      database: db,
+      mcpService: makeMcp(),
+      adapters: { runway, kling: makeAdapter('kling') },
+      probeMedia: vi.fn(async () => ({ ok: true as const })),
+      defaultLibraryRoot: () => rootDir,
+      isLocalOnly: () => localOnly,
+      pollIntervalMsOverride: 5_000,
+    });
+
+    const quoted = await orch.quote({
+      projectId: 'proj-1',
+      providerId: 'runway',
+      modelId: 'gen4_turbo',
+      mediaKind: 'video',
+      prompt: 'Running remote job',
+    });
+    const job = await orch.submitApproved({
+      durableJobId: quoted.durableJobId,
+      projectId: 'proj-1',
+      approvedRootId: quoted.approvedRootId,
+      providerId: 'runway',
+      accountRefId: quoted.accountRefId,
+      connectionGeneration: quoted.connectionGeneration,
+      modelId: quoted.modelId,
+      mediaKind: quoted.mediaKind,
+      prompt: quoted.prompt,
+      quoteId: quoted.quote.known ? quoted.quote.quoteId : undefined,
+      estimatedCredits: quoted.quote.known ? quoted.quote.estimatedCredits : undefined,
+      blocksCharge: false,
+      approvalDigest: quoted.approvalDigest,
+    });
+    expect(job.providerTaskRef).toBeTruthy();
+
+    localOnly = true;
+    await expect(orch.cancelOrStop(job.durableJobId, 'cancel')).rejects.toThrow(
+      /Local-only privacy mode/i,
+    );
+    expect(runway.cancel).not.toHaveBeenCalled();
+
+    // Local stop-tracking remains permitted without contacting the remote provider
+    const stopped = await orch.cancelOrStop(job.durableJobId, 'stop-tracking');
+    expect(stopped.lifecycle.cancellationState).toBe('stop-tracking');
+    expect(runway.cancel).not.toHaveBeenCalled();
+  });
 });

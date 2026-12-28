@@ -219,6 +219,8 @@ export interface JoyLiveMcpBridgeOptions {
   /** Checks whether a PA-Q approvalDigest has been explicitly approved by the operator. */
   readonly isSpendDigestApproved?:
     ((approvalDigest: string, providerId: 'runway' | 'kling') => boolean) | undefined;
+  /** Resolves omitted `approvedRootId` to match the orchestrator's `defaultLibraryRoot()`. */
+  readonly defaultApprovedRootId?: (() => string) | undefined;
   readonly onSpendBlocked?:
     | ((info: {
         readonly providerId: string;
@@ -338,6 +340,7 @@ export function evaluatePaQSpendGate(
   options: {
     readonly isSpendDigestApproved?:
       ((digest: string, providerId: 'runway' | 'kling') => boolean) | undefined;
+    readonly defaultApprovedRootId?: string | undefined;
     readonly nowMs?: number | undefined;
   } = {},
 ): PaQSpendGateVerdict {
@@ -417,7 +420,7 @@ export function evaluatePaQSpendGate(
   const expectedDigest = computeGenerationApprovalDigest({
     durableJobId: request.durableJobId,
     projectId: request.projectId,
-    approvedRootId: request.approvedRootId ?? 'default',
+    approvedRootId: request.approvedRootId ?? options.defaultApprovedRootId ?? 'default',
     providerId,
     accountRefId: request.accountRefId,
     connectionGeneration: request.connectionGeneration,
@@ -636,11 +639,13 @@ const LIVE_MCP_TOOLS = Object.freeze([
       properties: {
         providerId: { type: 'string', enum: ['wangp', 'runway', 'kling'] },
         projectId: { type: 'string' },
+        approvedRootId: { type: 'string' },
         modelId: { type: 'string' },
         templateId: { type: 'string' },
         mediaKind: { type: 'string', enum: ['image', 'video'] },
         prompt: { type: 'string' },
         negativePrompt: { type: 'string' },
+        loraPreset: { type: 'string' },
         startAssetId: { type: 'string' },
         referenceAssetIds: { type: 'array', items: { type: 'string' } },
         seed: { type: 'integer' },
@@ -663,6 +668,7 @@ const LIVE_MCP_TOOLS = Object.freeze([
       properties: {
         providerId: { type: 'string', enum: ['wangp', 'runway', 'kling'] },
         projectId: { type: 'string' },
+        approvedRootId: { type: 'string' },
         durableJobId: { type: 'string' },
         accountRefId: { type: 'string' },
         connectionGeneration: { type: 'integer' },
@@ -671,6 +677,7 @@ const LIVE_MCP_TOOLS = Object.freeze([
         mediaKind: { type: 'string', enum: ['image', 'video'] },
         prompt: { type: 'string' },
         negativePrompt: { type: 'string' },
+        loraPreset: { type: 'string' },
         startAssetId: { type: 'string' },
         referenceAssetIds: { type: 'array', items: { type: 'string' } },
         seed: { type: 'integer' },
@@ -1006,6 +1013,7 @@ export async function startJoyLiveMcpBridge(
       } else {
         const verdict = evaluatePaQSpendGate(submitReq, {
           isSpendDigestApproved: options.isSpendDigestApproved,
+          defaultApprovedRootId: options.defaultApprovedRootId?.(),
           nowMs: nowMs(),
         });
         if (!verdict.allowed) {

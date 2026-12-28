@@ -421,6 +421,11 @@ function boundedResult(
   return { value, bytes };
 }
 
+export interface JoyAgentLocalVisualTargetMetadata {
+  readonly isLanBridge?: boolean | undefined;
+  readonly dataLeavesDevice?: boolean | undefined;
+}
+
 export interface CreateJoyAgentToolsOptions {
   readonly guard?: JoyAgentRunBudgetGuard;
   readonly ledger?: JoyAgentBudgetLedger;
@@ -429,6 +434,13 @@ export interface CreateJoyAgentToolsOptions {
     readonly toolId: JoyAgentToolName;
     readonly permissionClass: JoyAgentPermissionClass;
   }) => boolean;
+  /** Optional local visual bridge egress metadata forwarded to `local-generation` permission checks. */
+  readonly localVisualTarget?: JoyAgentLocalVisualTargetMetadata;
+  /** Optional per-tool target resolver for `local-generation` permission checks. */
+  readonly resolvePermissionTarget?: (info: {
+    readonly toolId: JoyAgentToolName;
+    readonly permissionClass: JoyAgentPermissionClass;
+  }) => JoyAgentLocalVisualTargetMetadata | undefined;
   readonly abortSignal?: AbortSignal;
   readonly stageLimitMs?: number;
   readonly isFenced?: () => boolean;
@@ -635,8 +647,17 @@ export function createJoyAgentTools(
         JOY_AGENT_TOOL_METADATA[toolId]?.permissionClass ??
         classifyPermissionClassByName(toolId) ??
         'edit';
+      const target =
+        permissionClass === 'local-generation'
+          ? (execution.resolvePermissionTarget?.({ toolId, permissionClass }) ??
+            execution.localVisualTarget)
+          : undefined;
       assertJoyAgentPermission(execution.permissionPolicy, permissionClass, {
         approved: execution.isApproved?.({ toolId, permissionClass }) === true,
+        ...(target?.isLanBridge === undefined ? {} : { isLanBridge: target.isLanBridge }),
+        ...(target?.dataLeavesDevice === undefined
+          ? {}
+          : { dataLeavesDevice: target.dataLeavesDevice }),
       });
     }
     const reserved = guard.reserveToolSlot(execution.stageLimitMs);

@@ -2192,6 +2192,9 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
           ...(request.permissionPolicy === undefined
             ? {}
             : { permissionPolicy: request.permissionPolicy }),
+          ...(request.localVisualTarget === undefined
+            ? {}
+            : { localVisualTarget: request.localVisualTarget }),
           allowedToolNames: toolCatalog.allowedToolNames,
           ...(effectiveAllowedOperationKinds === undefined
             ? {}

@@ -504,6 +504,75 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(parseToolPayload(resp.json).isError).toBe(false);
     expect(captured[0]?.['accountRefId']).toBe('local_wangp');
     expect(captured[0]?.['connectionGeneration']).toBe(1);
+
+    // Tool schemas expose approvedRootId and loraPreset on both quote and submit
+    const listResp = await rpcCall(bridge, { jsonrpc: '2.0', id: 24, method: 'tools/list' });
+    const toolDefs = (listResp.json['result'] as Record<string, unknown>)['tools'] as Array<{
+      name: string;
+      inputSchema?: { properties?: Record<string, unknown> };
+    }>;
+    for (const toolName of ['joy_personal_generation_quote', 'joy_personal_generation_submit']) {
+      const props = toolDefs.find((t) => t.name === toolName)?.inputSchema?.properties ?? {};
+      expect(props).toHaveProperty('approvedRootId');
+      expect(props).toHaveProperty('loraPreset');
+    }
+
+    // defaultApprovedRootId resolves omitted approvedRootId to match pre-quoted defaultLibraryRoot + loraPreset digest
+    const defaultRoot = 'C:\\JoyMedia\\Library';
+    const defaultDigest = computeGenerationApprovalDigest({
+      durableJobId: 'job-default-root-1',
+      projectId: 'proj-live-1',
+      approvedRootId: defaultRoot,
+      providerId: 'kling',
+      accountRefId: 'acc-ext',
+      connectionGeneration: 2,
+      modelId: 'kling-v2-1',
+      mediaKind: 'video',
+      prompt: 'Night street',
+      opaqueInputAssetRefs: [],
+      quantity: 1,
+      loraPreset: 'noir:0.6',
+      quoteId: 'q-ext-1',
+      estimatedCredits: 12,
+    });
+    const submittedWithDefaultRoot: Record<string, unknown>[] = [];
+    const bridgeWithDefaultRoot = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc: {
+        ...rpc,
+        submitApprovedPersonalGeneration: vi.fn(async (req) => {
+          submittedWithDefaultRoot.push(req as unknown as Record<string, unknown>);
+          return { ok: true, durableJobId: req.durableJobId };
+        }),
+      },
+      writeApprovalPolicy: 'auto-apply-reversible',
+      defaultApprovedRootId: () => defaultRoot,
+      isSpendDigestApproved: (d, p) => p === 'kling' && d === defaultDigest,
+    });
+    bridges.push(bridgeWithDefaultRoot);
+    const defaultSubmitResp = await rpcCall(bridgeWithDefaultRoot, {
+      jsonrpc: '2.0',
+      id: 25,
+      method: 'tools/call',
+      params: {
+        name: 'joy_personal_generation_submit',
+        arguments: {
+          providerId: 'kling',
+          durableJobId: 'job-default-root-1',
+          accountRefId: 'acc-ext',
+          connectionGeneration: 2,
+          modelId: 'kling-v2-1',
+          mediaKind: 'video',
+          prompt: 'Night street',
+          loraPreset: 'noir:0.6',
+          quote: validQuote,
+          approvalDigest: defaultDigest,
+        },
+      },
+    });
+    expect(parseToolPayload(defaultSubmitResp.json).isError).toBe(false);
+    expect(submittedWithDefaultRoot).toHaveLength(1);
+    expect(submittedWithDefaultRoot[0]?.['loraPreset']).toBe('noir:0.6');
   });
 
   it('returns PROJECT_SESSION_CLOSED when window closes mid-call and REVISION_CONFLICT on stale CAS revision', async () => {

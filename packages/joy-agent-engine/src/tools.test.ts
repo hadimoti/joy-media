@@ -200,5 +200,49 @@ describe('JOY Agent tool catalog', () => {
     expect(() =>
       genSchema.parse({ mediaKind: 'video', prompt: 'ok', endpoint: 'https://evil.invalid' }),
     ).toThrow();
+
+    // local-only privacy mode rejects LAN local visual targets even when approved.
+    const lanTools = createJoyAgentTools(
+      bridge({
+        listLocalVisualModels: listModels,
+        generateLocalVisual: generateLocal,
+        getLocalVisualStatus: getStatus,
+      }),
+      DEFAULT_JOY_AGENT_LIMITS,
+      {
+        permissionPolicy: localOnlyPolicy,
+        isApproved: ({ permissionClass }) => permissionClass === 'local-generation',
+        localVisualTarget: { isLanBridge: true, dataLeavesDevice: true },
+      },
+    );
+    await expect(
+      (lanTools.local_visual_generate as { execute: (input: unknown) => Promise<unknown> }).execute(
+        {
+          mediaKind: 'video',
+          prompt: 'Golden hour skyline',
+        },
+      ),
+    ).rejects.toThrow('local-only-blocks-lan-generation');
+
+    const dynamicLanTools = createJoyAgentTools(
+      bridge({
+        generateLocalVisual: generateLocal,
+      }),
+      DEFAULT_JOY_AGENT_LIMITS,
+      {
+        permissionPolicy: localOnlyPolicy,
+        isApproved: ({ permissionClass }) => permissionClass === 'local-generation',
+        resolvePermissionTarget: ({ permissionClass }) =>
+          permissionClass === 'local-generation' ? { dataLeavesDevice: true } : undefined,
+      },
+    );
+    await expect(
+      (
+        dynamicLanTools.local_visual_generate as { execute: (input: unknown) => Promise<unknown> }
+      ).execute({
+        mediaKind: 'image',
+        prompt: 'Portrait',
+      }),
+    ).rejects.toThrow('local-only-blocks-lan-generation');
   });
 });

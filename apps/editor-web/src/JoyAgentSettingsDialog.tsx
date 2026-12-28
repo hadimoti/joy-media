@@ -80,6 +80,7 @@ import {
   signInDesktopProviderProfile,
   signOutDesktopProviderProfile,
   fetchDesktopProviderModels,
+  getDesktopLocalBridges,
   type DesktopProviderProfile,
 } from './desktop-client.js';
 import {
@@ -348,6 +349,16 @@ export function JoyAgentSettingsDialog({
     setWorking(true);
     setConnectionNotice(undefined);
     try {
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (profile.provider === 'strata' && isDesktopHost()) {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
       await engineClient.configure({
         provider: sessionProvider,
         providerId: realProviderIdFor(profile.provider),
@@ -358,6 +369,12 @@ export function JoyAgentSettingsDialog({
         ...(slot.settings.reasoningEffort === undefined
           ? {}
           : { reasoningEffort: slot.settings.reasoningEffort }),
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
         slot: slot.id,
       });
       const next = await engineClient.testConnection();
@@ -794,6 +811,16 @@ export function JoyAgentSettingsDialog({
     setConnectionNotice(undefined);
     try {
       assertCustomEndpointConsentHolds(profile.provider, profile.baseUrl, profile.id);
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (profile.provider === 'strata' && isDesktopHost()) {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
       await engineClient.configure({
         provider: sessionProvider,
         providerId: realProviderIdFor(profile.provider),
@@ -801,6 +828,12 @@ export function JoyAgentSettingsDialog({
         baseUrl: profile.baseUrl,
         modelId: profile.modelId,
         profileId: profile.id,
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
       });
       const next = await engineClient.testConnection();
       acpSelectionStore.select(null);
@@ -982,6 +1015,16 @@ export function JoyAgentSettingsDialog({
       );
       const resolvedProfileName =
         connectionName.trim() || matchingSavedProfile?.name?.trim() || undefined;
+      let strataMeta:
+        | {
+            readonly contextLength?: number | undefined;
+            readonly maxOutputTokens?: number | undefined;
+          }
+        | undefined;
+      if (resolvedProviderId === 'strata' && isDesktopHost()) {
+        const bridges = await getDesktopLocalBridges().catch(() => undefined);
+        strataMeta = bridges?.config.strata.detectedMeta;
+      }
       await engineClient.configure({
         provider: sessionProvider,
         providerId: resolvedProviderId,
@@ -989,6 +1032,12 @@ export function JoyAgentSettingsDialog({
         baseUrl: normalizedBaseUrl,
         modelId: normalizedModelId,
         profileId,
+        ...(strataMeta?.contextLength !== undefined
+          ? { contextLength: strataMeta.contextLength }
+          : {}),
+        ...(strataMeta?.maxOutputTokens !== undefined
+          ? { maxOutputTokens: strataMeta.maxOutputTokens }
+          : {}),
       });
 
       const next = await engineClient.testConnection();

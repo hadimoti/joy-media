@@ -1,5 +1,10 @@
 import { join } from 'node:path';
 import type { JoyAgentToolBridge } from '@joy-media/joy-agent-engine';
+import {
+  WANGP_PROVIDER_ID,
+  evaluateEndpoint,
+  type WanGpBridgeConfig,
+} from '@joy-media/provider-sdk';
 import { resolveAssetLibraryDirectory } from '../commands/assets-cmd.js';
 import {
   createCliWanGpMcpClient,
@@ -15,6 +20,35 @@ export interface CreateAgentLocalVisualToolsOptions {
   readonly libraryDirectory?: string | undefined;
   readonly configPath?: string | undefined;
   readonly fetchFn?: BridgeFetch | undefined;
+  readonly privacyMode?: 'ask-before-remote' | 'local-only' | undefined;
+  readonly isLocalOnly?: (() => boolean) | undefined;
+}
+
+export function checkWanGpLocalOnlyPrivacy(
+  wangp: WanGpBridgeConfig,
+  options: Pick<CreateAgentLocalVisualToolsOptions, 'privacyMode' | 'isLocalOnly'>,
+): { readonly ok: false; readonly code: string; readonly error: string } | undefined {
+  const localOnly = options.isLocalOnly?.() ?? options.privacyMode === 'local-only';
+  if (!localOnly) return undefined;
+  const verdict = evaluateEndpoint(WANGP_PROVIDER_ID, wangp.mcpUrl, {
+    allowExplicitLanBridge: wangp.allowLan,
+  });
+  if (!verdict.allowed) {
+    return {
+      ok: false,
+      code: verdict.code,
+      error: verdict.reason,
+    };
+  }
+  if (verdict.kind !== 'loopback') {
+    return {
+      ok: false,
+      code: 'PRIVACY_LOCAL_ONLY_BLOCKED',
+      error:
+        'Local-only privacy mode blocks off-device LAN WanGP bridge. Use a loopback (127.0.0.1 / localhost) WanGP endpoint or disable local-only privacy mode.',
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -31,6 +65,8 @@ export function createAgentLocalVisualTools(
   return {
     async listLocalVisualModels(input) {
       const loaded = readCliLocalBridgesConfig(options.configPath);
+      const privacyDenied = checkWanGpLocalOnlyPrivacy(loaded.config.wangp, options);
+      if (privacyDenied) return privacyDenied;
       const probed = await probeWanGpServer(loaded.config.wangp, {
         limit: 100,
         fetchFn: options.fetchFn,
@@ -78,6 +114,9 @@ export function createAgentLocalVisualTools(
     },
 
     async generateLocalVisual(input) {
+      const loaded = readCliLocalBridgesConfig(options.configPath);
+      const privacyDenied = checkWanGpLocalOnlyPrivacy(loaded.config.wangp, options);
+      if (privacyDenied) return privacyDenied;
       if (
         input.startAssetId !== undefined ||
         input.endAssetId !== undefined ||
@@ -130,6 +169,8 @@ export function createAgentLocalVisualTools(
 
     async getLocalVisualStatus(input) {
       const loaded = readCliLocalBridgesConfig(options.configPath);
+      const privacyDenied = checkWanGpLocalOnlyPrivacy(loaded.config.wangp, options);
+      if (privacyDenied) return privacyDenied;
       const created = createCliWanGpMcpClient(loaded.config.wangp, {
         fetchFn: options.fetchFn,
       });

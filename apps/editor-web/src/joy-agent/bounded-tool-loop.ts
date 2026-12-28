@@ -1179,6 +1179,11 @@ export async function runBoundedToolExchange(
     readonly maxConcurrentReads?: number;
     /** Explicit 5-class permission policy enforced before any tool dispatch. */
     readonly permissionPolicy?: JoyAgentPermissionPolicy;
+    /** Optional local visual bridge egress metadata forwarded to `local-generation` permission checks. */
+    readonly localVisualTarget?: {
+      readonly isLanBridge?: boolean | undefined;
+      readonly dataLeavesDevice?: boolean | undefined;
+    };
     /** Optional per-call approval predicate when a permission class requires explicit approval. */
     readonly isPermissionApproved?: (info: {
       readonly toolName: JoyAgentHostToolName;
@@ -1283,13 +1288,25 @@ export async function runBoundedToolExchange(
   const enforceToolPermission = (name: JoyAgentHostToolName): void => {
     if (options.permissionPolicy === undefined) return;
     const permissionClass = permissionClassForHostTool(name);
-    const decision = evaluateJoyAgentPermission(options.permissionPolicy, permissionClass);
+    const target =
+      permissionClass === 'local-generation' && options.localVisualTarget !== undefined
+        ? {
+            ...(options.localVisualTarget.isLanBridge === undefined
+              ? {}
+              : { isLanBridge: options.localVisualTarget.isLanBridge }),
+            ...(options.localVisualTarget.dataLeavesDevice === undefined
+              ? {}
+              : { dataLeavesDevice: options.localVisualTarget.dataLeavesDevice }),
+          }
+        : undefined;
+    const decision = evaluateJoyAgentPermission(options.permissionPolicy, permissionClass, target);
     if (decision.decision === 'deny') {
       throw new JoyAgentPolicyError('JOY_AGENT_PERMISSION_DENIED', decision.reason);
     }
     if (decision.decision === 'require-approval' && options.isPermissionApproved !== undefined) {
       assertJoyAgentPermission(options.permissionPolicy, permissionClass, {
         approved: options.isPermissionApproved({ toolName: name, permissionClass }),
+        ...(target ?? {}),
       });
     }
   };

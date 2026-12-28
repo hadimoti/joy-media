@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultLocalBridgesConfig } from '@joy-media/provider-sdk';
 import { writeCliLocalBridgesConfig, type BridgeFetch } from './bridges-cmd.js';
@@ -536,5 +536,67 @@ describe('generate-cmd', () => {
       expect(fireAndForget.strataYielded).toBe(false);
     }
     expect(strataCalls).toEqual([]);
+  });
+
+  it('canonicalizes non-existent nested allowedOutputRoots and avoids double generated/generated folders', async () => {
+    const dir = makeTempDir('joy-gen-first-run-');
+    const nestedNonExistentRoot = join(dir, 'first-run-lib', 'generated');
+    expect(existsSync(nestedNonExistentRoot)).toBe(false);
+
+    const safe = resolveSafeOutputPath(join(nestedNonExistentRoot, 'wangp-image-1.png'), {
+      allowedRoots: [nestedNonExistentRoot],
+      forbidJoyproj: true,
+    });
+    expect(safe.ok).toBe(true);
+
+    const configPath = join(dir, 'local-bridges.json');
+    const cfg = createDefaultLocalBridgesConfig();
+    writeCliLocalBridgesConfig(
+      { ...cfg, wangp: { ...cfg.wangp, enabled: true, mcpUrl: 'http://127.0.0.1:8000/mcp' } },
+      configPath,
+    );
+
+    const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const imgSha = createHash('sha256').update(imgBytes).digest('hex');
+
+    const res = await runGenerateWorkflow({
+      kind: 'image',
+      prompt: 'first run test',
+      allowedOutputRoots: [nestedNonExistentRoot],
+      forbidJoyprojOutput: true,
+      configPath,
+      pollIntervalMs: 1,
+      fetchFn: async (url, init) => {
+        if (url === 'http://127.0.0.1:8000/dl/first.png') {
+          return new Response(imgBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (body.method === 'initialize') return mcpOk(body.id, { protocolVersion: '2025-03-26' });
+        if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+        if (body.params?.name === 'wangp_validate') return mcpOk(body.id, { valid: true });
+        if (body.params?.name === 'wangp_generate') return mcpOk(body.id, { job_id: 'first-1' });
+        if (body.params?.arguments?.action === 'get_job') {
+          return mcpOk(body.id, {
+            status: 'done',
+            gallery_items: [{ role: 'final', media_id: 'm1', filename: 'first.png' }],
+          });
+        }
+        if (body.params?.arguments?.action === 'create_file_download') {
+          return mcpOk(body.id, { download_url: '/dl/first.png', sha256: imgSha });
+        }
+        return new Response('unexpected', { status: 500 });
+      },
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok && res.outputPath) {
+      expect(existsSync(res.outputPath)).toBe(true);
+      expect(dirname(res.outputPath).endsWith(join('first-run-lib', 'generated'))).toBe(true);
+      expect(res.outputPath).not.toContain(join('generated', 'generated'));
+    }
   });
 });

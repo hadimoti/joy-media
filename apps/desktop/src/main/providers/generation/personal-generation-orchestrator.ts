@@ -378,16 +378,68 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
 
   loadPersisted();
 
-  async function resolveApprovedRootDir(approvedRootId: string): Promise<string> {
-    const dirs = deps.database.getAssetLibraryDirectories?.() ?? [];
-    const matched = dirs.find((d) => d === approvedRootId);
-    const rootDir =
-      matched ??
-      (approvedRootId && path.isAbsolute(approvedRootId)
-        ? approvedRootId
-        : deps.defaultLibraryRoot());
-    await fs.mkdir(path.join(rootDir, 'generated'), { recursive: true });
-    return rootDir;
+  function normalizeForRootCompare(p: string): string {
+    const resolved = path.resolve(p);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
+  function isUnsafeApprovedRootSyntax(raw: string): boolean {
+    return (
+      raw.includes('\0') ||
+      raw.startsWith('\\\\') ||
+      /^\/\/[^/]/.test(raw) ||
+      /^\\\\[.?]\\/.test(raw) ||
+      /\.joyproj(?:[\\/]|$)/i.test(raw)
+    );
+  }
+
+  async function resolveApprovedRootDir(
+    approvedRootId: string | undefined,
+    options?: { readonly ensureDir?: boolean | undefined },
+  ): Promise<string> {
+    const defaultRoot = deps.defaultLibraryRoot();
+    const trimmed = approvedRootId?.trim() ?? '';
+    let chosenRoot: string | undefined;
+
+    if (!trimmed || trimmed === 'default' || trimmed === 'default-library') {
+      chosenRoot = defaultRoot;
+    } else {
+      if (isUnsafeApprovedRootSyntax(trimmed)) {
+        throw new Error(
+          'Refused unapproved generation output root: arbitrary, UNC, and .joyproj paths are not allowed.',
+        );
+      }
+      const candidates = [defaultRoot, ...(deps.database.getAssetLibraryDirectories?.() ?? [])];
+      const normalizedTrimmed = normalizeForRootCompare(trimmed);
+      const realTrimmed = await fs.realpath(path.resolve(trimmed)).catch(() => undefined);
+      for (const candidate of candidates) {
+        if (!candidate || isUnsafeApprovedRootSyntax(candidate)) continue;
+        if (normalizeForRootCompare(candidate) === normalizedTrimmed) {
+          chosenRoot = candidate;
+          break;
+        }
+        if (realTrimmed) {
+          const realCandidate = await fs.realpath(path.resolve(candidate)).catch(() => undefined);
+          if (
+            realCandidate &&
+            normalizeForRootCompare(realCandidate) === normalizeForRootCompare(realTrimmed)
+          ) {
+            chosenRoot = candidate;
+            break;
+          }
+        }
+      }
+      if (!chosenRoot) {
+        throw new Error(
+          'Refused unapproved generation output root: approvedRootId must match an approved asset library directory.',
+        );
+      }
+    }
+
+    if (options?.ensureDir !== false) {
+      await fs.mkdir(path.join(chosenRoot, 'generated'), { recursive: true });
+    }
+    return chosenRoot;
   }
 
   async function downloadVerifyAndImport(
@@ -668,7 +720,9 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       assertLocalOnlyAllowed(input.providerId);
       const bound = resolveAccountBinding(input.providerId);
       const durableJobId = `pajob_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
-      const approvedRootId = input.approvedRootId ?? deps.defaultLibraryRoot();
+      const approvedRootId = await resolveApprovedRootDir(input.approvedRootId, {
+        ensureDir: false,
+      });
 
       const quoteRes = await getAdapter(input.providerId).quote({
         accountRefId: bound.accountRefId,
@@ -777,6 +831,7 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
       }
 
       assertLocalOnlyAllowed(payload.providerId);
+      await resolveApprovedRootDir(payload.approvedRootId, { ensureDir: false });
 
       const isFreeLocal = isFreeLocalWanGpSubmission(payload);
       // Fail-closed PA-Q spend gate for paid cloud providers (Runway & Kling).
@@ -984,6 +1039,8 @@ export function createPersonalGenerationOrchestrator(deps: PersonalGenerationOrc
           }),
         });
       }
+
+      assertLocalOnlyAllowed(current.providerId);
 
       const cancelRes = await getAdapter(current.providerId).cancel({
         durableJobId: current.durableJobId,

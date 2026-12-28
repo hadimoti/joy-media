@@ -555,6 +555,14 @@ export interface JoyAgentPlanStep {
 }
 
 export interface JoyAgentLocalVisualToolAdapter {
+  /** Optional live bridge egress metadata so `local-only` privacy mode rejects LAN WanGP in the Worker. */
+  getLocalVisualTarget?(): Promise<
+    | {
+        readonly isLanBridge?: boolean | undefined;
+        readonly dataLeavesDevice?: boolean | undefined;
+      }
+    | undefined
+  >;
   listLocalVisualModels(
     input: {
       readonly kind?: 'all' | 'image' | 'video' | undefined;

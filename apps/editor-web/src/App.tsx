@@ -621,6 +621,7 @@ import {
   isDesktopHost,
   hasDesktopStockBridge,
   getDesktopAssetLibraryCatalog,
+  stageDesktopPersonalGenerationFrame,
   storeDesktopSpeechReference,
   listDesktopAgentSlots,
   saveDesktopAgentSlot,
@@ -3606,6 +3607,33 @@ function EditorWorkspace({
     () => window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT)),
     [],
   );
+  const [catalogImageAssets, setCatalogImageAssets] = useState<
+    readonly { readonly refId: string; readonly label: string }[]
+  >([]);
+  useEffect(() => {
+    if (!isDesktopHost()) return;
+    let cancelled = false;
+    const loadCatalogImages = () => {
+      void getDesktopAssetLibraryCatalog()
+        .then((catalog) => {
+          if (cancelled || !Array.isArray(catalog.assets)) return;
+          const next = catalog.assets
+            .filter(
+              (candidate): candidate is BrowserAsset =>
+                isPlaceableCatalogBrowserAsset(candidate) && candidate.kind === 'image',
+            )
+            .map((asset) => ({ refId: asset.id, label: asset.displayName }));
+          setCatalogImageAssets(next);
+        })
+        .catch(() => undefined);
+    };
+    loadCatalogImages();
+    window.addEventListener(ASSET_LIBRARY_CHANGED_EVENT, loadCatalogImages);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(ASSET_LIBRARY_CHANGED_EVENT, loadCatalogImages);
+    };
+  }, []);
   // Set while the owner decides what to do about clips whose files are missing (T-R04).
   const [missingExportPrompt, setMissingExportPrompt] = useState<
     | {
@@ -16748,27 +16776,41 @@ function EditorWorkspace({
       return <PluginsPanel pluginHost={context.pluginHost} onChange={context.bumpPluginRevision} />;
     }
     if (effectivePanelId === 'generate') {
-      const libraryImageAssets = Object.values(context.session.visualProject.assets)
-        .filter((asset) => asset.kind === 'image')
-        .map((asset) => ({ refId: asset.id, label: asset.displayName }));
-      const captureMonitorFrame = async () => {
+      const seenImageRefs = new Set<string>();
+      const libraryImageAssets: Array<{ readonly refId: string; readonly label: string }> = [];
+      for (const asset of Object.values(context.session.visualProject.assets)) {
+        if (asset.kind !== 'image' || seenImageRefs.has(asset.id)) continue;
+        seenImageRefs.add(asset.id);
+        libraryImageAssets.push({ refId: asset.id, label: asset.displayName });
+      }
+      for (const asset of catalogImageAssets) {
+        if (seenImageRefs.has(asset.refId)) continue;
+        seenImageRefs.add(asset.refId);
+        libraryImageAssets.push(asset);
+      }
+      const captureMonitorFrame = async (): Promise<{ refId: string; label: string } | null> => {
         const canvas =
           document.querySelector<HTMLCanvasElement>(
             '.monitor-canvas-wrap canvas, .program-monitor canvas, canvas',
           ) ?? null;
         if (canvas === null) {
           showToast('No active monitor frame canvas is available to capture.', 'error');
-          return undefined;
+          return null;
         }
         try {
+          const label = `Monitor Frame (${Math.round(stateRef.current.playheadUs / 1_000)}ms)`;
           const dataUrl = canvas.toDataURL('image/png');
-          return {
-            refId: dataUrl,
-            label: `Monitor Frame (${Math.round(stateRef.current.playheadUs / 1_000)}ms)`,
-          };
-        } catch {
-          showToast('Could not capture monitor frame (tainted canvas).', 'error');
-          return undefined;
+          const staged = await stageDesktopPersonalGenerationFrame(dataUrl, label);
+          return { refId: staged.refId, label: staged.label };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : '';
+          showToast(
+            message
+              ? `Could not capture monitor frame: ${message}`
+              : 'Could not capture monitor frame (tainted canvas).',
+            'error',
+          );
+          return null;
         }
       };
       return withFeatureHub(

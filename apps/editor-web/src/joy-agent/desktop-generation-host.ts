@@ -3,11 +3,13 @@ import type { BrowserControlPlaneClient } from '../control-plane-client.js';
 import {
   cancelDesktopPersonalGenerationJob,
   discoverDesktopPersonalGeneration,
+  getDesktopLocalBridges,
   isDesktopHost,
   listDesktopPersonalGenerationJobs,
   quoteDesktopPersonalGeneration,
   submitDesktopPersonalGeneration,
 } from '../desktop-client.js';
+import { isLoopbackOrLocalHost } from './transfer-controls.js';
 import type { EditorSession } from '../editor-session.js';
 import { attachGeneratedJob, type AttachableGenerationJob } from '../generation-attach.js';
 import type { MediaImportOptions } from '../media-import.js';
@@ -58,6 +60,13 @@ export interface DesktopGenerationHostOptions {
 }
 
 export interface DesktopLocalVisualToolHost {
+  getLocalVisualTarget(): Promise<
+    | {
+        readonly isLanBridge: boolean;
+        readonly dataLeavesDevice: boolean;
+      }
+    | undefined
+  >;
   listLocalVisualModels(
     input: {
       readonly kind?: 'all' | 'image' | 'video' | undefined;
@@ -94,15 +103,45 @@ export interface DesktopLocalVisualToolHost {
 }
 
 /**
+ * Reads live WanGP bridge egress metadata so `local-only` privacy mode blocks
+ * `allowLan: true` or non-loopback WanGP bridges in the Worker tool loop.
+ */
+export async function readDesktopLocalVisualTarget(): Promise<
+  | {
+      readonly isLanBridge: boolean;
+      readonly dataLeavesDevice: boolean;
+    }
+  | undefined
+> {
+  if (!isDesktopHost()) return undefined;
+  try {
+    const snap = await getDesktopLocalBridges();
+    const allowLan = snap.config.wangp.allowLan === true;
+    let hostIsLoopback = false;
+    try {
+      hostIsLoopback = isLoopbackOrLocalHost(new URL(snap.config.wangp.mcpUrl).host);
+    } catch {
+      hostIsLoopback = false;
+    }
+    const isLanBridge = allowLan || !hostIsLoopback;
+    return { isLanBridge, dataLeavesDevice: isLanBridge };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Desktop IPC adapter for JoyCode native local visual generation tools
  * (`local_visual_models`, `local_visual_generate`, `local_visual_status`).
- * Always targets the 0-credit loopback/LAN WanGP bridge and stays permitted in local-only privacy mode.
+ * Always targets the 0-credit loopback/LAN WanGP bridge and stays permitted in local-only privacy mode
+ * only when the bridge is strictly loopback (`allowLan: false`).
  */
 export function createDesktopLocalVisualToolHost(options: {
   readonly projectId: string;
   readonly approvedRootId?: string | undefined;
 }): DesktopLocalVisualToolHost {
   return {
+    getLocalVisualTarget: readDesktopLocalVisualTarget,
     async listLocalVisualModels(input, signal) {
       signal.throwIfAborted();
       if (!isDesktopHost()) {

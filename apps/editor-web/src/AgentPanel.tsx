@@ -7299,6 +7299,10 @@ export function AgentPanel({
             mode === 'plan-only' && planOnlyConstrainedMenu !== undefined
               ? `${body}\n\n${planOnlyConstrainedMenu.promptBlock}`
               : body;
+          const localVisualTarget =
+            allowLocalVisualTools && localVisualAdapter?.getLocalVisualTarget !== undefined
+              ? await localVisualAdapter.getLocalVisualTarget()
+              : undefined;
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -7308,6 +7312,7 @@ export function AgentPanel({
               mode,
               contextWindowTokens: inferredContextWindowTokens,
               permissionPolicy: toJoyAgentPermissionPolicy(settings),
+              ...(localVisualTarget === undefined ? {} : { localVisualTarget }),
               ...(skillRoute === undefined
                 ? {}
                 : {

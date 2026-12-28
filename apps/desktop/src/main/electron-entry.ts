@@ -29,11 +29,14 @@ import path, { dirname, extname, join } from 'node:path';
 import {
   createReadStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   statSync,
 } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { isSafeLocalPathSyntax } from '../file-boundary.js';
 import {
   isManagedProfileArgument,
   selectManagedDesktopProfile,
@@ -770,12 +773,25 @@ if (invalidManagedProfile) {
     fetch: (url, init) => fetch(url, init),
   });
   const wangpInstallId = loadOrCreateInstallId(localDatabase);
+  const defaultPersonalGenLibraryRoot = (): string =>
+    localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated');
+  const assetLibraryWitnesses = createAssetLibraryCatalogWitnesses(() =>
+    localDatabase.getAssetLibraryDirectories(),
+  );
+  const assetLibrary = createAssetLibrary({
+    directory: () => localDatabase.getAssetLibraryDirectory(),
+    registrations: localDatabase.localAssets,
+    catalogWitnesses: assetLibraryWitnesses,
+  });
+  let readBoundProjectFolderRoots: () => readonly string[] = () => [];
   const localAssetInputPathCache = new Map<string, string>();
   const isPathInsideApprovedRoots = (candidatePath: string): boolean => {
+    const projectAssetRoots = readBoundProjectFolderRoots().map((root) => join(root, 'assets'));
     const roots = [
       ...localDatabase.getAssetLibraryDirectories(),
       join(paths.mediaRoot, 'originals'),
       join(app.getPath('userData'), 'generated'),
+      ...projectAssetRoots,
     ];
     let canonicalCandidate: string;
     try {
@@ -795,6 +811,111 @@ if (invalidManagedProfile) {
       }
     }
     return false;
+  };
+  const cacheOpaqueLocalPath = (refId: string, canonicalPath: string): void => {
+    if (localAssetInputPathCache.size >= 128) {
+      const oldest = localAssetInputPathCache.keys().next().value;
+      if (oldest !== undefined) localAssetInputPathCache.delete(oldest);
+    }
+    localAssetInputPathCache.set(refId, canonicalPath);
+  };
+  const guardProjectAssetCandidate = (
+    projectRoot: string,
+    relativeOrFile: string,
+  ): string | undefined => {
+    if (!relativeOrFile || relativeOrFile.includes('\0') || path.isAbsolute(relativeOrFile)) {
+      return undefined;
+    }
+    const normalizedRel = relativeOrFile.replaceAll('\\', '/');
+    if (
+      !normalizedRel.startsWith('assets/') ||
+      normalizedRel.split('/').some((seg) => seg === '..' || seg === '.' || seg.length === 0)
+    ) {
+      return undefined;
+    }
+    const relSegments = normalizedRel.split('/');
+    const candidatePath = path.join(projectRoot, ...relSegments);
+    if (!isSafeLocalPathSyntax(candidatePath)) return undefined;
+    let cursor = path.resolve(projectRoot);
+    try {
+      const rootStat = lstatSync(cursor);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return undefined;
+      for (const seg of relSegments) {
+        cursor = path.join(cursor, seg);
+        const entry = lstatSync(cursor);
+        if (entry.isSymbolicLink()) return undefined;
+      }
+      if (!lstatSync(cursor).isFile()) return undefined;
+      const canonical = realpathSync(cursor);
+      return isPathInsideApprovedRoots(canonical) ? canonical : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const resolveBoundProjectImageAsset = (
+    refId: string,
+  ): { readonly path: string; readonly displayName: string } | undefined => {
+    const trimmed = refId.trim();
+    if (!trimmed || trimmed.includes('\0')) return undefined;
+    const shaMatch = /^(?:assets[\\/])?([a-f0-9]{64})(\.[a-z0-9]+)?$/i.exec(trimmed);
+    const shaOnly = shaMatch?.[1]?.toLowerCase();
+    for (const projectRoot of readBoundProjectFolderRoots()) {
+      if (!projectRoot || !isSafeLocalPathSyntax(projectRoot)) continue;
+      const sqlitePath = path.join(projectRoot, 'project.sqlite');
+      try {
+        if (existsSync(sqlitePath) && !lstatSync(sqlitePath).isSymbolicLink()) {
+          const db = new DatabaseSync(sqlitePath, { readOnly: true });
+          try {
+            const table = db
+              .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'joy_folder_assets'",
+              )
+              .get() as { name?: string } | undefined;
+            if (table?.name === 'joy_folder_assets') {
+              const byId = db
+                .prepare(
+                  "SELECT display_name, relative_path FROM joy_folder_assets WHERE asset_id = ? AND kind = 'image' LIMIT 1",
+                )
+                .get(trimmed) as { display_name?: string; relative_path?: string } | undefined;
+              const row =
+                byId ??
+                (shaOnly
+                  ? (db
+                      .prepare(
+                        "SELECT display_name, relative_path FROM joy_folder_assets WHERE sha256 = ? AND kind = 'image' LIMIT 1",
+                      )
+                      .get(shaOnly) as
+                      { display_name?: string; relative_path?: string } | undefined)
+                  : undefined);
+              if (row && typeof row.relative_path === 'string') {
+                const guarded = guardProjectAssetCandidate(projectRoot, row.relative_path);
+                if (guarded) {
+                  return {
+                    path: guarded,
+                    displayName:
+                      typeof row.display_name === 'string' && row.display_name.trim().length > 0
+                        ? row.display_name.trim()
+                        : path.basename(guarded),
+                  };
+                }
+              }
+            }
+          } finally {
+            db.close();
+          }
+        }
+      } catch {
+        /* ignore unreadable project sqlite */
+      }
+      if (shaMatch) {
+        const directRel = `assets/${shaMatch[1]}${shaMatch[2] ?? ''}`;
+        const guarded = guardProjectAssetCandidate(projectRoot, directRel);
+        if (guarded) {
+          return { path: guarded, displayName: path.basename(guarded) };
+        }
+      }
+    }
+    return undefined;
   };
   const personalGenerationOrchestrator = createPersonalGenerationOrchestrator({
     database: localDatabase,
@@ -831,19 +952,24 @@ if (invalidManagedProfile) {
           const registered = fileRegistry.resolve(refId);
           if (registered) return registered;
           const asset = localDatabase.localAssets.get(refId);
-          if (!asset?.storedPath || !isPathInsideApprovedRoots(asset.storedPath)) {
-            return undefined;
+          if (asset?.storedPath && isPathInsideApprovedRoots(asset.storedPath)) {
+            cacheOpaqueLocalPath(refId, asset.storedPath);
+            return {
+              id: refId,
+              kind: 'local-file',
+              displayName: asset.displayName,
+            };
           }
-          if (localAssetInputPathCache.size >= 128) {
-            const oldest = localAssetInputPathCache.keys().next().value;
-            if (oldest !== undefined) localAssetInputPathCache.delete(oldest);
+          const projectAsset = resolveBoundProjectImageAsset(refId);
+          if (projectAsset) {
+            cacheOpaqueLocalPath(refId, projectAsset.path);
+            return {
+              id: refId,
+              kind: 'local-file',
+              displayName: projectAsset.displayName,
+            };
           }
-          localAssetInputPathCache.set(refId, asset.storedPath);
-          return {
-            id: refId,
-            kind: 'local-file',
-            displayName: asset.displayName,
-          };
+          return undefined;
         },
         fetch: (url, init) => fetch(url, init),
       }),
@@ -865,10 +991,9 @@ if (invalidManagedProfile) {
         };
       }
     },
-    defaultLibraryRoot: () =>
-      localDatabase.getAssetLibraryDirectory() ?? join(app.getPath('userData'), 'generated'),
+    defaultLibraryRoot: defaultPersonalGenLibraryRoot,
     registerImportedAsset: async (input) => {
-      const libraryAssetId = `pa_lib_${input.providerId}_${input.sha256.slice(0, 16)}`;
+      const libraryAssetId = `joylib-${input.sha256}`;
       const sizeBytes = existsSync(input.filePath) ? statSync(input.filePath).size : 0;
       localDatabase.localAssets.registerStored(
         {
@@ -887,6 +1012,10 @@ if (invalidManagedProfile) {
         },
         input.filePath,
       );
+      const published = await assetLibrary.addAsset(libraryAssetId);
+      if (!published.ok) {
+        throw new Error(`Failed to publish generated asset to Media Library: ${published.error}`);
+      }
       return { libraryAssetId };
     },
   });
@@ -896,14 +1025,6 @@ if (invalidManagedProfile) {
   const originals = createLocalOriginalWriter({
     directory: join(paths.mediaRoot, 'originals'),
     assets: localDatabase.localAssets,
-  });
-  const assetLibraryWitnesses = createAssetLibraryCatalogWitnesses(() =>
-    localDatabase.getAssetLibraryDirectories(),
-  );
-  const assetLibrary = createAssetLibrary({
-    directory: () => localDatabase.getAssetLibraryDirectory(),
-    registrations: localDatabase.localAssets,
-    catalogWitnesses: assetLibraryWitnesses,
   });
   const droppedMediaImports = createDroppedMediaImportService({
     fileRegistry,
@@ -1219,6 +1340,31 @@ if (invalidManagedProfile) {
     const activeProjectId = acpSkillCoordinator.getActiveWindowBinding()?.projectId;
     return activeProjectId ? resolveBoundProjectFolderRoot(activeProjectId) : undefined;
   };
+  readBoundProjectFolderRoots = (): readonly string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const activeRoot = readActiveBoundProjectFolderRoot();
+    if (activeRoot) {
+      seen.add(activeRoot);
+      out.push(activeRoot);
+    }
+    try {
+      const catalog = new SqliteProjectFolderCatalog(paths.databaseFile, { readOnly: true });
+      try {
+        for (const rec of catalog.list()) {
+          if (rec.root && !seen.has(rec.root)) {
+            seen.add(rec.root);
+            out.push(rec.root);
+          }
+        }
+      } finally {
+        catalog.close();
+      }
+    } catch {
+      /* ignore catalog read errors */
+    }
+    return out;
+  };
   const mediaChannel = createMediaChannelHandlers({
     nativeRestoreDatabasePath: paths.databaseFile,
     orchestrator: jobOrchestrator,
@@ -1438,6 +1584,7 @@ if (invalidManagedProfile) {
       acpBridge.requestLiveProposalApproval(proposal, signal),
     // PA-Q fail-closed spend gate: chargeable Runway/Kling jobs require explicit operator approval.
     isSpendDigestApproved: () => false,
+    defaultApprovedRootId: defaultPersonalGenLibraryRoot,
     resolveActiveProjectAlias: (requestedProjectId, activeProjectId) => {
       const folderRoot = resolveBoundProjectFolderRoot(activeProjectId);
       return folderRoot
@@ -1470,6 +1617,9 @@ if (invalidManagedProfile) {
           : undefined;
         const quoted = await personalGenerationOrchestrator.quote({
           projectId,
+          ...(typeof args['approvedRootId'] === 'string' && args['approvedRootId'].trim().length > 0
+            ? { approvedRootId: args['approvedRootId'].trim() }
+            : {}),
           providerId,
           modelId,
           mediaKind,
@@ -1489,6 +1639,9 @@ if (invalidManagedProfile) {
             : {}),
           ...(typeof args['negativePrompt'] === 'string'
             ? { negativePrompt: args['negativePrompt'] }
+            : {}),
+          ...(typeof args['loraPreset'] === 'string' && args['loraPreset'].trim().length > 0
+            ? { loraPreset: args['loraPreset'].trim() }
             : {}),
           ...(typeof args['startAssetId'] === 'string'
             ? { startImageRef: args['startAssetId'] }
@@ -1571,7 +1724,7 @@ if (invalidManagedProfile) {
           submitPayload = {
             durableJobId: req.durableJobId,
             projectId: req.projectId,
-            approvedRootId: req.approvedRootId ?? 'default',
+            approvedRootId: req.approvedRootId ?? defaultPersonalGenLibraryRoot(),
             providerId: req.providerId,
             accountRefId: req.accountRefId,
             connectionGeneration: req.connectionGeneration,
@@ -1717,6 +1870,7 @@ if (invalidManagedProfile) {
     providerBroker,
     personalMcpService,
     personalGenerationOrchestrator,
+    stagedFramesDirectory: join(app.getPath('userData'), 'generated', 'frames'),
     localBridgesStore,
     isLocalOnly: isLocalOnlyMode,
     providerSignIn: (provider, context, call) => signInRunner(provider, context, call),

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,7 +38,11 @@ import {
   WAVEFORM_PEAK_CANCEL_CHANNEL,
 } from '../ipc.js';
 import type { IpcChannel, IpcRequest } from '../ipc.js';
-import type { DerivativeKind, OpaqueFileRef } from '../file-boundary.js';
+import {
+  isSafeLocalPathSyntax,
+  type DerivativeKind,
+  type OpaqueFileRef,
+} from '../file-boundary.js';
 import { normalizeStartupPreference } from '../worker-status.js';
 import type { WorkerStatus } from '../worker-status.js';
 import type { FileRegistry } from './file-registry.js';
@@ -305,6 +309,8 @@ export interface IpcHandlerDeps {
   readonly personalMcpService?: PersonalMcpService;
   /** Personal AI media-generation orchestrator (Runway, Kling & WanGP adapters + durable jobs). */
   readonly personalGenerationOrchestrator?: PersonalGenerationOrchestrator;
+  /** Main-process directory for staged monitor frame PNGs (`<userData>/generated/frames`). */
+  readonly stagedFramesDirectory?: string | undefined;
   /** Persistent local open-weight bridge store (Strata + WanGP, non-secret mirror + DPAPI keys). */
   readonly localBridgesStore?: LocalBridgesStore;
   /** Optional override for inspecting a Strata bridge (used by unit tests). */
@@ -3340,6 +3346,92 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         return {
           ok: false,
           error: error instanceof Error ? error.message : 'Could not reconcile job.',
+        };
+      }
+    },
+    'desktop.personal-generation.stage-frame': async (payload): Promise<IpcResult> => {
+      if (!deps.stagedFramesDirectory || !isSafeLocalPathSyntax(deps.stagedFramesDirectory)) {
+        return { ok: false, error: 'Monitor frame staging is unavailable in this build.' };
+      }
+      const req =
+        typeof payload === 'object' && payload !== null
+          ? (payload as Record<string, unknown>)
+          : undefined;
+      const dataUrl = typeof req?.dataUrl === 'string' ? req.dataUrl : undefined;
+      const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+      if (!dataUrl || !dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
+        return { ok: false, error: 'Frame payload must be a PNG base64 data URL.' };
+      }
+      const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+      const MAX_BASE64_LENGTH = Math.ceil(MAX_FRAME_BYTES / 3) * 4;
+      const base64Body = dataUrl.slice(PNG_DATA_URL_PREFIX.length);
+      if (
+        base64Body.length === 0 ||
+        base64Body.length > MAX_BASE64_LENGTH ||
+        base64Body.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]*={0,2}$/.test(base64Body)
+      ) {
+        return { ok: false, error: 'Invalid or oversized base64 PNG frame payload (max 16 MiB).' };
+      }
+      const bytes = Buffer.from(base64Body, 'base64');
+      if (bytes.byteLength < 8 || bytes.byteLength > MAX_FRAME_BYTES) {
+        return {
+          ok: false,
+          error: 'Decoded PNG frame size is outside allowed bounds (max 16 MiB).',
+        };
+      }
+      const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+        return { ok: false, error: 'Staged frame bytes failed PNG magic-byte verification.' };
+      }
+      const rawLabel = typeof req?.label === 'string' ? req.label : '';
+      const safeLabel =
+        Array.from(path.basename(rawLabel))
+          .filter((ch) => {
+            const cp = ch.codePointAt(0) ?? 0;
+            return cp >= 0x20 && cp !== 0x7f;
+          })
+          .join('')
+          .trim()
+          .slice(0, 120) || 'stage-frame.png';
+
+      let tmpPath: string | undefined;
+      try {
+        const resolvedDir = path.resolve(deps.stagedFramesDirectory);
+        const parsedRoot = path.parse(resolvedDir).root;
+        const segments = path.relative(parsedRoot, resolvedDir).split(path.sep).filter(Boolean);
+        let cursor = parsedRoot;
+        for (const segment of segments) {
+          cursor = path.join(cursor, segment);
+          let entry: fs.Stats | undefined;
+          try {
+            entry = await fs.promises.lstat(cursor);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw err;
+          }
+          if (!entry) {
+            await fs.promises.mkdir(cursor);
+            entry = await fs.promises.lstat(cursor);
+          }
+          if (entry.isSymbolicLink() || !entry.isDirectory()) {
+            return { ok: false, error: 'Refused symlink or non-directory in frame staging path.' };
+          }
+        }
+        const canonicalDir = await fs.promises.realpath(resolvedDir);
+        const filePath = path.join(canonicalDir, `frame-${randomUUID()}.png`);
+        tmpPath = `${filePath}.tmp`;
+        await fs.promises.writeFile(tmpPath, bytes, { flag: 'wx', mode: 0o600 });
+        await fs.promises.rename(tmpPath, filePath);
+        tmpPath = undefined;
+        const ref = deps.fileRegistry.registerSelection(filePath, safeLabel);
+        return { ok: true, data: { refId: ref.id, label: ref.displayName } };
+      } catch (error) {
+        if (tmpPath) {
+          await fs.promises.unlink(tmpPath).catch(() => undefined);
+        }
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Could not stage monitor frame PNG.',
         };
       }
     },

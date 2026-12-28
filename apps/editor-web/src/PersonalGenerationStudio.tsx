@@ -50,7 +50,9 @@ export interface PersonalGenerationStudioProps {
   readonly privacyMode?: 'ask-before-remote' | 'local-only' | undefined;
   readonly libraryImageAssets?: readonly GenerationLibraryImageOption[] | undefined;
   readonly onCaptureMonitorFrame?:
-    (() => Promise<GenerationLibraryImageOption | undefined>) | undefined;
+    | (() =>
+        Promise<{ refId: string; label: string } | null> | { refId: string; label: string } | null)
+    | undefined;
   readonly onOpenLocalBridgesSettings?: (() => void) | undefined;
   readonly onRevealLibraryAsset?: ((libraryAssetId: string) => void) | undefined;
   readonly onPlaceOnTimeline?: ((libraryAssetId: string) => void) | undefined;

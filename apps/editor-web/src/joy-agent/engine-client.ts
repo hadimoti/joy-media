@@ -1372,6 +1372,9 @@ export function createSingleWorkerEngineClient(
         ...(request.permissionPolicy === undefined
           ? {}
           : { permissionPolicy: request.permissionPolicy }),
+        ...(request.localVisualTarget === undefined
+          ? {}
+          : { localVisualTarget: request.localVisualTarget }),
         ...(request.budgetPolicy === undefined ? {} : { budgetPolicy: request.budgetPolicy }),
         ...(!structured && request.context !== undefined ? { context: request.context } : {}),
       };

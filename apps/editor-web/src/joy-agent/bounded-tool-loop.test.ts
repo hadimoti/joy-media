@@ -1584,4 +1584,34 @@ describe('mounted Worker bounded semantic tool exchange', () => {
     expect(order).toEqual(['reserve:1']);
     expect(host).not.toHaveBeenCalled();
   });
+
+  it('rejects local_visual_generate under local-only privacy when localVisualTarget is a LAN bridge', async () => {
+    const host = vi.fn<BrowserAgentHostCall>(async () => ({ ok: true }));
+    const localOnlyPolicy = createJoyAgentPermissionPolicy({
+      executionMode: 'preview-and-approve',
+      privacyMode: 'local-only',
+    });
+    const outcome = await runBoundedToolExchange(
+      [],
+      async () =>
+        response({
+          tool_calls: [
+            call('local-gen-1', 'local_visual_generate', {
+              mediaKind: 'video',
+              prompt: 'Golden hour skyline',
+            }),
+          ],
+        }),
+      host,
+      {
+        allowedToolNames: ['read_project_context', 'local_visual_generate'],
+        permissionPolicy: localOnlyPolicy,
+        localVisualTarget: { isLanBridge: true, dataLeavesDevice: true },
+        isPermissionApproved: () => true,
+      },
+    ).catch((err: unknown) => err);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toContain('local-only-blocks-lan-generation');
+    expect(host).not.toHaveBeenCalled();
+  });
 });

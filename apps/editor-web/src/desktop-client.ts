@@ -1538,6 +1538,16 @@ export async function submitDesktopPersonalGeneration(input: {
   )) as DesktopPersonalGenerationJob;
 }
 
+export async function stageDesktopPersonalGenerationFrame(
+  dataUrl: string,
+  label?: string,
+): Promise<{ readonly refId: string; readonly label: string }> {
+  return (await requireBridge().invoke('desktop.personal-generation.stage-frame', {
+    dataUrl,
+    ...(label !== undefined ? { label } : {}),
+  })) as { readonly refId: string; readonly label: string };
+}
+
 // ===== Local Open-Weight Model Bridges (Strata LLM + WanGP Visuals, v1.2.3) =====
 
 export interface DesktopLocalBridgesSnapshot {
