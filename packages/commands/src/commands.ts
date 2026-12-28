@@ -1941,6 +1941,7 @@ function applySetClipRate(project: SpikeProject, payload: SetClipRatePayload): A
       inverse: { type: 'timeline.setClipRate', payload },
     };
   }
+  assertNoDirectTimeRemap(clip, 'setClipRate');
   const preserve = payload.preserveSourceRange !== false;
   let durationUs = clip.durationUs;
   if (preserve) {

@@ -134,9 +134,18 @@ export function paintContinuousWaveformCanvas(
       ? options.scaleX
       : 1;
   const crestThreshold = options.crestThreshold ?? 0.85;
+  const backingWidth =
+    ctx.canvas !== undefined && ctx.canvas.width > 0
+      ? ctx.canvas.width
+      : Math.ceil(cssWidthPx * safeDpr * safeScaleX);
+  const backingHeight =
+    ctx.canvas !== undefined && ctx.canvas.height > 0
+      ? ctx.canvas.height
+      : Math.ceil(cssHeightPx * safeDpr);
   ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, backingWidth, backingHeight);
   ctx.setTransform(safeDpr * safeScaleX, 0, 0, safeDpr, 0, 0);
-  ctx.clearRect(0, 0, cssWidthPx, cssHeightPx);
 
   const baselineY = cssHeightPx - 0.5;
   ctx.strokeStyle = WAVEFORM_CANVAS_PALETTE.baseline;
@@ -302,7 +311,8 @@ export function TimelineWaveformCanvas({
         contourColor = cached.colors.contourColor;
       }
     }
-    const scaleX = plan.physicalWidthPx > 0 ? allocatedWidthPx / plan.physicalWidthPx : 1;
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(4, dpr) : 1;
+    const scaleX = plan.cssWidthPx > 0 ? allocatedWidthPx / (plan.cssWidthPx * safeDpr) : 1;
     paintContinuousWaveformCanvas(ctx, buckets, plan.cssWidthPx, plan.cssHeightPx, dpr, {
       muted,
       scaleX,

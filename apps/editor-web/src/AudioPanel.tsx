@@ -2,7 +2,8 @@
  * Audio Studio: local-worker-first architecture surface plus Fairlight-lite mixer.
  */
 
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { EditorPanelContext } from './editor-panel-context.js';
 import { computeMeter } from '@joy-media/audio-core';
 import { meterFill } from './monitor/monitor-transport-model.js';
 import type { AudioCommand, AudioState } from '@joy-media/commands';
@@ -356,48 +357,159 @@ function ModelRow({ model }: { readonly model: AudioModelSpec }) {
   );
 }
 
+const METER_CHANGE_EPSILON = 1e-4;
+
+function TwoPhaseRangeRow({
+  label,
+  value,
+  formatValue,
+  min,
+  max,
+  step,
+  ariaLabel,
+  title,
+  disabled = false,
+  wrapControl = false,
+  keyframeProps,
+  onCommit,
+}: {
+  readonly label: string;
+  readonly value: number;
+  readonly formatValue: (v: number) => string;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly ariaLabel: string;
+  readonly title?: string | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly wrapControl?: boolean | undefined;
+  readonly keyframeProps?: Record<string, unknown> | undefined;
+  readonly onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const draftRef = useRef<number | null>(null);
+  const displayed = draft ?? value;
+  const commit = () => {
+    const pending = draftRef.current;
+    if (pending === null) return;
+    draftRef.current = null;
+    setDraft(null);
+    onCommit(pending);
+  };
+  const input = (
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={displayed}
+      aria-label={ariaLabel}
+      title={title}
+      disabled={disabled}
+      onChange={(event) => {
+        const next = event.currentTarget.valueAsNumber;
+        draftRef.current = next;
+        setDraft(next);
+      }}
+      onPointerUp={commit}
+      onPointerCancel={commit}
+      onKeyUp={commit}
+      onBlur={commit}
+    />
+  );
+  return (
+    <PropertyRow
+      label={label}
+      value={formatValue(displayed)}
+      layout="inline"
+      disabled={disabled}
+      {...(keyframeProps ?? {})}
+    >
+      {wrapControl ? <div className="audio-mix-control">{input}</div> : input}
+    </PropertyRow>
+  );
+}
+
 function TrackMeter({
   compositionId,
   trackId,
   read,
+  playing,
 }: {
   readonly compositionId: string;
   readonly trackId: string;
   readonly read: AudioPanelProps['readTrackAnalyser'];
+  readonly playing?: boolean | undefined;
 }) {
   const [level, setLevel] = useState<{ peak: number; rms: number } | undefined>();
   useEffect(() => {
     if (read === undefined) return;
+    let active = true;
+    let timer: number | undefined;
+    let scratchLeft = new Float32Array(0);
+    let scratchRight = new Float32Array(0);
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
     const sample = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (!active || document.visibilityState === 'hidden') return;
       const tap = read(compositionId, trackId);
       if (tap === undefined) {
-        setLevel(undefined);
+        setLevel((prev) => (prev === undefined ? prev : undefined));
+        if (playing === false) stopTimer();
         return;
       }
       if (tap === null) {
-        setLevel({ peak: 0, rms: 0 });
+        setLevel((prev) =>
+          prev !== undefined &&
+          Math.abs(prev.peak) < METER_CHANGE_EPSILON &&
+          Math.abs(prev.rms) < METER_CHANGE_EPSILON
+            ? prev
+            : { peak: 0, rms: 0 },
+        );
+        if (playing === false) stopTimer();
         return;
       }
       try {
-        const left = new Float32Array(tap.left.fftSize),
-          right = new Float32Array(tap.right.fftSize);
-        tap.left.getFloatTimeDomainData(left);
-        tap.right.getFloatTimeDomainData(right);
-        const l = computeMeter(left),
-          r = computeMeter(right);
-        setLevel({
-          peak: Math.round(meterFill(Math.max(l.peakDb, r.peakDb)) * 100),
-          rms: Math.sqrt((l.rms ** 2 + r.rms ** 2) / 2),
-        });
+        if (scratchLeft.length !== tap.left.fftSize) {
+          scratchLeft = new Float32Array(tap.left.fftSize);
+        }
+        if (scratchRight.length !== tap.right.fftSize) {
+          scratchRight = new Float32Array(tap.right.fftSize);
+        }
+        tap.left.getFloatTimeDomainData(scratchLeft);
+        tap.right.getFloatTimeDomainData(scratchRight);
+        const l = computeMeter(scratchLeft),
+          r = computeMeter(scratchRight);
+        const nextPeak = Math.round(meterFill(Math.max(l.peakDb, r.peakDb)) * 100);
+        const nextRms = Math.sqrt((l.rms ** 2 + r.rms ** 2) / 2);
+        setLevel((prev) =>
+          prev !== undefined &&
+          Math.abs(prev.peak - nextPeak) < METER_CHANGE_EPSILON &&
+          Math.abs(prev.rms - nextRms) < METER_CHANGE_EPSILON
+            ? prev
+            : { peak: nextPeak, rms: nextRms },
+        );
+        if (playing === false && nextPeak === 0 && nextRms < METER_CHANGE_EPSILON) {
+          stopTimer();
+        }
       } catch {
-        setLevel(undefined);
+        setLevel((prev) => (prev === undefined ? prev : undefined));
+        if (playing === false) stopTimer();
       }
     };
     sample();
-    const timer = window.setInterval(sample, 100);
-    return () => window.clearInterval(timer);
-  }, [compositionId, trackId, read]);
+    if (playing !== false) {
+      timer = window.setInterval(sample, 100);
+    }
+    return () => {
+      active = false;
+      stopTimer();
+    };
+  }, [compositionId, trackId, read, playing]);
   if (level === undefined)
     return <span className="audio-track-meter-idle">Meter unavailable until track playback</span>;
   return (
@@ -439,6 +551,8 @@ export function AudioPanel({
   onRunLocalWorker,
   onRunRemoteMediaJob,
 }: AudioPanelProps) {
+  const editorContext = useContext(EditorPanelContext);
+  const playing = editorContext?.state?.playing;
   const [tab, setTab] = useState('enhance');
   const meterKey = JSON.stringify(meterClipIds ?? []);
   const [meterState, setMeterState] = useState<{
@@ -455,14 +569,23 @@ export function AudioPanel({
   useEffect(() => {
     if (tab !== 'mix' || readClipAnalyser === undefined) return;
     const ids = JSON.parse(meterKey) as string[];
+    let active = true;
+    let timer: number | undefined;
     let scratchLeft = new Float32Array(0);
     let scratchRight = new Float32Array(0);
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
     const sample = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (!active || document.visibilityState === 'hidden') return;
       const next: Record<
         string,
         { peak: number; position: 'pre-track' | 'post-master' | 'silent' } | undefined
       > = {};
+      let anySignal = false;
       for (const id of ids) {
         const meter = readClipAnalyser(id);
         if (meter === undefined) {
@@ -482,24 +605,43 @@ export function AudioPanel({
           }
           meter.left.getFloatTimeDomainData(scratchLeft);
           meter.right.getFloatTimeDomainData(scratchRight);
-          next[id] = {
-            peak: Math.round(
-              meterFill(
-                Math.max(computeMeter(scratchLeft).peakDb, computeMeter(scratchRight).peakDb),
-              ) * 100,
-            ),
-            position: meter.position,
-          };
+          const peak = Math.round(
+            meterFill(
+              Math.max(computeMeter(scratchLeft).peakDb, computeMeter(scratchRight).peakDb),
+            ) * 100,
+          );
+          if (peak > 0) anySignal = true;
+          next[id] = { peak, position: meter.position };
         } catch {
           next[id] = undefined;
         }
       }
-      setMeterState({ scope: meterScope, values: next });
+      setMeterState((prev) => {
+        if (prev.scope === meterScope) {
+          const same = ids.every((id) => {
+            const a = prev.values[id];
+            const b = next[id];
+            if (a === undefined && b === undefined) return true;
+            if (a === undefined || b === undefined) return false;
+            return a.position === b.position && Math.abs(a.peak - b.peak) < METER_CHANGE_EPSILON;
+          });
+          if (same) return prev;
+        }
+        return { scope: meterScope, values: next };
+      });
+      if (playing === false && !anySignal) {
+        stopTimer();
+      }
     };
     sample();
-    const timer = window.setInterval(sample, 100);
-    return () => window.clearInterval(timer);
-  }, [tab, meterKey, meterScope, readClipAnalyser]);
+    if (playing !== false) {
+      timer = window.setInterval(sample, 100);
+    }
+    return () => {
+      active = false;
+      stopTimer();
+    };
+  }, [tab, meterKey, meterScope, readClipAnalyser, playing]);
 
   const [workflowId, setWorkflowId] = useState(AUDIO_WORKFLOW_PRESETS[0]!.id);
   // The processing plan and Apply appear only after a preset is chosen (T-D15).
@@ -1326,64 +1468,56 @@ export function AudioPanel({
                 <strong>Master bus</strong>
                 <span className="audio-strip-status">{master.mute ? 'Muted' : 'Live'}</span>
               </div>
-              <PropertyRow
+              <TwoPhaseRangeRow
                 label="Master gain"
-                value={master.gain.toFixed(2)}
-                layout="inline"
-                {...keyframe(
+                value={master.gain}
+                formatValue={(v) => v.toFixed(2)}
+                min={0}
+                max={2}
+                step={0.01}
+                ariaLabel="Master gain"
+                title="Master gain"
+                wrapControl
+                keyframeProps={keyframe(
                   audioBusPropertyBinding(master.id, 'gain'),
                   master.gain,
                   'Master gain',
                 )}
-              >
-                <div className="audio-mix-control">
-                  <input
-                    type="range"
-                    min={0}
-                    max={2}
-                    step={0.01}
-                    value={master.gain}
-                    aria-label="Master gain"
-                    title="Master gain"
-                    onChange={(event) =>
-                      dispatch(
-                        {
-                          type: 'audioBus.setGain',
-                          payload: { busId: master.id, gain: event.currentTarget.valueAsNumber },
-                        },
-                        `Master gain ${event.currentTarget.valueAsNumber.toFixed(2)}`,
-                      )
-                    }
-                  />
-                </div>
-              </PropertyRow>
-              <PropertyRow
+                onCommit={(gain) =>
+                  dispatch(
+                    {
+                      type: 'audioBus.setGain',
+                      payload: { busId: master.id, gain },
+                    },
+                    `Master gain ${gain.toFixed(2)}`,
+                  )
+                }
+              />
+              <TwoPhaseRangeRow
                 label="Master pan"
-                value={master.pan.toFixed(2)}
-                layout="inline"
-                {...keyframe(audioBusPropertyBinding(master.id, 'pan'), master.pan, 'Master pan')}
-              >
-                <div className="audio-mix-control">
-                  <input
-                    type="range"
-                    min={-1}
-                    max={1}
-                    step={0.01}
-                    value={master.pan}
-                    aria-label="Master pan"
-                    title="Master pan"
-                    onChange={(event) =>
-                      dispatch(
-                        {
-                          type: 'audioBus.setPan',
-                          payload: { busId: master.id, pan: event.currentTarget.valueAsNumber },
-                        },
-                        `Master pan ${event.currentTarget.valueAsNumber.toFixed(2)}`,
-                      )
-                    }
-                  />
-                </div>
-              </PropertyRow>
+                value={master.pan}
+                formatValue={(v) => v.toFixed(2)}
+                min={-1}
+                max={1}
+                step={0.01}
+                ariaLabel="Master pan"
+                title="Master pan"
+                wrapControl
+                keyframeProps={keyframe(
+                  audioBusPropertyBinding(master.id, 'pan'),
+                  master.pan,
+                  'Master pan',
+                )}
+                onCommit={(pan) =>
+                  dispatch(
+                    {
+                      type: 'audioBus.setPan',
+                      payload: { busId: master.id, pan },
+                    },
+                    `Master pan ${pan.toFixed(2)}`,
+                  )
+                }
+              />
               <PropertyRow
                 label="Master mute"
                 value={master.mute ? 'Muted' : 'Live'}
@@ -1544,50 +1678,45 @@ export function AudioPanel({
                   </span>
                 ) : (
                   <>
-                    <PropertyRow
+                    <TwoPhaseRangeRow
                       label="Track gain"
-                      value={(bus?.gain ?? 1).toFixed(2)}
-                      layout="inline"
-                      {...(bus === undefined
-                        ? {}
-                        : keyframe(
-                            audioBusPropertyBinding(bus.id, 'gain'),
-                            bus.gain,
-                            'Track gain',
-                          ))}
-                    >
-                      <input
-                        type="range"
-                        min={0}
-                        max={2}
-                        step={0.01}
-                        value={bus?.gain ?? 1}
-                        aria-label={`${row.label} track gain`}
-                        onChange={(event) => edit('gain', event.currentTarget.valueAsNumber)}
-                      />
-                    </PropertyRow>
-                    <PropertyRow
+                      value={bus?.gain ?? 1}
+                      formatValue={(v) => v.toFixed(2)}
+                      min={0}
+                      max={2}
+                      step={0.01}
+                      ariaLabel={`${row.label} track gain`}
+                      keyframeProps={
+                        bus === undefined
+                          ? undefined
+                          : keyframe(
+                              audioBusPropertyBinding(bus.id, 'gain'),
+                              bus.gain,
+                              'Track gain',
+                            )
+                      }
+                      onCommit={(gain) => edit('gain', gain)}
+                    />
+                    <TwoPhaseRangeRow
                       label="Track pan"
-                      value={(bus?.pan ?? 0).toFixed(2)}
-                      layout="inline"
-                      {...(bus === undefined
-                        ? {}
-                        : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan'))}
-                    >
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.01}
-                        value={bus?.pan ?? 0}
-                        aria-label={`${row.label} track pan`}
-                        onChange={(event) => edit('pan', event.currentTarget.valueAsNumber)}
-                      />
-                    </PropertyRow>
+                      value={bus?.pan ?? 0}
+                      formatValue={(v) => v.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.01}
+                      ariaLabel={`${row.label} track pan`}
+                      keyframeProps={
+                        bus === undefined
+                          ? undefined
+                          : keyframe(audioBusPropertyBinding(bus.id, 'pan'), bus.pan, 'Track pan')
+                      }
+                      onCommit={(pan) => edit('pan', pan)}
+                    />
                     <TrackMeter
                       compositionId={row.compositionId}
                       trackId={row.trackId}
                       read={readTrackAnalyser}
+                      playing={playing}
                     />
                   </>
                 )}
@@ -1628,64 +1757,58 @@ export function AudioPanel({
                     <SoloIcon active={clip.solo} />
                   </button>
                 </div>
-                <PropertyRow
+                <TwoPhaseRangeRow
                   label="Gain"
-                  value={clip.gain.toFixed(2)}
-                  layout="inline"
+                  value={clip.gain}
+                  formatValue={(v) => v.toFixed(2)}
+                  min={0}
+                  max={2}
+                  step={0.01}
+                  ariaLabel={`Gain ${clipName}`}
+                  title="Gain"
                   disabled={noClips}
-                  {...keyframe(audioClipPropertyBinding(clipId, 'gain'), clip.gain, 'Clip gain')}
-                >
-                  <div className="audio-mix-control">
-                    <input
-                      type="range"
-                      min={0}
-                      max={2}
-                      step={0.01}
-                      value={clip.gain}
-                      aria-label={`Gain ${clipName}`}
-                      title="Gain"
-                      disabled={noClips}
-                      onChange={(event) =>
-                        dispatch(
-                          {
-                            type: 'audioClip.setGain',
-                            payload: { clipId, gain: event.currentTarget.valueAsNumber },
-                          },
-                          `Gain ${clipName}`,
-                        )
-                      }
-                    />
-                  </div>
-                </PropertyRow>
-                <PropertyRow
+                  wrapControl
+                  keyframeProps={keyframe(
+                    audioClipPropertyBinding(clipId, 'gain'),
+                    clip.gain,
+                    'Clip gain',
+                  )}
+                  onCommit={(gain) =>
+                    dispatch(
+                      {
+                        type: 'audioClip.setGain',
+                        payload: { clipId, gain },
+                      },
+                      `Gain ${clipName}`,
+                    )
+                  }
+                />
+                <TwoPhaseRangeRow
                   label="Pan"
-                  value={clip.pan.toFixed(2)}
-                  layout="inline"
+                  value={clip.pan}
+                  formatValue={(v) => v.toFixed(2)}
+                  min={-1}
+                  max={1}
+                  step={0.01}
+                  ariaLabel={`Pan ${clipName}`}
+                  title="Pan"
                   disabled={noClips}
-                  {...keyframe(audioClipPropertyBinding(clipId, 'pan'), clip.pan, 'Clip pan')}
-                >
-                  <div className="audio-mix-control">
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.01}
-                      value={clip.pan}
-                      aria-label={`Pan ${clipName}`}
-                      title="Pan"
-                      disabled={noClips}
-                      onChange={(event) =>
-                        dispatch(
-                          {
-                            type: 'audioClip.setPan',
-                            payload: { clipId, pan: event.currentTarget.valueAsNumber },
-                          },
-                          `Pan ${clipName}`,
-                        )
-                      }
-                    />
-                  </div>
-                </PropertyRow>
+                  wrapControl
+                  keyframeProps={keyframe(
+                    audioClipPropertyBinding(clipId, 'pan'),
+                    clip.pan,
+                    'Clip pan',
+                  )}
+                  onCommit={(pan) =>
+                    dispatch(
+                      {
+                        type: 'audioClip.setPan',
+                        payload: { clipId, pan },
+                      },
+                      `Pan ${clipName}`,
+                    )
+                  }
+                />
                 <PropertyRow
                   label="Mute"
                   value={clip.mute ? 'Muted' : 'Live'}

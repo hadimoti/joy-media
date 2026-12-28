@@ -709,7 +709,7 @@ function MonitorPanelContent({
   useEffect(() => {
     const timer = window.setTimeout(() => cardSnapshotRef.current(), PROJECT_CARD_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [visualProject, timelineProject, previewVideoFrame]);
+  }, [visualProject, timelineProject]);
   useEffect(() => {
     const flush = cardSnapshotRef;
     return () => flush.current();
@@ -739,8 +739,17 @@ function MonitorPanelContent({
   };
   const selectedIdsRef = useRef(state.selectedIds);
   selectedIdsRef.current = state.selectedIds;
+  const lastSelectionCountRef = useRef(state.selectedIds.length);
   const refreshSelectionOutlineRef = useRef<() => void>(() => {});
   refreshSelectionOutlineRef.current = () => {
+    if (
+      state.playing &&
+      selectedIdsRef.current.length === 0 &&
+      lastSelectionCountRef.current === 0
+    ) {
+      return;
+    }
+    lastSelectionCountRef.current = selectedIdsRef.current.length;
     const elements = readMonitorElementsRef.current();
     monitorElementsRef.current = elements;
     const targets = readTransformTargetsRef.current();

@@ -1,6 +1,6 @@
 import { WindowControls } from './WindowControls.js';
 import './designer-ui-polish.css';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import {
   listCatalogProjects,
@@ -113,7 +113,7 @@ export function ProjectLibrary({
   readonly onRestore: (entry: ProjectCatalogEntry) => void | Promise<void>;
   readonly onPurge: (entry: ProjectCatalogEntry) => void | Promise<void>;
 }) {
-  const [, setTick] = useState(0);
+  const [catalogRevision, setTick] = useState(0);
   const lifecycleMutationEpoch = useRef(0);
   const pendingLifecycleProjects = useRef(new Set<string>());
   const [lifecycleRefreshCycle, setLifecycleRefreshCycle] = useState(0);
@@ -145,23 +145,33 @@ export function ProjectLibrary({
     void (async () => {
       let changed = false;
       const entries = [...listCatalogProjects(storage), ...listTrashedCatalogProjects(storage)];
-      for (const entry of entries) {
-        if (!isProjectHeadProjectId(entry.id) || pendingLifecycleProjects.current.has(entry.id))
-          continue;
-        const state = await readDesktopProjectLifecycle(bridge, entry.id);
-        if (!active || lifecycleMutationEpoch.current !== epoch) return;
-        // Another row may have completed and triggered this pass while this
-        // project still has an in-flight operation based on an older snapshot.
-        if (pendingLifecycleProjects.current.has(entry.id)) continue;
-        if (state.kind !== 'found') continue;
-        if (state.state === 'trashed' && entry.trashedAt === undefined) {
-          trashCatalogProject(storage, entry.id);
-          changed = true;
-        } else if (state.state === 'active' && entry.trashedAt !== undefined) {
-          restoreCatalogProject(storage, entry.id);
-          changed = true;
-        }
-      }
+      const candidates = entries.filter(
+        (entry) =>
+          isProjectHeadProjectId(entry.id) && !pendingLifecycleProjects.current.has(entry.id),
+      );
+      const concurrency = Math.min(8, candidates.length);
+      let nextIndex = 0;
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (nextIndex < candidates.length) {
+            const entry = candidates[nextIndex++]!;
+            if (!active || lifecycleMutationEpoch.current !== epoch) return;
+            const state = await readDesktopProjectLifecycle(bridge, entry.id);
+            if (!active || lifecycleMutationEpoch.current !== epoch) return;
+            // Another row may have completed and triggered this pass while this
+            // project still has an in-flight operation based on an older snapshot.
+            if (pendingLifecycleProjects.current.has(entry.id)) continue;
+            if (state.kind !== 'found') continue;
+            if (state.state === 'trashed' && entry.trashedAt === undefined) {
+              trashCatalogProject(storage, entry.id);
+              changed = true;
+            } else if (state.state === 'active' && entry.trashedAt !== undefined) {
+              restoreCatalogProject(storage, entry.id);
+              changed = true;
+            }
+          }
+        }),
+      );
       if (active && changed) setTick((tick) => tick + 1);
     })();
     return () => {
@@ -195,8 +205,17 @@ export function ProjectLibrary({
   const [highlightProjectId, setHighlightProjectId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRefs = useRef(new Map<string, HTMLButtonElement>());
-  const activeProjects = listCatalogProjects(storage);
-  const trashedProjects = listTrashedCatalogProjects(storage);
+  const activeProjects = useMemo(
+    () => listCatalogProjects(storage),
+    // catalogRevision invalidates localStorage reads after every catalog mutation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storage, catalogRevision],
+  );
+  const trashedProjects = useMemo(
+    () => listTrashedCatalogProjects(storage),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storage, catalogRevision],
+  );
   const trashedCount = trashedProjects.length;
   const projectCount = activeProjects.length;
   const projects = (showTrash ? trashedProjects : activeProjects)

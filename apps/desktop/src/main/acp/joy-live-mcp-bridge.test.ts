@@ -629,6 +629,110 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(closedPayload.data['code']).toBe('PROJECT_SESSION_CLOSED');
   });
 
+  it('recovers Conflict to Writable on joy_project_inspect without promoting Observed windows, and aborts on HTTP disconnect', async () => {
+    const coordinator = createDesktopSkillCoordinator();
+    const win = createMockWindow();
+    coordinator.bindWindow({
+      windowId: 202,
+      title: 'JOY Media — Observed',
+      projectId: 'proj-obs-1',
+      workspaceState: 'Observed',
+      browserWindow: win,
+    });
+    let observedAbort = false;
+    let signalSeen!: () => void;
+    const started = new Promise<void>((resolveStarted) => {
+      signalSeen = resolveStarted;
+    });
+    const rpc: LiveEditorRpcAdapter = {
+      inspectProject: vi.fn(async (_args, signal) => {
+        if (signal.aborted) observedAbort = true;
+        return { ok: true, projectId: 'proj-obs-1', revision: 'rev-obs-1' };
+      }),
+      discoverTargets: vi.fn(async () => ({ projectId: 'proj-obs-1', clips: [] })),
+      applyEdit: vi.fn(async () => ({ ok: true, revision: 'rev-obs-2' })),
+      undoEdit: vi.fn(async () => ({ ok: true, revision: 'rev-obs-1' })),
+      writeHtmlScene: vi.fn(
+        async (_args, signal) =>
+          new Promise<Record<string, unknown>>((_resolve, reject) => {
+            signalSeen();
+            signal.addEventListener('abort', () => {
+              observedAbort = true;
+              reject(new Error('client disconnected'));
+            });
+          }),
+      ),
+      submitApprovedPersonalGeneration: vi.fn(async (req) => ({
+        ok: true,
+        durableJobId: req.durableJobId,
+        phase: 'queued',
+      })),
+    };
+    const bridge = await startJoyLiveMcpBridge({
+      coordinator,
+      rpc,
+      writeApprovalPolicy: 'staged-proposal',
+    });
+    bridges.push(bridge);
+    bridge.setProposalApprovalHandler(
+      (_proposal, approvalSignal) =>
+        new Promise((resolveVerdict) => {
+          signalSeen();
+          approvalSignal.addEventListener('abort', () => {
+            observedAbort = true;
+            resolveVerdict('deferred');
+          });
+        }),
+    );
+
+    // Observed (read-only) window must NEVER be promoted to Writable by joy_project_inspect.
+    const obsInspect = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 40,
+      method: 'tools/call',
+      params: { name: 'joy_project_inspect', arguments: {} },
+    });
+    expect(parseToolPayload(obsInspect.json).isError).toBe(false);
+    expect(coordinator.getWindowBinding(202)?.workspaceState).toBe('Observed');
+
+    // Wrong expectedProjectId must not recover Conflict -> Writable.
+    coordinator.setWorkspaceState(202, 'Conflict');
+    expect(coordinator.recoverConflictToWritable(202, 'wrong-project')).toBe(false);
+    expect(coordinator.getWindowBinding(202)?.workspaceState).toBe('Conflict');
+
+    // Matching joy_project_inspect recovers Conflict -> Writable.
+    const conflictInspect = await rpcCall(bridge, {
+      jsonrpc: '2.0',
+      id: 41,
+      method: 'tools/call',
+      params: { name: 'joy_project_inspect', arguments: {} },
+    });
+    expect(parseToolPayload(conflictInspect.json).isError).toBe(false);
+    expect(coordinator.getWindowBinding(202)?.workspaceState).toBe('Writable');
+
+    // HTTP client disconnect mid-request aborts via res.on('close') even though req body already ended.
+    const ac = new AbortController();
+    const fetchPromise = fetch(bridge.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bridge.token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 42,
+        method: 'tools/call',
+        params: { name: 'joy_scene_write_html', arguments: { sceneId: 's1', html: '<div/>' } },
+      }),
+      signal: ac.signal,
+    }).catch(() => undefined);
+    await started;
+    ac.abort();
+    await fetchPromise;
+    await new Promise((r) => setTimeout(r, 40));
+    expect(observedAbort).toBe(true);
+  });
+
   it('re-binds coordinator after initial loadURL did-start-loading/did-finish-load and enriches inspectProject from project head (BUG-13)', async () => {
     const coordinator = createDesktopSkillCoordinator();
     const win = createMockWindow() as ReturnType<typeof createMockWindow> & {

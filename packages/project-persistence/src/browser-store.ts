@@ -21,6 +21,14 @@ interface BrowserDatabase<P, T> {
 
 /** One localStorage key per project domain; writes replace one complete JSON value. */
 export class BrowserProjectStore<P, T> implements ProjectStore<P, T> {
+  private cache:
+    | {
+        readonly raw: string;
+        readonly database: BrowserDatabase<P, T>;
+        readonly validatedProjects: Set<string>;
+      }
+    | undefined;
+
   constructor(
     private readonly storage: BrowserKeyValueStore,
     private readonly storageKey: string,
@@ -30,12 +38,20 @@ export class BrowserProjectStore<P, T> implements ProjectStore<P, T> {
   writeSnapshot(projectId: string, snapshot: StoredSnapshot<P>, retainSnapshots?: number): void {
     const database = this.read(projectId);
     const project = database.projects[projectId] ?? { snapshots: [], transactions: [] };
+    const nextSnapshots = retainNewestSnapshots(project.snapshots, snapshot, retainSnapshots);
+    const oldestRetainedRevision = nextSnapshots.reduce(
+      (min, entry) => Math.min(min, entry.revision),
+      snapshot.revision,
+    );
+    const nextTransactions = project.transactions.filter(
+      (entry) => entry.revision > oldestRetainedRevision,
+    );
     this.write({
       projects: {
         ...database.projects,
         [projectId]: {
-          ...project,
-          snapshots: retainNewestSnapshots(project.snapshots, snapshot, retainSnapshots),
+          snapshots: nextSnapshots,
+          transactions: nextTransactions,
         },
       },
     });
@@ -83,33 +99,53 @@ export class BrowserProjectStore<P, T> implements ProjectStore<P, T> {
         `project database "${this.storageKey}" could not be read`,
       );
     }
-    if (serialized === null) return { projects: {} };
+    if (serialized === null) {
+      this.cache = undefined;
+      return { projects: {} };
+    }
+    if (this.cache !== undefined && this.cache.raw === serialized) {
+      if (projectId !== undefined && !this.cache.validatedProjects.has(projectId)) {
+        this.validateProjectRecord(this.cache.database, projectId);
+        this.cache.validatedProjects.add(projectId);
+      }
+      return this.cache.database;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(serialized);
     } catch {
+      this.cache = undefined;
       if (!this.rejectCorruptDatabase) return { projects: {} };
       throw this.databaseCorrupt(`is corrupt: it contains invalid JSON`);
     }
     if (!isRecord(parsed) || !isRecord(parsed.projects)) {
+      this.cache = undefined;
       if (!this.rejectCorruptDatabase) return { projects: {} };
       throw this.databaseCorrupt(`is corrupt: it has an invalid project map`);
     }
+    const database = parsed as unknown as BrowserDatabase<P, T>;
+    const validatedProjects = new Set<string>();
     if (projectId !== undefined) {
-      const project = parsed.projects[projectId];
-      if (
-        project !== undefined &&
-        (!isRecord(project) ||
-          !Array.isArray(project.snapshots) ||
-          !project.snapshots.every(isStoredSnapshotRecord) ||
-          !Array.isArray(project.transactions) ||
-          !project.transactions.every(isStoredTransactionRecord))
-      ) {
-        if (!this.rejectCorruptDatabase) return parsed as unknown as BrowserDatabase<P, T>;
-        throw this.databaseCorrupt(`is corrupt: it has an invalid record for "${projectId}"`);
-      }
+      this.validateProjectRecord(database, projectId);
+      validatedProjects.add(projectId);
     }
-    return parsed as unknown as BrowserDatabase<P, T>;
+    this.cache = { raw: serialized, database, validatedProjects };
+    return database;
+  }
+
+  private validateProjectRecord(database: BrowserDatabase<P, T>, projectId: string): void {
+    const project = (database.projects as Record<string, unknown>)[projectId];
+    if (
+      project !== undefined &&
+      (!isRecord(project) ||
+        !Array.isArray(project.snapshots) ||
+        !project.snapshots.every(isStoredSnapshotRecord) ||
+        !Array.isArray(project.transactions) ||
+        !project.transactions.every(isStoredTransactionRecord))
+    ) {
+      if (!this.rejectCorruptDatabase) return;
+      throw this.databaseCorrupt(`is corrupt: it has an invalid record for "${projectId}"`);
+    }
   }
 
   private databaseCorrupt(reason: string): PersistenceError {
@@ -120,7 +156,13 @@ export class BrowserProjectStore<P, T> implements ProjectStore<P, T> {
   }
 
   private write(database: BrowserDatabase<P, T>): void {
-    this.storage.setItem(this.storageKey, JSON.stringify(database));
+    const serialized = JSON.stringify(database);
+    this.storage.setItem(this.storageKey, serialized);
+    this.cache = {
+      raw: serialized,
+      database,
+      validatedProjects: new Set(Object.keys(database.projects)),
+    };
   }
 }
 

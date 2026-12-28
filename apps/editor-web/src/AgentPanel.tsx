@@ -6577,6 +6577,7 @@ export function AgentPanel({
         let runDispatched = false;
         let runOutcome: 'succeeded' | 'failed' | 'cancelled' = 'succeeded';
         let publicRun: ReturnType<typeof createJoyCodePublicRun> | undefined;
+        let cancelByokStreamRaf: (() => void) | undefined;
         setLastRunPublicUsage(undefined);
         setLastPolicyErrorCode(undefined);
         setLastCancelAck(undefined);
@@ -7303,6 +7304,49 @@ export function AgentPanel({
             allowLocalVisualTools && localVisualAdapter?.getLocalVisualTarget !== undefined
               ? await localVisualAdapter.getLocalVisualTarget()
               : undefined;
+          let byokStreamRafId: number | undefined;
+          let pendingByokUsage: JoyAgentPublicUsage | undefined;
+          let pendingByokReset = false;
+          let pendingByokText = '';
+          const flushByokStream = () => {
+            byokStreamRafId = undefined;
+            if (
+              activeModelRunIdRef.current !== runId ||
+              !isCurrentGenerationScope(runScope) ||
+              activeRevocationGuardRef.current?.isRevoked() === true
+            ) {
+              pendingByokUsage = undefined;
+              pendingByokReset = false;
+              pendingByokText = '';
+              return;
+            }
+            const nextUsage = pendingByokUsage;
+            const nextReset = pendingByokReset;
+            const nextText = pendingByokText;
+            pendingByokUsage = undefined;
+            pendingByokReset = false;
+            pendingByokText = '';
+            if (nextUsage !== undefined) setLastRunPublicUsage(nextUsage);
+            if (!nextReset && nextText === '') return;
+            setReplyPreview((current) => ({
+              runId,
+              threadId,
+              scope: runScope,
+              text: ((nextReset || current?.runId !== runId ? '' : current.text) + nextText).slice(
+                0,
+                4096,
+              ),
+            }));
+          };
+          cancelByokStreamRaf = () => {
+            if (byokStreamRafId !== undefined && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(byokStreamRafId);
+            }
+            byokStreamRafId = undefined;
+            pendingByokUsage = undefined;
+            pendingByokReset = false;
+            pendingByokText = '';
+          };
           const runIterator = joyAgentEngineClient.startRun(
             {
               runId,
@@ -7344,20 +7388,28 @@ export function AgentPanel({
                           return;
                         publicRun?.receive(events);
                         const streamUsage = publicRun?.getUsage();
-                        if (streamUsage !== undefined) setLastRunPublicUsage(streamUsage);
+                        if (streamUsage !== undefined) pendingByokUsage = streamUsage;
                         const reset = events.some((event) => event.type === 'accepted');
                         const text = events
                           .flatMap((event) => (event.type === 'part' ? [event.text] : []))
                           .join('');
-                        if (!reset && text === '') return;
-                        setReplyPreview((current) => ({
-                          runId,
-                          threadId,
-                          scope: runScope,
-                          text: (
-                            (reset || current?.runId !== runId ? '' : current.text) + text
-                          ).slice(0, 4096),
-                        }));
+                        if (reset) {
+                          pendingByokReset = true;
+                          pendingByokText = text;
+                        } else if (text !== '') {
+                          pendingByokText += text;
+                        }
+                        if (
+                          pendingByokUsage === undefined &&
+                          !pendingByokReset &&
+                          pendingByokText === ''
+                        )
+                          return;
+                        if (typeof requestAnimationFrame !== 'function') {
+                          flushByokStream();
+                        } else if (byokStreamRafId === undefined) {
+                          byokStreamRafId = requestAnimationFrame(flushByokStream);
+                        }
                       },
                     },
                   }
@@ -7794,6 +7846,7 @@ export function AgentPanel({
           );
           setAgentPhase('failed');
         } finally {
+          cancelByokStreamRaf?.();
           publicRun?.finish(
             runOutcome === 'succeeded' ? 'interrupted' : runOutcome,
             new Date().toISOString(),

@@ -1,6 +1,7 @@
-import type { ScopePixels } from './ColorPanel.js';
+import type { ScopePixels } from './color-scopes.js';
 import type { PixelWindow, UngradedPixelReader, WindowPixels } from './color-eyedropper.js';
 
+export type { ScopePixels };
 export type MonitorPixelReader = () => ScopePixels | undefined | Promise<ScopePixels | undefined>;
 
 let reader: MonitorPixelReader | undefined;

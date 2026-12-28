@@ -328,10 +328,9 @@ function isPresetReadyOnDisk(
     } catch {
       continue;
     }
-    if (
-      isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'conds.pt')) ||
-      isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'reference_24k.wav'))
-    ) {
+    // Align readiness with synthesize_chatterbox.py: local synthesis requires a reference WAV
+    // (Persian requires it explicitly and standard English ChatterboxTTS has no preset load_conds).
+    if (isConfinedNonEmptyRegularFile(presetsRealPath, resolve(voiceDir, 'reference_24k.wav'))) {
       return true;
     }
   }

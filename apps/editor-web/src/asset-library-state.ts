@@ -12,11 +12,34 @@ export interface AssetLibrarySource {
   readonly witness?: string;
 }
 
+const ASSET_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const SEARCH_TEXT_CACHE = new WeakMap<BrowserAsset, string>();
+const ITEM_KEY_CACHE = new WeakMap<AssetLibraryItem, string>();
+
 export interface AssetLibraryItem {
   readonly asset: BrowserAsset;
   readonly derivatives: readonly BrowserDerivative[];
   /** Absent for an optimistic import whose catalog has not been read yet. */
   readonly source?: AssetLibrarySource;
+}
+
+function computeAssetSearchText(asset: BrowserAsset): string {
+  const tags = (asset.tags ?? []).join(' ');
+  return `${asset.displayName ?? ''} ${asset.sortName ?? ''} ${asset.id} ${asset.kind} ${asset.descriptor.mimeType} ${tags}`
+    .normalize('NFC')
+    .toLocaleLowerCase();
+}
+
+function getAssetSearchText(asset: BrowserAsset): string {
+  const cached = SEARCH_TEXT_CACHE.get(asset);
+  if (cached !== undefined) return cached;
+  const computed = computeAssetSearchText(asset);
+  SEARCH_TEXT_CACHE.set(asset, computed);
+  return computed;
+}
+
+function computeAssetItemKey(source: AssetLibrarySource | undefined, assetId: string): string {
+  return JSON.stringify([source?.root ?? null, assetId]);
 }
 
 export function indexAssetLibraryCatalogs(
@@ -36,12 +59,21 @@ export function indexAssetLibraryCatalogs(
     }
   }
   return catalogs.flatMap(({ source, assets }) =>
-    assets.map((asset) => ({ asset, derivatives: [], source })),
+    assets.map((asset) => {
+      const item: AssetLibraryItem = { asset, derivatives: [], source };
+      SEARCH_TEXT_CACHE.set(asset, computeAssetSearchText(asset));
+      ITEM_KEY_CACHE.set(item, computeAssetItemKey(source, asset.id));
+      return item;
+    }),
   );
 }
 
 export function assetLibraryItemKey(item: AssetLibraryItem): string {
-  return JSON.stringify([item.source?.root ?? null, item.asset.id]);
+  const cached = ITEM_KEY_CACHE.get(item);
+  if (cached !== undefined) return cached;
+  const key = computeAssetItemKey(item.source, item.asset.id);
+  ITEM_KEY_CACHE.set(item, key);
+  return key;
 }
 
 export function importedAssetRevealState(asset: BrowserAsset): {
@@ -184,7 +216,7 @@ export function assetCollectionsForCategory(
         (rightIndex === -1 ? Number.MAX_SAFE_INTEGER : rightIndex)
       );
     }
-    return assetCollectionLabel(left).localeCompare(assetCollectionLabel(right));
+    return ASSET_COLLATOR.compare(assetCollectionLabel(left), assetCollectionLabel(right));
   });
 
   return [
@@ -251,13 +283,9 @@ export function filterAssetLibrary(
   return [...items]
     .filter(({ asset }) => category === 'all' || asset.kind === category)
     .filter(({ asset }) => collection === 'browse' || assetCollectionId(asset) === collection)
-    .filter(({ asset }) => {
+    .filter((item) => {
       if (searchTerms.length === 0) return true;
-      const tags = (asset.tags ?? []).join(' ');
-      const searchable =
-        `${asset.displayName ?? ''} ${asset.sortName ?? ''} ${asset.id} ${asset.kind} ${asset.descriptor.mimeType} ${tags}`
-          .normalize('NFC')
-          .toLocaleLowerCase();
+      const searchable = getAssetSearchText(item.asset);
       return searchTerms.every((term) => searchable.includes(term));
     })
     .filter(({ derivatives }) => {
@@ -269,19 +297,19 @@ export function filterAssetLibrary(
       if (sort === 'name') {
         const leftName = left.asset.sortName ?? left.asset.displayName ?? left.asset.id ?? '';
         const rightName = right.asset.sortName ?? right.asset.displayName ?? right.asset.id ?? '';
-        return leftName.localeCompare(rightName);
+        return ASSET_COLLATOR.compare(leftName, rightName);
       }
       if (sort === 'size') return right.asset.bytes - left.asset.bytes;
       if (sort === 'tags') {
         const leftTags = (left.asset.tags ?? []).join(',');
         const rightTags = (right.asset.tags ?? []).join(',');
-        const byTags = leftTags.localeCompare(rightTags);
+        const byTags = ASSET_COLLATOR.compare(leftTags, rightTags);
         if (byTags !== 0) return byTags;
         const leftDisplayName =
           left.asset.displayName ?? left.asset.sortName ?? left.asset.id ?? '';
         const rightDisplayName =
           right.asset.displayName ?? right.asset.sortName ?? right.asset.id ?? '';
-        return leftDisplayName.localeCompare(rightDisplayName);
+        return ASSET_COLLATOR.compare(leftDisplayName, rightDisplayName);
       }
       return right.asset.createdAt - left.asset.createdAt;
     });

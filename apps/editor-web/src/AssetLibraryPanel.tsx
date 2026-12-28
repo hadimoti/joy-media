@@ -132,7 +132,6 @@ import {
 } from './missing-library-media-cache.js';
 import { ASSET_CATEGORY_ICONS } from './asset-library-icons.js';
 import { renderCategoryRailIcon } from './asset-category-rail-icons.js';
-import { request3dModelThumbnail } from './three-d-thumbnail-renderer.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
@@ -151,7 +150,7 @@ import {
   type UiPreferenceStorage,
 } from './ui-preferences.js';
 
-if (typeof window !== 'undefined') {
+if (import.meta.env.DEV && typeof window !== 'undefined') {
   (
     window as unknown as {
       __joyCreateQualification?: {
@@ -428,6 +427,8 @@ export function AssetLibraryPanel({
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [models3d, setModels3d] = useState<readonly Library3dModelItem[]>([]);
+  const models3dLoadedRef = useRef(false);
+  const models3dSeqRef = useRef(0);
   const [category3d, setCategory3d] = useState<string>('all');
   const [mediaCollection, setMediaCollection] = useState<AssetCollectionId>('browse');
   const [page3d, setPage3d] = useState<number>(1);
@@ -441,6 +442,8 @@ export function AssetLibraryPanel({
       ? scopeKind
       : 'image';
   });
+  const categoryRef = useRef<ConcreteAssetCategory>(category);
+  categoryRef.current = category;
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [sort, setSort] = useState<AssetSort>(
@@ -556,6 +559,31 @@ export function AssetLibraryPanel({
     };
   }, [cancelCloudSearch, projectId]);
 
+  const load3dIndex = useCallback(async () => {
+    const seq = ++models3dSeqRef.current;
+    if (!isDesktopHost()) {
+      models3dLoadedRef.current = false;
+      setModels3d([]);
+      return;
+    }
+    try {
+      const index3d = await getDesktopAssetLibrary3dIndex().catch(() => undefined);
+      if (seq !== models3dSeqRef.current) return;
+      const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
+      const root3d = safeIndex3d.libraryRoot;
+      models3dLoadedRef.current = true;
+      setModels3d(
+        safeIndex3d.models.map((entry) =>
+          root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
+        ),
+      );
+    } catch {
+      if (seq !== models3dSeqRef.current) return;
+      models3dLoadedRef.current = true;
+      setModels3d([]);
+    }
+  }, []);
+
   const refresh = useCallback(
     async (retryMedia = false) => {
       libraryAudioAudition.stop(auditionOwner);
@@ -568,6 +596,8 @@ export function AssetLibraryPanel({
       if (!isDesktopHost()) {
         selectionContextRef.current = undefined;
         activeCatalogSnapshotRef.current = undefined;
+        models3dLoadedRef.current = false;
+        models3dSeqRef.current += 1;
         setSelectedAssetKeys(new Set());
         setModels3d([]);
         setCatalogView({ context: undefined, items: [], generation: requestId });
@@ -575,20 +605,29 @@ export function AssetLibraryPanel({
         return;
       }
       try {
+        const shouldFetch3d = categoryRef.current === '3d';
+        if (!shouldFetch3d) {
+          models3dLoadedRef.current = false;
+          models3dSeqRef.current += 1;
+        }
         const [catalog, librarySettings, index3d] = await Promise.all([
           getDesktopAssetLibraryCatalog(),
           getDesktopAssetLibrarySettings().catch(() => undefined),
-          getDesktopAssetLibrary3dIndex().catch(() => undefined),
+          shouldFetch3d ? getDesktopAssetLibrary3dIndex().catch(() => undefined) : undefined,
         ]);
         const assets = catalog.assets as readonly BrowserAsset[];
         if (requestId !== refreshSeqRef.current) return;
-        const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
-        const root3d = safeIndex3d.libraryRoot;
-        setModels3d(
-          safeIndex3d.models.map((entry) =>
-            root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
-          ),
-        );
+        if (shouldFetch3d) {
+          const safeIndex3d = normalizeDesktop3dModelIndex(index3d);
+          const root3d = safeIndex3d.libraryRoot;
+          models3dLoadedRef.current = true;
+          models3dSeqRef.current += 1;
+          setModels3d(
+            safeIndex3d.models.map((entry) =>
+              root3d !== undefined ? { ...entry, libraryRoot: root3d } : entry,
+            ),
+          );
+        }
         const catalogRoot =
           typeof catalog.libraryRoot === 'string' && catalog.libraryRoot.trim().length > 0
             ? catalog.libraryRoot
@@ -723,49 +762,93 @@ export function AssetLibraryPanel({
         // The empty library shows its drop zone, which is the one way in. The
         // import drawer does not open on its own: one empty state, one message.
 
-        void Promise.all(
-          indexedItems.map(async (item) => {
-            const key = assetLibraryItemKey(item);
-            try {
-              return [
-                key,
-                await client.derivatives(item.asset.projectId || projectId, item.asset.id),
-              ] as const;
-            } catch {
-              return [key, [] as readonly BrowserDerivative[]] as const;
-            }
-          }),
-        ).then((derivatives) => {
-          if (requestId !== refreshSeqRef.current) return;
-          const byItemKey = new Map(derivatives);
-          setCatalogView((current) => {
-            if (requestId !== refreshSeqRef.current) return current;
-            const nextItems = current.items.map((item) => ({
-              ...item,
-              derivatives: byItemKey.get(assetLibraryItemKey(item)) ?? item.derivatives,
-            }));
-            if (activeCatalogSnapshotRef.current?.catalogGeneration === requestId) {
-              activeCatalogSnapshotRef.current = buildAssetCatalogSnapshot({
-                projectId,
-                projectGeneration: activeCatalogSnapshotRef.current.projectGeneration,
-                catalogGeneration: requestId,
-                primaryRoot: activeCatalogSnapshotRef.current.primaryRoot,
-                primaryWitness: activeCatalogSnapshotRef.current.primaryWitness,
-                items: nextItems,
+        // Query active derivative jobs once in O(K) instead of fanning out one
+        // promise per catalog asset across 37k+ library entries.
+        if (indexedItems.length > 0) {
+          const projectIds = new Set<string>();
+          for (const item of indexedItems) {
+            projectIds.add(item.asset.projectId || projectId);
+          }
+          void Promise.all([...projectIds].map((pid) => client.jobs(pid).catch(() => []))).then(
+            async (jobLists) => {
+              if (requestId !== refreshSeqRef.current) return;
+              const activeKeys = new Set<string>();
+              for (const list of jobLists) {
+                for (const job of list) {
+                  if (job.state === 'completed' && job.derivative !== undefined && job.assetId) {
+                    activeKeys.add(`${job.projectId}\0${job.assetId}`);
+                  }
+                }
+              }
+              if (activeKeys.size === 0) return;
+              const targets = indexedItems.filter((item) =>
+                activeKeys.has(`${item.asset.projectId || projectId}\0${item.asset.id}`),
+              );
+              if (targets.length === 0) return;
+              const derivatives = await Promise.all(
+                targets.map(async (item) => {
+                  const key = assetLibraryItemKey(item);
+                  try {
+                    return [
+                      key,
+                      await client.derivatives(item.asset.projectId || projectId, item.asset.id),
+                    ] as const;
+                  } catch {
+                    return [key, [] as readonly BrowserDerivative[]] as const;
+                  }
+                }),
+              );
+              if (requestId !== refreshSeqRef.current) return;
+              const byItemKey = new Map(derivatives);
+              setCatalogView((current) => {
+                if (requestId !== refreshSeqRef.current) return current;
+                let changed = false;
+                const nextItems = current.items.map((item) => {
+                  const nextDerivatives = byItemKey.get(assetLibraryItemKey(item));
+                  if (nextDerivatives === undefined) return item;
+                  const prev = item.derivatives;
+                  const same =
+                    prev.length === nextDerivatives.length &&
+                    prev.every((entry, idx) => {
+                      const other = nextDerivatives[idx];
+                      return (
+                        other !== undefined &&
+                        entry.id === other.id &&
+                        entry.availability === other.availability &&
+                        entry.verifiedAt === other.verifiedAt
+                      );
+                    });
+                  if (same) return item;
+                  changed = true;
+                  return { ...item, derivatives: nextDerivatives };
+                });
+                if (!changed) return current;
+                if (activeCatalogSnapshotRef.current?.catalogGeneration === requestId) {
+                  activeCatalogSnapshotRef.current = buildAssetCatalogSnapshot({
+                    projectId,
+                    projectGeneration: activeCatalogSnapshotRef.current.projectGeneration,
+                    catalogGeneration: requestId,
+                    primaryRoot: activeCatalogSnapshotRef.current.primaryRoot,
+                    primaryWitness: activeCatalogSnapshotRef.current.primaryWitness,
+                    items: nextItems,
+                  });
+                }
+                return {
+                  ...current,
+                  items: nextItems,
+                };
               });
-            }
-            return {
-              ...current,
-              items: nextItems,
-            };
-          });
-        });
+            },
+          );
+        }
       } catch (error) {
         if (requestId !== refreshSeqRef.current) return;
         const detail = message(error);
         activeCatalogContextRef.current = undefined;
         activeCatalogSnapshotRef.current = undefined;
         selectionContextRef.current = undefined;
+        models3dLoadedRef.current = false;
+        models3dSeqRef.current += 1;
         setSelectedAssetKeys(new Set());
         setModels3d([]);
         setCatalogView({ context: undefined, items: [], generation: requestId });
@@ -778,6 +861,11 @@ export function AssetLibraryPanel({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => {
+    if (category === '3d' && !models3dLoadedRef.current && isDesktopHost()) {
+      void load3dIndex();
+    }
+  }, [category, load3dIndex]);
   // A drop on the timeline adds files to the catalog outside this panel. The editor announces it on
   // the window, so the panel reloads without depending on props (defect 206).
   useEffect(() => {
@@ -2438,11 +2526,19 @@ export function AssetLibraryPanel({
   const allMatchingSelected =
     matchingSelectableKeys.length > 0 &&
     matchingSelectableKeys.every((key) => selectedAssetKeys.has(key));
-  const selectedCount = visible.filter(
-    (item) =>
-      (item.source?.root === undefined || item.source.root === libraryRoot) &&
-      selectedAssetKeys.has(assetLibraryItemKey(item)),
-  ).length;
+  const selectedCount = useMemo(() => {
+    if (selectedAssetKeys.size === 0) return 0;
+    let count = 0;
+    for (const item of visible) {
+      if (
+        (item.source?.root === undefined || item.source.root === libraryRoot) &&
+        selectedAssetKeys.has(assetLibraryItemKey(item))
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [libraryRoot, selectedAssetKeys, visible]);
   const outsideResultsCount = selectedAssetKeys.size - selectedCount;
 
   const categories3d = useMemo(() => {
@@ -2504,21 +2600,29 @@ export function AssetLibraryPanel({
 
   // The top level is intentionally media-specific. Collections below it are
   // driven by category-* tags, so future videos and audio inherit the same UI.
-  const categoryTabs: readonly PanelTabSpec[] = categories.map((entry) => {
-    const count =
-      entry.id === '3d'
-        ? models3d.length
-        : sourceItems.filter(({ asset }) => asset.kind === entry.id).length;
-    return {
-      id: entry.id,
-      label: entry.label,
-      count,
-      countLabel: formatCompactTabCount(count),
-      icon: ASSET_CATEGORY_ICONS[entry.id],
-      ariaLabel: `${entry.label}, ${count} ${count === 1 ? 'asset' : 'assets'}`,
-      tooltip: `${entry.label}: ${count} ${count === 1 ? 'asset' : 'assets'}`,
+  const categoryTabs: readonly PanelTabSpec[] = useMemo(() => {
+    const counts: Record<ConcreteAssetCategory, number> = {
+      image: 0,
+      video: 0,
+      audio: 0,
+      '3d': models3d.length,
     };
-  });
+    for (const { asset } of sourceItems) {
+      counts[asset.kind] += 1;
+    }
+    return categories.map((entry) => {
+      const count = counts[entry.id];
+      return {
+        id: entry.id,
+        label: entry.label,
+        count,
+        countLabel: formatCompactTabCount(count),
+        icon: ASSET_CATEGORY_ICONS[entry.id],
+        ariaLabel: `${entry.label}, ${count} ${count === 1 ? 'asset' : 'assets'}`,
+        tooltip: `${entry.label}: ${count} ${count === 1 ? 'asset' : 'assets'}`,
+      };
+    });
+  }, [models3d.length, sourceItems]);
 
   return (
     <PanelShell
@@ -3839,9 +3943,12 @@ function Asset3dModelCard({
     const trigger = () => {
       if (requested || cancelled) return;
       requested = true;
-      void request3dModelThumbnail(model).then((url) => {
-        if (!cancelled && url !== null) setThumbUrl(url);
-      });
+      void import('./three-d-thumbnail-renderer.js')
+        .then(({ request3dModelThumbnail }) => request3dModelThumbnail(model))
+        .then((url) => {
+          if (!cancelled && url !== null) setThumbUrl(url);
+        })
+        .catch(() => undefined);
     };
 
     if (typeof IntersectionObserver === 'undefined') {

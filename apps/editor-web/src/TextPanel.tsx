@@ -1,5 +1,5 @@
 import { editableSeedScene, seedSceneText, updateSeedSceneText } from './seed-scene-text.js';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   JoyProjectV1,
   TextDocumentV1,
@@ -24,6 +24,55 @@ import { resolveObjectIdForSelection } from './sticker-bindings.js';
 import { TEXT_TEMPLATES, type TextTemplateV1 } from './text-template-catalog.js';
 import { insertTextTemplate } from './text-template-transaction.js';
 import type { EditorSession } from './editor-session.js';
+
+function TextRangeRow({
+  label,
+  value,
+  formatValue,
+  min,
+  max,
+  step,
+  onCommit,
+}: {
+  readonly label: string;
+  readonly value: number;
+  readonly formatValue: (v: number) => string;
+  readonly min: number;
+  readonly max: number;
+  readonly step?: number | undefined;
+  readonly onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const draftRef = useRef<number | null>(null);
+  const displayed = draft ?? value;
+  const commit = () => {
+    const pending = draftRef.current;
+    if (pending === null) return;
+    draftRef.current = null;
+    setDraft(null);
+    onCommit(pending);
+  };
+  return (
+    <PropertyRow label={label} value={formatValue(displayed)}>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        {...(step !== undefined ? { step } : {})}
+        value={displayed}
+        onChange={(event) => {
+          const next = event.currentTarget.valueAsNumber;
+          draftRef.current = next;
+          setDraft(next);
+        }}
+        onPointerUp={commit}
+        onPointerCancel={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+      />
+    </PropertyRow>
+  );
+}
 
 type TextTab = 'templates' | 'edit';
 type TextCategory = 'All' | TextTemplateV1['category'];
@@ -737,7 +786,11 @@ export function TextEditor({
                 {selectedRun.run.style?.italic ? 'Span italic: On' : 'Italic span'}
               </button>
             </div>
-            <div className="text-highlight-actions" role="group" aria-label="Selected span gradient">
+            <div
+              className="text-highlight-actions"
+              role="group"
+              aria-label="Selected span gradient"
+            >
               {SPAN_GRADIENT_PRESETS.map((preset) => {
                 const isActive =
                   selectedRun.run.style?.fill?.kind === 'linear-gradient' &&
@@ -813,25 +866,23 @@ export function TextEditor({
             />
           </label>
         )}
-        <PropertyRow label="Size" value={`${Math.round(style.fontSizePx)}px`}>
-          <input
-            type="range"
-            min={24}
-            max={220}
-            value={style.fontSizePx}
-            onChange={(event) => update({ fontSizePx: event.currentTarget.valueAsNumber })}
-          />
-        </PropertyRow>
-        <PropertyRow label="Weight" value={String(style.fontWeight)}>
-          <input
-            type="range"
-            min={300}
-            max={900}
-            step={50}
-            value={style.fontWeight}
-            onChange={(event) => update({ fontWeight: event.currentTarget.valueAsNumber })}
-          />
-        </PropertyRow>
+        <TextRangeRow
+          label="Size"
+          value={style.fontSizePx}
+          formatValue={(v) => `${Math.round(v)}px`}
+          min={24}
+          max={220}
+          onCommit={(fontSizePx) => update({ fontSizePx })}
+        />
+        <TextRangeRow
+          label="Weight"
+          value={style.fontWeight}
+          formatValue={(v) => String(v)}
+          min={300}
+          max={900}
+          step={50}
+          onCommit={(fontWeight) => update({ fontWeight })}
+        />
         <label className="text-editor-row">
           <span>Align</span>
           <select
@@ -946,24 +997,23 @@ export function TextEditor({
             }
           />
         </label>
-        <PropertyRow label="Stroke width" value={`${style.stroke?.widthPx ?? 0}px`}>
-          <input
-            type="range"
-            min={0}
-            max={12}
-            step={1}
-            value={style.stroke?.widthPx ?? 0}
-            onChange={(event) =>
-              update({
-                stroke: {
-                  color: style.stroke?.color ?? '#f6c453',
-                  widthPx: event.currentTarget.valueAsNumber,
-                  opacity: 1,
-                },
-              })
-            }
-          />
-        </PropertyRow>
+        <TextRangeRow
+          label="Stroke width"
+          value={style.stroke?.widthPx ?? 0}
+          formatValue={(v) => `${v}px`}
+          min={0}
+          max={12}
+          step={1}
+          onCommit={(widthPx) =>
+            update({
+              stroke: {
+                color: style.stroke?.color ?? '#f6c453',
+                widthPx,
+                opacity: 1,
+              },
+            })
+          }
+        />
         <label className="text-color-row">
           <span>Shadow</span>
           <ColorSwatchPicker
@@ -982,25 +1032,24 @@ export function TextEditor({
             }
           />
         </label>
-        <PropertyRow label="Shadow blur" value={`${style.shadow?.blurPx ?? 0}px`}>
-          <input
-            type="range"
-            min={0}
-            max={32}
-            value={style.shadow?.blurPx ?? 0}
-            onChange={(event) =>
-              update({
-                shadow: {
-                  color: style.shadow?.color ?? '#000000',
-                  offsetX: style.shadow?.offsetX ?? 4,
-                  offsetY: style.shadow?.offsetY ?? 4,
-                  blurPx: event.currentTarget.valueAsNumber,
-                  opacity: style.shadow?.opacity ?? 0.55,
-                },
-              })
-            }
-          />
-        </PropertyRow>
+        <TextRangeRow
+          label="Shadow blur"
+          value={style.shadow?.blurPx ?? 0}
+          formatValue={(v) => `${v}px`}
+          min={0}
+          max={32}
+          onCommit={(blurPx) =>
+            update({
+              shadow: {
+                color: style.shadow?.color ?? '#000000',
+                offsetX: style.shadow?.offsetX ?? 4,
+                offsetY: style.shadow?.offsetY ?? 4,
+                blurPx,
+                opacity: style.shadow?.opacity ?? 0.55,
+              },
+            })
+          }
+        />
         <label className="text-color-row">
           <span>Glow</span>
           <ColorSwatchPicker
@@ -1017,16 +1066,15 @@ export function TextEditor({
             }
           />
         </label>
-        <PropertyRow label="Opacity" value={style.opacity.toFixed(2)}>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={style.opacity}
-            onChange={(event) => update({ opacity: event.currentTarget.valueAsNumber })}
-          />
-        </PropertyRow>
+        <TextRangeRow
+          label="Opacity"
+          value={style.opacity}
+          formatValue={(v) => v.toFixed(2)}
+          min={0}
+          max={1}
+          step={0.01}
+          onCommit={(opacity) => update({ opacity })}
+        />
         <label className="text-editor-row">
           <span>Blend</span>
           <select

@@ -4,7 +4,7 @@ import { EditorSession } from './editor-session.js';
 import {
   addEditableSceneClipWithUndo,
   mutateEditableSceneDocumentWithUndo,
-} from './three-d-render-layer.js';
+} from './scene-clip-runtime.js';
 import {
   createProjectSceneResourceResolver,
   createThreeDResourceResolver,

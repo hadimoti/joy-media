@@ -329,6 +329,7 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
   #browserWorkingSetMb = 0;
   #pool: PooledWorkerPage[] = [];
   #openingPages = 0;
+  #pageReleaseWaiters: Array<() => void> = [];
   #disposed = false;
 
   constructor(options: ParallelChromiumDriverOptions = {}) {
@@ -416,10 +417,38 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
     }
   }
 
+  #notifyPageAvailable(): void {
+    const waiters = this.#pageReleaseWaiters.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
+  #waitForPageRelease(signal?: AbortSignal): Promise<void> {
+    if (this.#disposed) {
+      return Promise.reject(new Error('ParallelChromiumSceneDriver has been disposed'));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    }
+    return new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = this.#pageReleaseWaiters.indexOf(wake);
+        if (idx >= 0) this.#pageReleaseWaiters.splice(idx, 1);
+        reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      this.#pageReleaseWaiters.push(wake);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   async #recycleBrowser(): Promise<void> {
     this.#memoryGuard?.stop();
     this.#memoryGuard = null;
     const pages = this.#pool.splice(0);
+    this.#notifyPageAvailable();
     await Promise.all(pages.map((entry) => entry.filmPage.close().catch(() => {})));
     const browser = this.#browser;
     this.#browser = null;
@@ -448,62 +477,72 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
   async #acquirePage(
     req: ParallelSceneRenderRequest,
     maxPoolSize: number,
+    signal?: AbortSignal,
   ): Promise<PooledWorkerPage> {
-    if (this.#disposed) throw new Error('ParallelChromiumSceneDriver has been disposed');
+    const cap = Math.max(1, Math.trunc(maxPoolSize));
     const key = `${req.sceneId}|${req.entryUrl}|${req.width}x${req.height}|${req.transparentBackground ? 'alpha' : 'opaque'}`;
-    const existing = this.#pool.find((entry) => !entry.busy && entry.key === key);
-    if (existing) {
-      existing.busy = true;
-      existing.lastUsedAt = Date.now();
-      return existing;
-    }
-
-    // Evict oldest idle page if we are at or above the current dynamic worker cap (including in-flight opens).
-    while (this.#pool.length + this.#openingPages >= maxPoolSize) {
-      const idle = this.#pool
-        .filter((entry) => !entry.busy)
-        .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
-      const oldest = idle[0];
-      if (!oldest) break;
-      const idx = this.#pool.indexOf(oldest);
-      if (idx >= 0) this.#pool.splice(idx, 1);
-      await oldest.filmPage.close().catch(() => {});
-    }
-
-    await this.#enforceWebGlBudget();
-
-    this.#openingPages += 1;
-    let filmPage: FilmPage;
-    try {
-      const browser = await this.#ensureBrowser();
+    while (true) {
       if (this.#disposed) throw new Error('ParallelChromiumSceneDriver has been disposed');
-      const parsed = new URL(req.entryUrl);
-      const origin = parsed.origin;
-      const entry = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
-      filmPage = await FilmPage.open(browser, origin, entry, {
-        size: { w: req.width, h: req.height },
-        transparent: req.transparentBackground,
-        black: !req.transparentBackground,
-        offline: true,
-        waitMs: this.#frameTimeoutMs,
-        readyMs: Math.max(this.#frameTimeoutMs, 15_000),
-      });
-      if (this.#disposed) {
-        await filmPage.close().catch(() => {});
-        throw new Error('ParallelChromiumSceneDriver has been disposed');
+      signal?.throwIfAborted();
+      const existing = this.#pool.find((entry) => !entry.busy && entry.key === key);
+      if (existing) {
+        existing.busy = true;
+        existing.lastUsedAt = Date.now();
+        return existing;
       }
-    } finally {
-      this.#openingPages -= 1;
-    }
 
-    const pooled: PooledWorkerPage = {
-      key,
-      filmPage,
-      busy: true,
-      lastUsedAt: Date.now(),
-    };
-    this.#pool.push(pooled);
-    return pooled;
+      if (this.#pool.length + this.#openingPages >= cap) {
+        const idle = this.#pool
+          .filter((entry) => !entry.busy)
+          .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+        const oldest = idle[0];
+        if (oldest) {
+          const idx = this.#pool.indexOf(oldest);
+          if (idx >= 0) this.#pool.splice(idx, 1);
+          await oldest.filmPage.close().catch(() => {});
+          continue;
+        }
+        await this.#waitForPageRelease(signal);
+        continue;
+      }
+
+      // Reserve slot before any async work so concurrent callers cannot exceed maxPoolSize.
+      this.#openingPages += 1;
+      try {
+        await this.#enforceWebGlBudget();
+        if (this.#disposed) throw new Error('ParallelChromiumSceneDriver has been disposed');
+        signal?.throwIfAborted();
+        const browser = await this.#ensureBrowser();
+        if (this.#disposed) throw new Error('ParallelChromiumSceneDriver has been disposed');
+        signal?.throwIfAborted();
+        const parsed = new URL(req.entryUrl);
+        const origin = parsed.origin;
+        const entry = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
+        const filmPage = await FilmPage.open(browser, origin, entry, {
+          size: { w: req.width, h: req.height },
+          transparent: req.transparentBackground,
+          black: !req.transparentBackground,
+          offline: true,
+          waitMs: this.#frameTimeoutMs,
+          readyMs: Math.max(this.#frameTimeoutMs, 15_000),
+        });
+        if (this.#disposed) {
+          await filmPage.close().catch(() => {});
+          throw new Error('ParallelChromiumSceneDriver has been disposed');
+        }
+        const pooled: PooledWorkerPage = {
+          key,
+          filmPage,
+          busy: true,
+          lastUsedAt: Date.now(),
+        };
+        this.#pool.push(pooled);
+        return pooled;
+      } finally {
+        this.#openingPages -= 1;
+        this.#notifyPageAvailable();
+      }
+    }
   }
 
   async #renderWithBrowser(
@@ -514,7 +553,7 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
     signal?.throwIfAborted();
     let pooled: PooledWorkerPage | null = null;
     try {
-      pooled = await this.#acquirePage(req, maxPoolSize);
+      pooled = await this.#acquirePage(req, maxPoolSize, signal);
       signal?.throwIfAborted();
 
       const seekResult = await pooled.filmPage.seek(req.timeSeconds, {
@@ -557,6 +596,7 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
       if (pooled) {
         pooled.busy = false;
         pooled.lastUsedAt = Date.now();
+        this.#notifyPageAvailable();
       }
     }
   }
@@ -683,6 +723,7 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#notifyPageAvailable();
     const pendingLaunch = this.#browserLaunchPromise;
     await this.#recycleBrowser();
     if (pendingLaunch) {

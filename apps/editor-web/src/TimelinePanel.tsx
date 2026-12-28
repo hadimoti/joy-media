@@ -2217,7 +2217,7 @@ export function TimelinePanel({
   ]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (!import.meta.env.DEV || typeof window === 'undefined') return;
     const bridge = {
       runFullMatrix: async () => {
         const mod = await import('./timeline/c127-monitor-inspector-timeline-qualification.js');

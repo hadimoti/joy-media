@@ -219,6 +219,26 @@ export function createDesktopSkillCoordinator() {
     return snapshotOf(binding);
   };
 
+  /**
+   * Atomically transitions a window from `'Conflict'` back to `'Writable'` after a successful
+   * inspection. Never promotes `'Observed'` (read-only) or `'Unavailable'` windows, and rejects
+   * stale project ids or inactive/destroyed bindings.
+   */
+  const recoverConflictToWritable = (windowId: number, expectedProjectId: string): boolean => {
+    const binding = bindings.get(windowId);
+    if (
+      binding === undefined ||
+      !binding.active ||
+      binding.browserWindow.isDestroyed?.() === true ||
+      binding.projectId !== expectedProjectId ||
+      binding.workspaceState !== 'Conflict'
+    ) {
+      return false;
+    }
+    binding.workspaceState = 'Writable';
+    return true;
+  };
+
   const verifyTargetWindow = (opts: {
     readonly windowId: number;
     readonly projectId: string;
@@ -440,6 +460,7 @@ export function createDesktopSkillCoordinator() {
     unbindWindow,
     dispose,
     setWorkspaceState,
+    recoverConflictToWritable,
     verifyTargetWindow,
     runWindowBoundMcpCall,
     runWindowBoundOperation,

@@ -1178,4 +1178,85 @@ describe('EditorSession', () => {
     expect(() => session.jumpToHistory(0)).not.toThrow();
     expect(session.visualProject.title).toBe('Renamed After Edit');
   });
+
+  it('rebases redo audio and expectedVisualSnapshot with canonical JSON after undo', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const rootId = session.timelineProject.rootCompositionId;
+    const baseAudio = session.visualProject.audio ?? {
+      clips: {},
+      buses: [
+        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+      ],
+      effects: [],
+    };
+    const expected = structuredClone(session.visualProject);
+    session.dispatchCompound('Guarded snapshot split', {
+      expectedVisualProject: expected,
+      document: {
+        ...session.visualProject,
+        visualObjects: { ...session.visualProject.visualObjects },
+      },
+      timeline: {
+        label: 'Split product',
+        commands: [
+          {
+            type: 'timeline.splitClip',
+            payload: {
+              compositionId: rootId,
+              trackId: 'track-0',
+              clipId: 'product',
+              atUs: 15_000_000,
+              newClipId: 'product-split-redo-rebase',
+            },
+          },
+        ],
+      },
+    });
+    session.undo();
+    session.synchronizeVisualProject(
+      {
+        ...session.visualProject,
+        exportPreset: 'youtube-1080',
+        audio: {
+          ...baseAudio,
+          clips: {
+            ...baseAudio.clips,
+            'product-split-redo-rebase': { gain: 0.9, pan: 0, mute: false, solo: false },
+          },
+        },
+      },
+      { rebaseMetadata: true },
+    );
+    expect(() => session.redo()).not.toThrow();
+    expect(session.visualProject.exportPreset).toBe('youtube-1080');
+  });
+
+  it('caps undo and snapshot undo depth at 200 entries', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    for (let i = 0; i < 205; i += 1) {
+      session.dispatchCompound(`Snapshot ${i}`, {
+        document: {
+          ...session.visualProject,
+          title: `Title ${i}`,
+        },
+      });
+    }
+    const undoEntries = session.historyEntries.filter((entry) => entry.direction !== 'redo');
+    // Document root + 200 undo entries = 201 rows.
+    expect(undoEntries.length).toBeLessThanOrEqual(201);
+    let undone = 0;
+    while (session.canUndo) {
+      session.undo();
+      undone += 1;
+    }
+    expect(undone).toBe(200);
+  });
 });

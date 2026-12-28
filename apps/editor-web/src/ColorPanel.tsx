@@ -1323,14 +1323,29 @@ export function ScopeCanvas({
   scope?: ScopeKind;
   className?: string;
 }) {
+  const editorContext = useContext(EditorPanelContext);
+  const playing = editorContext?.state?.playing;
+  const frameKey =
+    editorContext?.state === undefined
+      ? undefined
+      : `${editorContext.state.playheadUs}|${editorContext.session?.projectRevisionId ?? ''}|${editorContext.previewVideoFrame?.node.sourceTimeUs ?? ''}|${editorContext.clipFrameTick ?? ''}|${scope}`;
   const ref = useRef<HTMLCanvasElement>(null);
+  const lastReadKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
     let active = true;
     let reading = false;
-    const draw = () => {
+    const draw = (force: boolean) => {
       if (reading) return;
+      if (
+        !force &&
+        playing === false &&
+        frameKey !== undefined &&
+        lastReadKeyRef.current === frameKey
+      ) {
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.round(rect.height);
@@ -1348,7 +1363,10 @@ export function ScopeCanvas({
         reading = true;
         void pixels
           .then((result) => {
-            if (active) drawScope(ctx, width, height, scope, result);
+            if (active) {
+              drawScope(ctx, width, height, scope, result);
+              lastReadKeyRef.current = frameKey;
+            }
           })
           .catch(() => undefined)
           .finally(() => {
@@ -1356,15 +1374,22 @@ export function ScopeCanvas({
           });
       } else {
         drawScope(ctx, width, height, scope, pixels);
+        lastReadKeyRef.current = frameKey;
       }
     };
-    draw();
-    const timer = window.setInterval(draw, 84);
+    const needsDraw = frameKey === undefined || lastReadKeyRef.current !== frameKey;
+    if (needsDraw) draw(true);
+    if (playing === false) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(() => draw(false), 84);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [readMonitorPixels, scope]);
+  }, [readMonitorPixels, scope, playing, frameKey]);
   const axis = scopeAxisLabels(scope);
   return (
     <div className="scope-frame">

@@ -551,11 +551,19 @@ it('keeps 2D catalog healthy when optional 3D index is missing, malformed, or re
         expect(container.textContent, testCase.name).not.toContain('Failed to load media catalog');
         expect(container.textContent, testCase.name).toContain('Healthy Image.png');
         expect(container.textContent, testCase.name).toContain('Healthy Icon.png');
-        const tab3d = container.querySelector<HTMLButtonElement>(
-          `[aria-label="3D, ${testCase.expected3dCount} ${testCase.expected3dCount === 1 ? 'asset' : 'assets'}"]`,
-        );
+        const tab3d = container.querySelector<HTMLButtonElement>('[aria-label^="3D,"]');
         expect(tab3d, testCase.name).not.toBeNull();
-        await act(async () => tab3d!.click());
+        await act(async () => {
+          tab3d!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            `[aria-label="3D, ${testCase.expected3dCount} ${testCase.expected3dCount === 1 ? 'asset' : 'assets'}"]`,
+          ),
+          testCase.name,
+        ).not.toBeNull();
         if (testCase.expectedModelTitle !== undefined) {
           expect(container.textContent, testCase.name).toContain(testCase.expectedModelTitle);
         } else {

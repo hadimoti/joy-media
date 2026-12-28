@@ -275,7 +275,13 @@ function useOwnerVisibleDockviewPanel(api: IDockviewPanelProps['api']): boolean 
   return ownerVisible;
 }
 
-const CLIP_FRAME_CACHE_LIMIT = 120;
+const CLIP_FRAME_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+
+function estimateImageDataBytes(bitmap: ImageDataLike): number {
+  const width = Math.max(0, Number.isFinite(bitmap.width) ? bitmap.width : 0);
+  const height = Math.max(0, Number.isFinite(bitmap.height) ? bitmap.height : 0);
+  return Math.max(1, width * height * 4);
+}
 /** Pinned Look definitions by id — for mapping a committed keyframe back to a Look binding. */
 const LOOK_DEFINITIONS_BY_ID = new Map(BUILT_IN_LOOK_PACKS.map((pack) => [pack.id, pack]));
 const ShortcutEditor = lazy(() =>
@@ -519,7 +525,9 @@ import {
 } from './owned-library-import.js';
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
-import { ColorPanel } from './ColorPanel.js';
+const LazyColorPanel = lazy(() =>
+  import('./ColorPanel.js').then((module) => ({ default: module.ColorPanel })),
+);
 import { EnhanceLooksHost } from './EnhanceLooksHost.js';
 import {
   buildGradeForLookAssignment,
@@ -3615,30 +3623,6 @@ function EditorWorkspace({
   const [catalogImageAssets, setCatalogImageAssets] = useState<
     readonly { readonly refId: string; readonly label: string }[]
   >([]);
-  useEffect(() => {
-    if (!isDesktopHost()) return;
-    let cancelled = false;
-    const loadCatalogImages = () => {
-      void getDesktopAssetLibraryCatalog()
-        .then((catalog) => {
-          if (cancelled || !Array.isArray(catalog.assets)) return;
-          const next = catalog.assets
-            .filter(
-              (candidate): candidate is BrowserAsset =>
-                isPlaceableCatalogBrowserAsset(candidate) && candidate.kind === 'image',
-            )
-            .map((asset) => ({ refId: asset.id, label: asset.displayName }));
-          setCatalogImageAssets(next);
-        })
-        .catch(() => undefined);
-    };
-    loadCatalogImages();
-    window.addEventListener(ASSET_LIBRARY_CHANGED_EVENT, loadCatalogImages);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(ASSET_LIBRARY_CHANGED_EVENT, loadCatalogImages);
-    };
-  }, []);
   // Set while the owner decides what to do about clips whose files are missing (T-R04).
   const [missingExportPrompt, setMissingExportPrompt] = useState<
     | {
@@ -3789,6 +3773,30 @@ function EditorWorkspace({
   const workspacePresetRef = useRef(workspacePreset);
   workspacePresetRef.current = workspacePreset;
   const [createTool, setCreateTool] = useState<FeatureToolId>('media');
+  useEffect(() => {
+    if (!isDesktopHost() || createTool !== 'generate') return;
+    let cancelled = false;
+    const loadCatalogImages = () => {
+      void getDesktopAssetLibraryCatalog()
+        .then((catalog) => {
+          if (cancelled || !Array.isArray(catalog.assets)) return;
+          const next = catalog.assets
+            .filter(
+              (candidate): candidate is BrowserAsset =>
+                isPlaceableCatalogBrowserAsset(candidate) && candidate.kind === 'image',
+            )
+            .map((asset) => ({ refId: asset.id, label: asset.displayName }));
+          setCatalogImageAssets(next);
+        })
+        .catch(() => undefined);
+    };
+    loadCatalogImages();
+    window.addEventListener(ASSET_LIBRARY_CHANGED_EVENT, loadCatalogImages);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(ASSET_LIBRARY_CHANGED_EVENT, loadCatalogImages);
+    };
+  }, [createTool]);
   const [enhanceTool, setEnhanceTool] = useState<FeatureToolId>(
     initialUiPreferences.workspacePreset === 'enhance' ? 'motion' : 'effects',
   );
@@ -3975,6 +3983,7 @@ function EditorWorkspace({
   const [mediaReadyRevision, setMediaReadyRevision] = useState(0);
   /** Last decoded RGBA per timeline clip id — feeds dual-texture transitions. */
   const clipFrameCacheRef = useRef<Map<string, ImageDataLike>>(new Map());
+  const clipFrameCacheBytesRef = useRef(0);
   const partnerStillSourceUrlRef = useRef<Map<string, string>>(new Map());
   const [clipFrameTick, setClipFrameTick] = useState(0);
   const partnerVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -5609,8 +5618,10 @@ function EditorWorkspace({
       setRevision((revision) => revision + 1),
     );
   const historyEntries = session.historyEntries;
-  // WP-15.1/15.2: memoized on durable project/audio/selection/playhead state so
-  // Timeline zoom updates do not invalidate EditorPanelContext consumers.
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  // WP-15.1/15.2: memoized on durable project/audio/selection state so playback
+  // playhead ticks and timeline zoom updates do not rebuild EditorContext 60x/s.
   const agentContext = useMemo(() => {
     const selectedClipIdSet = new Set(state.selectedIds);
     const selectedTrackIds =
@@ -5623,7 +5634,7 @@ function EditorWorkspace({
       selection: {
         selectedClipIds: state.selectedIds,
         selectedTrackIds,
-        playheadUs: state.playheadUs,
+        playheadUs: stateRef.current.playheadUs,
       },
       recentHistory: historyEntries.map((entry) => entry.label),
     });
@@ -5632,11 +5643,8 @@ function EditorWorkspace({
     historyEntries,
     session.timelineProject,
     session.visualProject,
-    state.playheadUs,
     state.selectedIds,
   ]);
-  const stateRef = useRef(state);
-  stateRef.current = state;
   const audioMonitorSeekRevisionRef = useRef(0);
   const lastMediaTimeUsRef = useRef<number | undefined>(undefined);
   const lastDiagnosticsObservedUsRef = useRef<number | undefined>(undefined);
@@ -5675,11 +5683,27 @@ function EditorWorkspace({
 
   const rememberClipFrame = useCallback((clipId: string, bitmap: ImageDataLike) => {
     const cache = clipFrameCacheRef.current;
-    if (cache.has(clipId)) cache.delete(clipId);
+    const prev = cache.get(clipId);
+    if (prev !== undefined) {
+      clipFrameCacheBytesRef.current = Math.max(
+        0,
+        clipFrameCacheBytesRef.current - estimateImageDataBytes(prev),
+      );
+      cache.delete(clipId);
+    }
     cache.set(clipId, bitmap);
-    if (cache.size > CLIP_FRAME_CACHE_LIMIT) {
-      const oldest = cache.keys().next().value as string | undefined;
-      if (oldest !== undefined) cache.delete(oldest);
+    clipFrameCacheBytesRef.current += estimateImageDataBytes(bitmap);
+    while (clipFrameCacheBytesRef.current > CLIP_FRAME_CACHE_MAX_BYTES && cache.size > 1) {
+      const oldestKey = cache.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldest !== undefined) {
+        clipFrameCacheBytesRef.current = Math.max(
+          0,
+          clipFrameCacheBytesRef.current - estimateImageDataBytes(oldest),
+        );
+      }
     }
     setClipFrameTick((tick) => tick + 1);
   }, []);
@@ -5730,6 +5754,7 @@ function EditorWorkspace({
       }
       partnerCanvasRef.current = null;
       clipFrameCacheRef.current.clear();
+      clipFrameCacheBytesRef.current = 0;
       partnerStillSourceUrlRef.current.clear();
       recordPreviewResourceReleased(
         'partner-decoder',
@@ -5860,6 +5885,7 @@ function EditorWorkspace({
       changedOriginalsRef.current.assets.add(assetId);
       invalidateMediaResolver();
       clipFrameCacheRef.current.clear();
+      clipFrameCacheBytesRef.current = 0;
       partnerStillSourceUrlRef.current.clear();
       previewOverlayPoolRef.current?.pauseAll();
       previewOverlayPoolRef.current?.invalidateResolvedUrls();
@@ -13767,6 +13793,7 @@ function EditorWorkspace({
           effectivePanelId === 'color' ||
           effectivePanelId === 'audio')) ||
       effectivePanelId === 'looks' ||
+      api.id === 'agent' ||
       api.id === 'jobs' ||
       api.id === 'plugins' ||
       api.id === 'history' ||
@@ -13846,6 +13873,10 @@ function EditorWorkspace({
             context.editTool,
           ]
         : undefined;
+    // Freeze hidden Dockview tabs so 60Hz playback never re-renders background panels.
+    if (!agentPreviewSurfaceVisible && cachedPanelRenderRef.current !== null) {
+      return cachedPanelRenderRef.current.node;
+    }
     if (
       panelMemoDeps !== undefined &&
       cachedPanelRenderRef.current !== null &&
@@ -15204,22 +15235,24 @@ function EditorWorkspace({
     }
     if (effectivePanelId === 'color')
       return withFeatureHub(
-        <ColorPanel
-          project={visualProject}
-          onChange={context.replaceVisualProject}
-          onDispatch={context.dispatchProject}
-          {...(selectedTimelineVideo === undefined
-            ? {}
-            : {
-                selectedClipId: selectedTimelineVideo.clip.id,
-                selectedClipName:
-                  visualProject.assets[selectedTimelineVideo.clip.assetId]?.displayName ??
-                  selectedTimelineVideo.clip.id,
-                selectedClipStartUs: selectedTimelineVideo.clip.startUs,
-                selectedClipDurationUs: selectedTimelineVideo.clip.durationUs,
-              })}
-          playheadUs={state.playheadUs}
-        />,
+        <Suspense fallback={null}>
+          <LazyColorPanel
+            project={visualProject}
+            onChange={context.replaceVisualProject}
+            onDispatch={context.dispatchProject}
+            {...(selectedTimelineVideo === undefined
+              ? {}
+              : {
+                  selectedClipId: selectedTimelineVideo.clip.id,
+                  selectedClipName:
+                    visualProject.assets[selectedTimelineVideo.clip.assetId]?.displayName ??
+                    selectedTimelineVideo.clip.id,
+                  selectedClipStartUs: selectedTimelineVideo.clip.startUs,
+                  selectedClipDurationUs: selectedTimelineVideo.clip.durationUs,
+                })}
+            playheadUs={state.playheadUs}
+          />
+        </Suspense>,
       );
     if (effectivePanelId === 'captions' || effectivePanelId === 'voices')
       return withFeatureHub(

@@ -151,15 +151,36 @@ interface CachedCatalogIndex {
   };
 }
 
+interface CachedParsedLibraryFile {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly value: unknown;
+}
+
 const catalogIndexCache = new Map<string, CachedCatalogIndex>();
+const parsedLibraryFileCache = new Map<string, CachedParsedLibraryFile>();
 const MAX_CATALOG_INDEX_CACHE_ENTRIES = 16;
+const MAX_PARSED_LIBRARY_FILE_CACHE_ENTRIES = 8;
+
+function parsedFileCacheKey(canonicalRoot: string, fileName: string): string {
+  return `${normalizeRootKey(canonicalRoot)}\0${fileName}`;
+}
 
 function invalidateCatalogIndexCache(directory?: string): void {
   if (directory === undefined) {
     catalogIndexCache.clear();
+    parsedLibraryFileCache.clear();
     return;
   }
-  catalogIndexCache.delete(normalizeRootKey(directory));
+  const key = normalizeRootKey(directory);
+  catalogIndexCache.delete(key);
+  const prefix = `${key}\0`;
+  for (const cacheKey of parsedLibraryFileCache.keys()) {
+    if (cacheKey.startsWith(prefix)) parsedLibraryFileCache.delete(cacheKey);
+  }
 }
 
 function sameCatalogStat(
@@ -814,6 +835,7 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
             await requireInternalRoot();
             if (binding !== undefined) await requireRootBinding(binding);
             await rename(temporaryPath, catalogPath);
+            invalidateCatalogIndexCache(directory);
             temporaryPath = undefined;
             catalogWritten = true;
             if (binding !== undefined) {
@@ -1097,19 +1119,76 @@ async function readBoundedLibraryFile(
   }
 }
 
+async function readCachedLibraryJsonFile(
+  directory: string,
+  fileName: string,
+  invalidMessage: string,
+): Promise<unknown> {
+  const filePath = path.join(directory, fileName);
+  let canonicalRoot: string | undefined;
+  let before: Awaited<ReturnType<typeof lstat>> & {
+    dev: bigint;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+  };
+  let canCache = false;
+  let cacheKey = '';
+  try {
+    canonicalRoot = await realpath(directory);
+    const st = await lstat(filePath, { bigint: true });
+    before = st;
+    if (st.isFile() && !st.isSymbolicLink()) {
+      canCache = true;
+      cacheKey = parsedFileCacheKey(canonicalRoot, fileName);
+      const cached = parsedLibraryFileCache.get(cacheKey);
+      if (cached !== undefined && sameCatalogStat(cached, st)) {
+        // Refresh insertion order for simple LRU eviction.
+        parsedLibraryFileCache.delete(cacheKey);
+        parsedLibraryFileCache.set(cacheKey, cached);
+        return cached.value;
+      }
+    }
+  } catch {
+    canCache = false;
+    before = undefined!;
+  }
+  const bytes = await readBoundedLibraryFile(filePath, 64 * 1024 * 1024, invalidMessage);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown;
+  } catch {
+    throw new Error(invalidMessage);
+  }
+  if (canCache) {
+    try {
+      const after = await lstat(filePath, { bigint: true });
+      if (after.isFile() && !after.isSymbolicLink() && sameCatalogStat(before, after)) {
+        parsedLibraryFileCache.delete(cacheKey);
+        if (parsedLibraryFileCache.size >= MAX_PARSED_LIBRARY_FILE_CACHE_ENTRIES) {
+          const oldest = parsedLibraryFileCache.keys().next().value;
+          if (oldest !== undefined) parsedLibraryFileCache.delete(oldest);
+        }
+        parsedLibraryFileCache.set(cacheKey, {
+          dev: after.dev,
+          ino: after.ino,
+          size: after.size,
+          mtimeNs: after.mtimeNs,
+          ctimeNs: after.ctimeNs,
+          value: parsed,
+        });
+      }
+    } catch {
+      /* skip caching if stat changed or failed */
+    }
+  }
+  return parsed;
+}
+
 /** Read and parse a catalog only after enforcing its byte limit before allocation/parsing. */
 export async function readAssetLibraryCatalog(directory: string): Promise<unknown> {
-  const catalogPath = path.join(directory, 'catalog.json');
-  const bytes = await readBoundedLibraryFile(
-    catalogPath,
-    64 * 1024 * 1024,
-    'Invalid asset library catalog.',
-  );
-  try {
-    return JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown;
-  } catch {
-    throw new Error('Invalid asset library catalog.');
-  }
+  return readCachedLibraryJsonFile(directory, 'catalog.json', 'Invalid asset library catalog.');
 }
 
 /** Read and parse 3d-index.json from a configured asset library root (returns empty index if absent). */
@@ -1118,18 +1197,15 @@ export async function readAssetLibrary3dIndex(directory: string): Promise<unknow
   try {
     await stat(indexPath);
   } catch {
+    try {
+      const canonicalRoot = await realpath(directory);
+      parsedLibraryFileCache.delete(parsedFileCacheKey(canonicalRoot, '3d-index.json'));
+    } catch {
+      parsedLibraryFileCache.delete(parsedFileCacheKey(directory, '3d-index.json'));
+    }
     return { version: 2, total: 0, models: [] };
   }
-  const bytes = await readBoundedLibraryFile(
-    indexPath,
-    64 * 1024 * 1024,
-    'Invalid 3D asset library index.',
-  );
-  try {
-    return JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown;
-  } catch {
-    throw new Error('Invalid 3D asset library index.');
-  }
+  return readCachedLibraryJsonFile(directory, '3d-index.json', 'Invalid 3D asset library index.');
 }
 
 /** Read a confined .glb/.gltf model under `3d/` inside a configured asset library root. */

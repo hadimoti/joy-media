@@ -1218,11 +1218,7 @@ export async function startJoyLiveMcpBridge(
             typeof data['revision'] === 'string' &&
             data['revision'].trim().length > 0
           ) {
-            try {
-              options.coordinator.setWorkspaceState(active.windowId, 'Writable');
-            } catch {
-              /* ignore if window retired concurrently */
-            }
+            options.coordinator.recoverConflictToWritable(active.windowId, inspectProjectId);
           }
           return toolResultPayload({ ...data, compactGrounding }, false);
         }
@@ -1231,11 +1227,7 @@ export async function startJoyLiveMcpBridge(
           typeof data['revision'] === 'string' &&
           data['revision'].trim().length > 0
         ) {
-          try {
-            options.coordinator.setWorkspaceState(active.windowId, 'Writable');
-          } catch {
-            /* ignore if window retired concurrently */
-          }
+          options.coordinator.recoverConflictToWritable(active.windowId, inspectProjectId);
         }
         return toolResultPayload(data, false);
       } catch (error) {
@@ -1636,14 +1628,17 @@ export async function startJoyLiveMcpBridge(
           requestAbortController.abort();
         }
       };
-      req.on('close', onReqClose);
+      res.on('close', onReqClose);
+      if (res.destroyed || res.closed) {
+        requestAbortController.abort();
+      }
       try {
         const result = await handleToolCall(toolName, toolArgs, requestAbortController.signal);
         if (!res.writableEnded) {
           writeJson(res, 200, { jsonrpc: '2.0', id, result });
         }
       } finally {
-        req.off('close', onReqClose);
+        res.off('close', onReqClose);
       }
       return;
     }
@@ -5375,7 +5370,17 @@ export function createLiveProjectHeadRpcExecutor(deps: {
               ]
             : ['/etc', '/proc', '/sys', '/dev', '/System', '/var/db'];
         for (const blocked of [...(deps.blockedRoots ?? []), ...systemRoots]) {
-          if (blocked && isPathInsideOrEqualLocal(realFile, blocked)) {
+          if (!blocked) continue;
+          const candidates = [resolve(blocked)];
+          if (existsSync(blocked)) {
+            try {
+              const nativeBlocked = realpathSync.native(blocked);
+              if (nativeBlocked !== candidates[0]) candidates.push(nativeBlocked);
+            } catch {
+              /* ignore unresolvable blocked root */
+            }
+          }
+          if (candidates.some((candidate) => isPathInsideOrEqualLocal(realFile, candidate))) {
             throw new Error('media.import blocks protected userData and system directories.');
           }
         }

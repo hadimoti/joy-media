@@ -1147,6 +1147,58 @@ function CaptionSlotEditor({
   );
 }
 
+function CaptionRangeRow({
+  label,
+  value,
+  min,
+  max,
+  step,
+  ariaLabel,
+  extraProps,
+  onCommit,
+}: {
+  readonly label: string;
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly ariaLabel: string;
+  readonly extraProps?: Record<string, unknown> | undefined;
+  readonly onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const draftRef = useRef<number | null>(null);
+  const displayed = draft ?? value;
+  const commit = () => {
+    const pending = draftRef.current;
+    if (pending === null) return;
+    draftRef.current = null;
+    setDraft(null);
+    onCommit(pending);
+  };
+  return (
+    <PropertyRow label={label} value={displayed.toFixed(2)} {...(extraProps ?? {})}>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={displayed}
+        aria-label={ariaLabel}
+        onChange={(event) => {
+          const next = Math.min(max, Math.max(min, event.currentTarget.valueAsNumber));
+          draftRef.current = next;
+          setDraft(next);
+        }}
+        onPointerUp={commit}
+        onPointerCancel={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+      />
+    </PropertyRow>
+  );
+}
+
 function CaptionStyleTab({
   clipStyle,
   templateId,
@@ -1174,26 +1226,23 @@ function CaptionStyleTab({
     max: number,
     step: number,
   ) => (
-    <PropertyRow label={label} value={clipStyle[property].toFixed(2)}>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={clipStyle[property]}
-        aria-label={`Caption ${label.toLowerCase()}`}
-        onChange={(event) =>
-          onChange(
-            {
-              ...clipStyle,
-              // Never off the picture: a value outside the slider range is pulled back to it.
-              [property]: Math.min(max, Math.max(min, event.currentTarget.valueAsNumber)),
-            },
-            `Set caption ${label.toLowerCase()}`,
-          )
-        }
-      />
-    </PropertyRow>
+    <CaptionRangeRow
+      label={label}
+      value={clipStyle[property]}
+      min={min}
+      max={max}
+      step={step}
+      ariaLabel={`Caption ${label.toLowerCase()}`}
+      onCommit={(next) =>
+        onChange(
+          {
+            ...clipStyle,
+            [property]: next,
+          },
+          `Set caption ${label.toLowerCase()}`,
+        )
+      }
+    />
   );
   return (
     <div className="caption-style-tab">
@@ -1246,46 +1295,26 @@ function CaptionStyleTab({
         <h4 id="caption-placement-heading">Placement</h4>
         {numeric('positionX', 'Position X', -0.4, 0.4, 0.01)}
         {numeric('positionY', 'Position Y', -0.4, 0.4, 0.01)}
-        <PropertyRow
+        <CaptionRangeRow
           label="Scale"
-          value={clipStyle.scale.toFixed(2)}
-          {...animatedStyleRow('scale', clipStyle.scale, 'Scale')}
-        >
-          <input
-            type="range"
-            min={0.25}
-            max={3}
-            step={0.01}
-            value={clipStyle.scale}
-            aria-label="Caption scale"
-            onChange={(event) =>
-              onChange(
-                { ...clipStyle, scale: event.currentTarget.valueAsNumber },
-                'Set caption scale',
-              )
-            }
-          />
-        </PropertyRow>
-        <PropertyRow
+          value={clipStyle.scale}
+          min={0.25}
+          max={3}
+          step={0.01}
+          ariaLabel="Caption scale"
+          extraProps={animatedStyleRow('scale', clipStyle.scale, 'Scale')}
+          onCommit={(scale) => onChange({ ...clipStyle, scale }, 'Set caption scale')}
+        />
+        <CaptionRangeRow
           label="Opacity"
-          value={clipStyle.opacity.toFixed(2)}
-          {...animatedStyleRow('opacity', clipStyle.opacity, 'Opacity')}
-        >
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={clipStyle.opacity}
-            aria-label="Caption opacity"
-            onChange={(event) =>
-              onChange(
-                { ...clipStyle, opacity: event.currentTarget.valueAsNumber },
-                'Set caption opacity',
-              )
-            }
-          />
-        </PropertyRow>
+          value={clipStyle.opacity}
+          min={0}
+          max={1}
+          step={0.01}
+          ariaLabel="Caption opacity"
+          extraProps={animatedStyleRow('opacity', clipStyle.opacity, 'Opacity')}
+          onCommit={(opacity) => onChange({ ...clipStyle, opacity }, 'Set caption opacity')}
+        />
       </section>
       <section className="caption-style-section" aria-labelledby="caption-colors-heading">
         <h4 id="caption-colors-heading">Colors</h4>

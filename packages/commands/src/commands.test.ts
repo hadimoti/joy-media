@@ -288,6 +288,40 @@ describe('command envelope', () => {
     });
     expect(clipsOf(trimmed.project)[0]).toMatchObject({ durationUs: SECOND_US });
 
+    const withDirectRemap = applyCommandEnvelope(baseProject(), {
+      ...envelope,
+      command: {
+        type: 'timeline.setTimeRemap',
+        payload: {
+          ...TARGET,
+          clipId: 'clip-a',
+          timeRemap: {
+            version: 2,
+            direction: 'forward',
+            keyframes: [{ timeUs: 0, sourceTimeUs: 0, interpolation: 'linear' }],
+          },
+        },
+      },
+    }).project;
+    expect(() =>
+      applyCommandEnvelope(withDirectRemap, {
+        ...envelope,
+        command: {
+          type: 'timeline.setClipRate',
+          payload: { ...TARGET, clipId: 'clip-a', playbackRate: 2, preserveSourceRange: false },
+        },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'COMMAND_VALIDATION_UNSUPPORTED' }));
+    expect(() =>
+      applyCommandEnvelope(withDirectRemap, {
+        ...envelope,
+        command: {
+          type: 'timeline.setClipRate',
+          payload: { ...TARGET, clipId: 'clip-a', playbackRate: 1, preserveSourceRange: false },
+        },
+      }),
+    ).not.toThrow();
+
     const rate = applyCommandEnvelope(baseProject(), {
       ...envelope,
       command: {

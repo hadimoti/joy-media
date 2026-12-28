@@ -245,6 +245,7 @@ describe('standalone speech status descriptor', () => {
       mkdirSync(join(presetsDir, 'chatterbox-fa', 'aria-fa-narrator'), { recursive: true });
       mkdirSync(join(presetsDir, 'chatterbox-en', 'hadi-english'), { recursive: true });
 
+      // conds.pt alone without reference_24k.wav -> ready: false (matches synthesize_chatterbox.py)
       writeFileSync(join(presetsDir, 'chatterbox-fa', 'hadi-persian', 'conds.pt'), 'conds-bytes');
       // Empty conds.pt and no reference_24k.wav -> ready: false
       writeFileSync(join(presetsDir, 'chatterbox-fa', 'aria-fa-narrator', 'conds.pt'), '');
@@ -305,7 +306,7 @@ describe('standalone speech status descriptor', () => {
         schemaVersion: 1,
         kind: 'speech-presets-list',
         total: 3,
-        ready: 2,
+        ready: 1,
         voices: [
           {
             id: 'hadi-persian',
@@ -316,7 +317,7 @@ describe('standalone speech status descriptor', () => {
             commercialAllowed: true,
             requiresReferenceAudio: false,
             defaultExaggeration: 0.52,
-            ready: true,
+            ready: false,
           },
           {
             id: 'aria-fa-narrator',
@@ -350,7 +351,7 @@ describe('standalone speech status descriptor', () => {
         { language: 'fa-IR' },
       );
       expect(faOnly.total).toBe(2);
-      expect(faOnly.ready).toBe(1);
+      expect(faOnly.ready).toBe(0);
       expect(faOnly.voices.map((v) => v.id)).toEqual(['hadi-persian', 'aria-fa-narrator']);
 
       const enOnly = discoverSpeechPresetsV1(
@@ -362,16 +363,17 @@ describe('standalone speech status descriptor', () => {
       expect(enOnly.voices.map((v) => v.id)).toEqual(['hadi-english']);
 
       const lines = speechPresetsSummaryLines(all).join('\n');
-      expect(lines).toContain('Local speech presets: 2/3 MIT voices ready');
-      expect(lines).toContain('hadi-persian: ready');
+      expect(lines).toContain('Local speech presets: 1/3 MIT voices ready');
+      expect(lines).toContain('hadi-persian: incomplete');
       expect(lines).toContain('aria-fa-narrator: incomplete');
+      expect(lines).toContain('hadi-english: ready');
       expect(lines).not.toContain(root);
 
       const status = await speechStatusFromEnvironment({
         JOY_MEDIA_SPEECH_PRESETS_DIR: presetsDir,
       });
       expect(status.presets.total).toBe(3);
-      expect(status.presets.ready).toBe(2);
+      expect(status.presets.ready).toBe(1);
       expect(status.models[0]?.persianModelSource).toBeUndefined();
       expect(JSON.stringify(status)).not.toContain(root);
 
@@ -429,7 +431,7 @@ describe('standalone speech status descriptor', () => {
       });
       expect(fromModelDir).toEqual({
         total: 2,
-        ready: 2,
+        ready: 1,
         voices: [
           {
             id: 'kian-fa-documentary',
@@ -439,7 +441,7 @@ describe('standalone speech status descriptor', () => {
             license: 'not-specified',
             commercialAllowed: false,
             requiresReferenceAudio: false,
-            ready: true,
+            ready: false,
           },
           {
             id: 'atlas-en-narrator',
@@ -459,7 +461,7 @@ describe('standalone speech status descriptor', () => {
         JOY_MEDIA_SPEECH_CHATTERBOX_FA_MODEL_PATH: faModelDir,
       });
       expect(fromSibling.total).toBe(2);
-      expect(fromSibling.ready).toBe(2);
+      expect(fromSibling.ready).toBe(1);
 
       // 3. Home fallback ~/.joy-media/models/speech/presets
       const fakeHome = join(root, 'fake-home');

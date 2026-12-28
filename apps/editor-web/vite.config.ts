@@ -96,7 +96,8 @@ function editorChunk(id: string): string | undefined {
     moduleId.endsWith('/apps/editor-web/src/overlay-scrollbars.ts') ||
     moduleId.endsWith('/apps/editor-web/src/destination-routing.ts') ||
     moduleId.endsWith('/apps/editor-web/src/feature-architecture.ts') ||
-    moduleId.endsWith('/apps/editor-web/src/workspace.ts')
+    moduleId.endsWith('/apps/editor-web/src/workspace.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/custom-endpoint-acknowledgement.ts')
   )
     return 'joy-platform';
 
@@ -125,7 +126,11 @@ function editorChunk(id: string): string | undefined {
     moduleId.endsWith('/apps/editor-web/src/icons.tsx') ||
     moduleId.endsWith('/apps/editor-web/src/AppDialogs.tsx') ||
     moduleId.endsWith('/apps/editor-web/src/components/AccessibleSelect.tsx') ||
-    moduleId.endsWith('/apps/editor-web/src/SlidingTabFrame.tsx')
+    moduleId.endsWith('/apps/editor-web/src/SlidingTabFrame.tsx') ||
+    moduleId.endsWith('/apps/editor-web/src/local-runtime-registry.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/settings-routes.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/settings-labels.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/provider-labels.ts')
   ) {
     return 'joy-ui-primitives';
   }
@@ -165,11 +170,23 @@ function editorChunk(id: string): string | undefined {
   ) {
     return 'joy-agent-ui';
   }
+  // Shared non-UI agent/compiler/staging leaves keep joy-agent-session,
+  // joy-panels-agent, and joy-agent-looks acyclic (no Rollup circular chunks).
+  if (
+    /\/apps\/editor-web\/src\/(?:agent-policy-settings|joy-code-compound-runner|joy-code-compound-compiler|joy-code-timeline-compiler)\.ts$/.test(
+      moduleId,
+    ) ||
+    /\/apps\/editor-web\/src\/joy-agent\/(?:prepared-change-store|prepared-apply-outcome|tool-bridge|look-tool-bridge|bounded-tool-loop|host-rpc|context-snapshot|resume-context|scene-facts|conversation-entity-references|observation-transfer-port-protocol)\.ts$/.test(
+      moduleId,
+    )
+  ) {
+    return 'joy-agent-core';
+  }
   if (/\/apps\/editor-web\/src\/joy-agent\/(look-|living-look-)/.test(moduleId)) {
     return 'joy-agent-looks';
   }
   if (
-    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|resume-context|conversation-turn|channel-bridge|live-head-refresh)\.ts$/.test(
+    /\/apps\/editor-web\/src\/joy-agent\/(turn-lease|session-coordinator|conversation-turn|channel-bridge|live-head-refresh|engine-client)\.ts$/.test(
       moduleId,
     )
   ) {
@@ -188,7 +205,6 @@ function editorChunk(id: string): string | undefined {
       'AssetLibraryPanel',
       'AudioPanel',
       'MotionPanel',
-      'ColorPanel',
       'EffectsPanel',
       'TransitionsPanel',
     ].some((panel) => moduleId.includes(`/apps/editor-web/src/${panel}`)) ||
@@ -203,6 +219,10 @@ function editorChunk(id: string): string | undefined {
       'MaskInspector',
       'TextPanel',
       'ProjectLibrary',
+      'StoryboardEditor',
+      'Scene3DPanel',
+      'CameraPanel',
+      'TemplatesPanel',
     ].some((panel) => moduleId.includes(`/apps/editor-web/src/${panel}`))
   )
     return 'joy-panels-media';

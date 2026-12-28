@@ -737,12 +737,11 @@ function checkpointWalTruncate(db: DatabaseSync): boolean {
   );
 }
 
-function updateFolderDisplayTitleInDatabase(
-  folderRoot: string,
+function updateFolderDisplayTitleInDatabaseFile(
+  dbPath: string,
   projectId: string,
   newTitle: string,
 ): FolderResult<{ readonly revision: string | null }> {
-  const dbPath = join(folderRoot, 'project.sqlite');
   const db = new DatabaseSync(dbPath);
   let revision: string | null = null;
   try {
@@ -1043,6 +1042,17 @@ export async function renameProjectFolder(
       }
     }
     copyFileVerifiedSync(sourceDbPath, sqliteBackupPath);
+    const stagedDbPath = join(sqliteBackupDir, 'staged.sqlite');
+    copyFileVerifiedSync(sourceDbPath, stagedDbPath);
+    const updated = updateFolderDisplayTitleInDatabaseFile(
+      stagedDbPath,
+      preflight.value.projectId,
+      title,
+    );
+    if (!updated.ok) {
+      return updated;
+    }
+
     if (!sameDirectory) {
       const relocated = relocateDirectoryWithExdevFallback(
         sourceCanonical,
@@ -1054,15 +1064,7 @@ export async function renameProjectFolder(
       moved = relocated.value;
     }
 
-    const updated = updateFolderDisplayTitleInDatabase(
-      destinationCanonical,
-      preflight.value.projectId,
-      title,
-    );
-    if (!updated.ok) {
-      rollbackRename(updated.code !== 'busy');
-      return updated;
-    }
+    restoreFileBytesInPlaceSync(stagedDbPath, join(destinationCanonical, 'project.sqlite'));
 
     const verifiedAfter = await openProjectFolder(
       destinationCanonical,

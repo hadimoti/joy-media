@@ -202,4 +202,52 @@ describe('1C.2-05: Compact Record and Generate Voices surface', () => {
 
     expect(textarea.getAttribute('dir')).toBe('rtl');
   });
+
+  it('preserves selected Persian voice presets such as hadi-persian when switching language', () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const onGenerateSpeech = vi.fn();
+
+    act(() => {
+      root?.render(
+        <VoicesPanel
+          runtimeStatus="ready"
+          voiceOptions={[
+            { value: 'hadi-persian', label: 'Hadi Persian' },
+            { value: 'chatterbox-fa', label: 'Chatterbox Persian' },
+            { value: 'kokoro-en', label: 'Kokoro English' },
+          ]}
+          onOpenRuntimeSettings={vi.fn()}
+          onGenerateSpeech={onGenerateSpeech}
+        />,
+      );
+    });
+
+    const langTrigger = host.querySelector<HTMLButtonElement>('#voices-language-select')!;
+    act(() => {
+      langTrigger.click();
+    });
+    const faOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+      el.textContent?.includes('Persian (FA)'),
+    )!;
+    act(() => {
+      faOption.click();
+    });
+
+    const voiceTrigger = host.querySelector<HTMLButtonElement>('#voices-voice-select')!;
+    expect(voiceTrigger.textContent).toContain('Hadi Persian');
+
+    // Switching to English should switch away from the Persian preset to English.
+    act(() => {
+      langTrigger.click();
+    });
+    const enOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+      el.textContent?.includes('English (EN)'),
+    )!;
+    act(() => {
+      enOption.click();
+    });
+    expect(voiceTrigger.textContent).toContain('Kokoro English');
+  });
 });

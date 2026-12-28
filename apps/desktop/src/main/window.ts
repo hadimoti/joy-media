@@ -26,7 +26,7 @@ export const DEV_RENDERER_RETRY_MS = 1000;
 export const DEV_LOADING_BAR_MS = 2800;
 
 /** How long the packaged splash loading bar fills before presenting the ready app window. */
-export const PACKAGED_SPLASH_BAR_MS = 1800;
+export const PACKAGED_SPLASH_BAR_MS = 350;
 
 /**
  * A packaged start shows the JOY Media loading window after a short grace period only if its renderer is still loading.

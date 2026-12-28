@@ -196,12 +196,14 @@ export interface EditorSessionWriter {
  * change set as an artifact. Those have to undo together or the project is left
  * holding a record of a change that is no longer applied.
  */
+const MAX_UNDO_DEPTH = 200;
+
 interface HistoryStackEntry {
   readonly operations: readonly EditorOperation[];
   readonly label: string;
   readonly commandCount: number;
   readonly sequence: number;
-  readonly expectedVisualSnapshot?: string;
+  expectedVisualSnapshot?: string;
 }
 
 const timelineAdapter: PersistenceAdapter<SpikeProject, CommandTransaction> = {
@@ -1403,12 +1405,19 @@ export class EditorSession {
     };
 
     const topUndo = this.#snapshotUndo.at(-1);
+    const topRedo = this.#snapshotRedo.at(-1);
     const prevCanonical = hasAudio ? canonicalJson(prev) : undefined;
+    const applyAudio = (target: JoyProjectV1): JoyProjectV1 => {
+      const nextCopy: Record<string, unknown> = { ...target };
+      if (next.audio === undefined) delete nextCopy['audio'];
+      else nextCopy['audio'] = next.audio;
+      return nextCopy as unknown as JoyProjectV1;
+    };
     if (hasAudio && topUndo !== undefined && canonicalJson(topUndo.after) === prevCanonical) {
-      const nextAfter: Record<string, unknown> = { ...topUndo.after };
-      if (next.audio === undefined) delete nextAfter['audio'];
-      else nextAfter['audio'] = next.audio;
-      topUndo.after = nextAfter as unknown as JoyProjectV1;
+      topUndo.after = applyAudio(topUndo.after);
+    }
+    if (hasAudio && topRedo !== undefined && canonicalJson(topRedo.before) === prevCanonical) {
+      topRedo.before = applyAudio(topRedo.before);
     }
 
     if (hasTitle || hasExportPreset || hasUpdatedAt) {
@@ -1421,6 +1430,23 @@ export class EditorSession {
         entry.after = applyMetadata(entry.after);
       }
     }
+
+    const rebaseExpectedSnapshot = (entry: HistoryStackEntry): void => {
+      if (entry.expectedVisualSnapshot === undefined) return;
+      let parsed: JoyProjectV1;
+      try {
+        parsed = JSON.parse(entry.expectedVisualSnapshot) as JoyProjectV1;
+      } catch {
+        return;
+      }
+      let updated = applyMetadata(parsed);
+      if (hasAudio && prevCanonical !== undefined && canonicalJson(parsed) === prevCanonical) {
+        updated = applyAudio(updated);
+      }
+      entry.expectedVisualSnapshot = canonicalJson(updated);
+    };
+    for (const entry of this.#undo) rebaseExpectedSnapshot(entry);
+    for (const entry of this.#redo) rebaseExpectedSnapshot(entry);
   }
 
   undo(): void {
@@ -1697,13 +1723,13 @@ export class EditorSession {
 
   #checkCompoundVisualPrecondition(expected: JoyProjectV1 | undefined): string | undefined {
     if (expected === undefined) return undefined;
-    const snapshot = JSON.stringify(expected);
+    const snapshot = canonicalJson(expected);
     this.#assertCompoundVisualSnapshot(snapshot);
     return snapshot;
   }
 
   #assertCompoundVisualSnapshot(snapshot: string): void {
-    if (JSON.stringify(this.#visualObjects.present) !== snapshot) {
+    if (canonicalJson(this.#visualObjects.present) !== snapshot) {
       throw new PersistenceError(
         'PERSISTENCE_HISTORY_CONFLICT',
         'compound conflict: the visual document does not match the expected snapshot',
@@ -1849,6 +1875,19 @@ export class EditorSession {
       sequence: ++this.#sequence,
       ...(expectedVisualSnapshot === undefined ? {} : { expectedVisualSnapshot }),
     });
+    while (this.#undo.length > MAX_UNDO_DEPTH) {
+      const evicted = this.#undo.shift();
+      if (evicted === undefined) break;
+      for (const operation of evicted.operations) {
+        if (operation === 'document-snapshot') this.#snapshotUndo.shift();
+        else if (operation === 'graph') this.#graphUndo.shift();
+        else if (operation === 'artifact') this.#artifactUndo.shift();
+        else if (operation === 'look-instance') this.#lookInstancesSnapshotUndo.shift();
+      }
+    }
+    while (this.#snapshotUndo.length > MAX_UNDO_DEPTH) {
+      this.#snapshotUndo.shift();
+    }
     // Every per-bus redo stack is cleared, not just the one that was dispatched.
     // Clearing only the unified stack leaves the others holding records no
     // history entry refers to any more — harmless today because they sit below

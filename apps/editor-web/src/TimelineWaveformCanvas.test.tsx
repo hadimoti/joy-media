@@ -168,4 +168,39 @@ describe('5B-05 / 5B-06: Continuous bounded-DPR waveform canvas & embedded linke
     expect(resolveCanvasTrackWaveformColors('')).toBeUndefined();
     expect(resolveCanvasTrackWaveformColors('var(--unresolved)')).toBeUndefined();
   });
+
+  it('clears the full backing store in identity transform before applying fractional DPR scaleX', () => {
+    const ops: Array<readonly [string, readonly number[]]> = [];
+    const fakeCtx = {
+      canvas: { width: 1024, height: 48 },
+      save: () => ops.push(['save', []]),
+      restore: () => ops.push(['restore', []]),
+      setTransform: (...args: number[]) => ops.push(['setTransform', args]),
+      clearRect: (...args: number[]) => ops.push(['clearRect', args]),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      fillRect: vi.fn(),
+      strokeStyle: '',
+      fillStyle: '',
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    const dpr = 1.75;
+    const cssWidthPx = 500;
+    const scaleX = 1024 / (cssWidthPx * dpr);
+    paintContinuousWaveformCanvas(fakeCtx, [{ min: -0.5, max: 0.5 }], cssWidthPx, 27, dpr, {
+      scaleX,
+    });
+
+    expect(ops[0]).toEqual(['save', []]);
+    expect(ops[1]).toEqual(['setTransform', [1, 0, 0, 1, 0, 0]]);
+    expect(ops[2]).toEqual(['clearRect', [0, 0, 1024, 48]]);
+    expect(ops[3]?.[0]).toBe('setTransform');
+    expect(ops[3]?.[1]?.[0]).toBeCloseTo(dpr * scaleX, 6);
+    expect(ops[3]?.[1]?.[3]).toBeCloseTo(dpr, 6);
+  });
 });

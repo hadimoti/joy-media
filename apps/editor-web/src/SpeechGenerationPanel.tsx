@@ -541,7 +541,13 @@ export function SpeechGenerationPanel({
             onChange={(event) => {
               const next = event.currentTarget.value as SpeechLanguage;
               setLanguage(next);
-              setEngineChoice(next === 'fa-IR' ? 'chatterbox-fa' : 'kokoro-82m');
+              setEngineChoice((prev) =>
+                engineSupportsLanguage(prev, next)
+                  ? prev
+                  : next === 'fa-IR'
+                    ? 'chatterbox-fa'
+                    : 'kokoro-82m',
+              );
               setReferenceAssetId('');
               setConsent(false);
               setCaptionTiming(undefined);

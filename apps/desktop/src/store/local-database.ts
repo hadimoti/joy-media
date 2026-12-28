@@ -313,9 +313,10 @@ export class LocalDatabase {
    * Worker that no longer exists. This is the desktop host's crash-recovery contract for jobs.
    */
   recoverInterrupted(): readonly JobRecord[] {
-    const interrupted = this.listJobs().filter(
-      (job) => job.status === 'queued' || job.status === 'running',
-    );
+    const rows = this.db
+      .prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at ASC")
+      .all() as unknown as readonly JobRow[];
+    const interrupted = rows.map(jobFromRow);
     if (interrupted.length === 0) return [];
     const clearLeaseStmt = this.db.prepare(
       'UPDATE job_dispatch SET lease_token = NULL, lease_expires_at = NULL WHERE job_id = ?',

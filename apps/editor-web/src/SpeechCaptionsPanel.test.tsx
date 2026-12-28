@@ -10,12 +10,19 @@ vi.mock('./CaptionsPanel.js', () => ({
 }));
 import { SpeechCaptionsPanel } from './SpeechCaptionsPanel.js';
 
-it('polls only when mounted, resets on project change, and stops on unmount', async () => {
+it('reads once at idle, polls every 4s only while active, resets on project change, and stops on unmount', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   const speechStatus = vi
     .fn()
-    .mockResolvedValue({ models: [{ modelId: 'kokoro-82m', state: 'preflight-ready' }] });
+    .mockResolvedValueOnce({ models: [{ modelId: 'kokoro-82m', state: 'preflight-ready' }] })
+    .mockResolvedValueOnce({
+      models: [{ modelId: 'kokoro-82m', state: 'setup-required', reasonCode: 'DOWNLOADING' }],
+    })
+    .mockResolvedValueOnce({ models: [{ modelId: 'kokoro-82m', state: 'preflight-ready' }] })
+    .mockResolvedValue({
+      models: [{ modelId: 'kokoro-82m', state: 'setup-required', reasonCode: 'WARMING_UP' }],
+    });
   const container = document.createElement('div');
   const root = createRoot(container);
   try {
@@ -35,19 +42,36 @@ it('polls only when mounted, resets on project change, and stops on unmount', as
     await act(async () => root.render(<SpeechCaptionsPanel {...props} />));
     expect(speechStatus).toHaveBeenCalledTimes(1);
     expect(container.textContent).toBe('preflight-ready');
+    // Idle status does not poll in the background.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(8000);
     });
-    expect(speechStatus).toHaveBeenCalledTimes(2);
+    expect(speechStatus).toHaveBeenCalledTimes(1);
+    // Resetting onto an active download enables 4s polling until settled.
     await act(async () =>
       root.render(<SpeechCaptionsPanel {...props} speechStatusResetKey="two" />),
     );
+    expect(speechStatus).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('setup-required');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
     expect(speechStatus).toHaveBeenCalledTimes(3);
-    await act(async () => root.render(<div />));
+    expect(container.textContent).toBe('preflight-ready');
     await act(async () => {
       await vi.advanceTimersByTimeAsync(8000);
     });
     expect(speechStatus).toHaveBeenCalledTimes(3);
+    // Unmounting stops active polling.
+    await act(async () =>
+      root.render(<SpeechCaptionsPanel {...props} speechStatusResetKey="three" />),
+    );
+    expect(speechStatus).toHaveBeenCalledTimes(4);
+    await act(async () => root.render(<div />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8000);
+    });
+    expect(speechStatus).toHaveBeenCalledTimes(4);
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

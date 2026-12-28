@@ -1389,10 +1389,30 @@ if (invalidManagedProfile) {
     },
     register: (folder) => folderControl.registerSelected(folder),
   });
-  const folderPackageWorker = startProjectFolderPackageWorker({
-    catalogPath: paths.databaseFile,
-    projectsRoot,
-  });
+  let folderPackageWorkerInstance: ReturnType<typeof startProjectFolderPackageWorker> | undefined;
+  let folderPackageWorkerStopped = false;
+  const getFolderPackageWorker = () => {
+    if (folderPackageWorkerStopped) {
+      throw new Error('Project folder package worker is shut down.');
+    }
+    if (folderPackageWorkerInstance === undefined) {
+      folderPackageWorkerInstance = startProjectFolderPackageWorker({
+        catalogPath: paths.databaseFile,
+        projectsRoot,
+      });
+    }
+    return folderPackageWorkerInstance;
+  };
+  const folderPackageWorker = {
+    request: (...args: Parameters<ReturnType<typeof startProjectFolderPackageWorker>['request']>) =>
+      getFolderPackageWorker().request(...args),
+    shutdown: async () => {
+      folderPackageWorkerStopped = true;
+      if (folderPackageWorkerInstance !== undefined) {
+        await folderPackageWorkerInstance.shutdown();
+      }
+    },
+  };
   const rawFolderPackageImport = createNativeFolderPackageImport({
     worker: folderPackageWorker,
     choosePackage: async () => {
@@ -2513,9 +2533,7 @@ if (invalidManagedProfile) {
     }
     // The drive-type question (a Windows query that can take seconds) is asked once now, in the background, so the
     // Asset Library Storage dialog finds the answer cached and opens with the folder shown at once.
-    void classifyDriveOfDirectory(localDatabase.getAssetLibraryInfo().directory).catch(
-      () => undefined,
-    );
+    void classifyDriveOfDirectory(localDatabase.getAssetLibraryDirectory()).catch(() => undefined);
     try {
       localJobApiStart = startLocalJobApi({
         orchestrator: jobOrchestrator,

@@ -405,6 +405,54 @@ describe('local project persistence', () => {
     persistence.initialize(emptySpikeProject());
     expect(store.listProjectIds()).toEqual(['spike-project']);
   });
+
+  it('BrowserProjectStore caches parsed state and prunes transactions older than the oldest retained snapshot', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    };
+    const store = new BrowserProjectStore<SpikeProject, CommandTransaction>(storage, 'timeline');
+    const persistence = new LocalProjectPersistence(store, adapter, 2, 2);
+    const initial = emptySpikeProject();
+    persistence.initialize(initial);
+
+    let project = initial;
+    for (let index = 0; index < 6; index++) {
+      project = persistence.saveTransaction(
+        project,
+        insertAt(`clip-${index}`, index * 1_000_000),
+        true,
+      );
+    }
+    // Retained snapshots are revisions [4, 6]; transactions <= 4 must be pruned while keeping > 4.
+    expect(store.snapshots(initial.id).map((s) => s.revision)).toEqual([4, 6]);
+    expect(store.transactions(initial.id).map((t) => t.revision)).toEqual([5, 6]);
+    expect(persistence.recover(initial.id).project).toEqual(project);
+
+    // Subsequent reads/writes reuse the cached parse when raw storage text is unchanged.
+    const originalParse = JSON.parse;
+    let parseCalls = 0;
+    JSON.parse = ((
+      text: string,
+      reviver?: (this: unknown, key: string, value: unknown) => unknown,
+    ) => {
+      parseCalls += 1;
+      return originalParse.call(JSON, text, reviver);
+    }) as typeof JSON.parse;
+    try {
+      persistence.saveTransaction(project, insertAt('clip-7', 7_000_000), true);
+      expect(parseCalls).toBe(0);
+    } finally {
+      JSON.parse = originalParse;
+    }
+
+    // External storage mutation invalidates the cache.
+    const parsed = originalParse(values.get('timeline')!) as { projects: Record<string, unknown> };
+    delete parsed.projects[initial.id];
+    values.set('timeline', JSON.stringify(parsed));
+    expect(store.listProjectIds()).toEqual([]);
+  });
 });
 
 function sha256File(filePath: string): string {

@@ -479,37 +479,44 @@ export function TimelineMasterMeter({
         ensureRunning();
       }
     };
-    const qualificationBridge = {
-      runFullMatrix: () =>
-        import('./retime/audio-live-qualification.js').then((mod) =>
-          mod.runFullRetimeAudioQualification(),
-        ),
-    };
-    const enhance3dBridge = {
-      runFullMatrix: () =>
-        import('./enhance/c127-enhance-3d-qualification.js').then((mod) =>
-          mod.runC127Enhance3dQualificationMatrix(),
-        ),
-    };
     if (typeof window !== 'undefined') {
       const win = window as unknown as Record<string, unknown>;
       win.__joyMasterMeterReadout = readoutFn;
       win.__joyMasterMeterWake = wakeFn;
+    }
+    let cleanupDevQualification: (() => void) | undefined;
+    if (import.meta.env.DEV && typeof window !== 'undefined') {
+      const qualificationBridge = {
+        runFullMatrix: () =>
+          import('./retime/audio-live-qualification.js').then((mod) =>
+            mod.runFullRetimeAudioQualification(),
+          ),
+      };
+      const enhance3dBridge = {
+        runFullMatrix: () =>
+          import('./enhance/c127-enhance-3d-qualification.js').then((mod) =>
+            mod.runC127Enhance3dQualificationMatrix(),
+          ),
+      };
+      const win = window as unknown as Record<string, unknown>;
       win.__joyRetimeAudioQualification = qualificationBridge;
       win.__joyEnhance3dQualification = enhance3dBridge;
-    }
-    return () => {
-      if (typeof window !== 'undefined') {
-        const win = window as unknown as Record<string, unknown>;
-        if (win.__joyMasterMeterReadout === readoutFn) delete win.__joyMasterMeterReadout;
-        if (win.__joyMasterMeterWake === wakeFn) delete win.__joyMasterMeterWake;
+      cleanupDevQualification = () => {
         if (win.__joyRetimeAudioQualification === qualificationBridge) {
           delete win.__joyRetimeAudioQualification;
         }
         if (win.__joyEnhance3dQualification === enhance3dBridge) {
           delete win.__joyEnhance3dQualification;
         }
+      };
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        const win = window as unknown as Record<string, unknown>;
+        if (win.__joyMasterMeterReadout === readoutFn) delete win.__joyMasterMeterReadout;
+        if (win.__joyMasterMeterWake === wakeFn) delete win.__joyMasterMeterWake;
       }
+      cleanupDevQualification?.();
       stopLoop();
       canvasCtxRef.current = null;
       canvasCtxOwnerRef.current = null;

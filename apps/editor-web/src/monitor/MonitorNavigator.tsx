@@ -1,4 +1,5 @@
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useContext, useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { EditorPanelContext } from '../editor-panel-context.js';
 import type { MonitorViewController } from './MonitorViewport.js';
 import {
   monitorScrollThumbs,
@@ -114,19 +115,34 @@ function MonitorScrollbar({
 }
 
 function MonitorNavigator({ controller, readThumbnail }: MonitorNavigationProps) {
+  const editorContext = useContext(EditorPanelContext);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<{ id: number; offsetX: number; offsetY: number } | null>(null);
+  const lastDrawnKeyRef = useRef<string | undefined>(undefined);
   const geometry = navigatorGeometry(controller.view, controller.viewportSize, controller.frame);
   const width = Math.round(geometry.width);
   const height = Math.round(geometry.height);
+  const playing = editorContext?.state?.playing;
+  const frameKey =
+    editorContext === undefined
+      ? undefined
+      : `${editorContext.state?.playheadUs ?? ''}|${editorContext.session?.projectRevisionId ?? ''}|${editorContext.previewVideoFrame?.node.sourceTimeUs ?? ''}|${editorContext.clipFrameTick ?? ''}|${width}x${height}`;
 
   useEffect(() => {
     if (readThumbnail === undefined) return;
     let active = true;
     let reading = false;
-    const draw = async () => {
+    const draw = async (force: boolean) => {
       const canvas = canvasRef.current;
       if (canvas === null || reading) return;
+      if (
+        !force &&
+        playing === false &&
+        frameKey !== undefined &&
+        lastDrawnKeyRef.current === frameKey
+      ) {
+        return;
+      }
       reading = true;
       try {
         const pixels = await readThumbnail(canvas.width, canvas.height);
@@ -140,12 +156,14 @@ function MonitorNavigator({ controller, readThumbnail }: MonitorNavigationProps)
         );
         if (pixels.width === canvas.width && pixels.height === canvas.height) {
           context.putImageData(image, 0, 0);
+          lastDrawnKeyRef.current = frameKey;
           return;
         }
         const bitmap = await createImageBitmap(image);
         if (active) {
           context.clearRect(0, 0, canvas.width, canvas.height);
           context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          lastDrawnKeyRef.current = frameKey;
         }
         bitmap.close();
       } catch {
@@ -154,13 +172,19 @@ function MonitorNavigator({ controller, readThumbnail }: MonitorNavigationProps)
         reading = false;
       }
     };
-    void draw();
-    const timer = window.setInterval(draw, THUMBNAIL_REFRESH_MS);
+    const needsDraw = frameKey === undefined || lastDrawnKeyRef.current !== frameKey;
+    if (needsDraw) void draw(true);
+    if (playing === false) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(() => void draw(false), THUMBNAIL_REFRESH_MS);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [readThumbnail, width, height]);
+  }, [readThumbnail, width, height, playing, frameKey]);
 
   const pointInNavigator = (event: ReactPointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();

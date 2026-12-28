@@ -286,7 +286,7 @@ def _generate_audio(
             text, str(reference_path), exaggeration=exaggeration, seed=7, auto_ezafe=False
         )
     else:
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"exaggeration": exaggeration}
         if reference_path is not None:
             kwargs["audio_prompt_path"] = str(reference_path)
         audio = engine.generate(text, **kwargs)
@@ -341,6 +341,44 @@ def _resolve_preset_reference(
     return None
 
 
+def _validate_conds_path(
+    conds_path: Path, model_dir: Path, presets_dir: Path | None = None
+) -> Path | None:
+    presets_root = presets_dir if presets_dir is not None else (model_dir.parent / "presets")
+    if _is_symlink_or_junction(presets_root):
+        raise ValueError("Speech presets root must not be a symlink or junction")
+    try:
+        resolved_root = presets_root.resolve(strict=True)
+    except OSError:
+        return None
+    if not conds_path.is_absolute():
+        candidate = presets_root / conds_path
+    else:
+        candidate = conds_path
+    try:
+        rel_parts = candidate.relative_to(presets_root).parts
+    except ValueError as error:
+        raise ValueError("condsPath must stay inside the speech presets directory") from error
+    current = presets_root
+    for part in rel_parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("condsPath must not contain path traversal segments")
+        current = current / part
+        if _is_symlink_or_junction(current):
+            raise ValueError("condsPath must not traverse symlinks or junctions")
+    if not _nonempty_file(candidate):
+        return None
+    try:
+        resolved_candidate = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved_candidate.is_relative_to(resolved_root):
+        raise ValueError("condsPath escapes the speech presets directory")
+    return resolved_candidate
+
+
 def synthesize(request: dict[str, Any], output_dir: Path) -> None:
     text, language, model_dir, reference_path, base_path = _validate_request(request)
     resolved_base = _verify_local_setup(model_dir, language, base_path)
@@ -352,7 +390,7 @@ def synthesize(request: dict[str, Any], output_dir: Path) -> None:
     )
     raw_conds_path = request.get("condsPath")
     conds_path = (
-        Path(raw_conds_path).expanduser()
+        _validate_conds_path(Path(raw_conds_path).expanduser(), model_dir, presets_dir)
         if isinstance(raw_conds_path, str) and raw_conds_path.strip()
         else None
     )

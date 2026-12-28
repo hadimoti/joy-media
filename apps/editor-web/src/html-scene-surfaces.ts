@@ -11,8 +11,12 @@ import {
   type ScenePreviewHost,
   type SceneSurfaceBitmap,
 } from '@joy-media/html-scene-runtime/browser';
-import { sourceTimeAtPlayhead } from '@joy-media/playback-engine';
-import type { AgentHtmlSceneRecordV1, VisualObjectV1 } from '@joy-media/project-schema';
+import {
+  sourceTimeAtVideoClipTime,
+  type AgentHtmlSceneRecordV1,
+  type TimeRemapV2,
+  type VisualObjectV1,
+} from '@joy-media/project-schema';
 
 type SceneVariables = Readonly<Record<string, Readonly<Record<string, string | number | boolean>>>>;
 
@@ -21,6 +25,10 @@ interface ClipLike {
   readonly startUs: number;
   readonly durationUs: number;
   readonly sourceInUs?: number | undefined;
+  readonly playbackRate?: number | undefined;
+  readonly reversed?: boolean | undefined;
+  readonly timeRemap?: TimeRemapV2 | undefined;
+  readonly speedCurve?: unknown;
 }
 
 interface CompositionLike {
@@ -32,6 +40,10 @@ interface UniversalTimelineItemLike {
   readonly startUs: number;
   readonly durationUs: number;
   readonly sourceInUs?: number | undefined;
+  readonly playbackRate?: number | undefined;
+  readonly reversed?: boolean | undefined;
+  readonly timeRemap?: TimeRemapV2 | undefined;
+  readonly speedCurve?: unknown;
   readonly source: { readonly kind: string; readonly id?: string | undefined };
 }
 
@@ -48,6 +60,7 @@ export function resolveHtmlSceneObjectTimesUs(
       { readonly items?: readonly UniversalTimelineItemLike[] } | undefined;
   },
   timelineProject: {
+    readonly rootCompositionId: string;
     readonly compositions: Readonly<Record<string, CompositionLike>>;
   },
   timeUs: number,
@@ -74,38 +87,49 @@ export function resolveHtmlSceneObjectTimesUs(
     }
   }
 
-  const clipIndex = new Map<
-    string,
-    { readonly startUs: number; readonly durationUs: number; readonly sourceInUs: number }
-  >();
-  const indexCompositions = (
-    compositions: Readonly<Record<string, CompositionLike>> | undefined,
-  ) => {
-    if (!compositions) return;
-    for (const comp of Object.values(compositions)) {
-      for (const track of comp.tracks) {
-        for (const clip of track.clips) {
-          if (!clipIndex.has(clip.id)) {
-            clipIndex.set(clip.id, {
-              startUs: clip.startUs,
-              durationUs: clip.durationUs,
-              sourceInUs: clip.sourceInUs ?? 0,
-            });
-          }
-        }
-      }
+  type IndexedClipTiming = {
+    readonly startUs: number;
+    readonly durationUs: number;
+    readonly sourceInUs: number;
+    readonly playbackRate?: number;
+    readonly reversed?: boolean;
+    readonly timeRemap?: TimeRemapV2;
+    readonly speedCurve?: unknown;
+  };
+  const clipIndex = new Map<string, IndexedClipTiming>();
+  const indexClip = (clip: {
+    readonly id: string;
+    readonly startUs: number;
+    readonly durationUs: number;
+    readonly sourceInUs?: number | undefined;
+    readonly playbackRate?: number | undefined;
+    readonly reversed?: boolean | undefined;
+    readonly timeRemap?: TimeRemapV2 | undefined;
+    readonly speedCurve?: unknown;
+  }) => {
+    if (clipIndex.has(clip.id)) return;
+    clipIndex.set(clip.id, {
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+      sourceInUs: clip.sourceInUs ?? 0,
+      ...(clip.playbackRate !== undefined ? { playbackRate: clip.playbackRate } : {}),
+      ...(clip.reversed !== undefined ? { reversed: clip.reversed } : {}),
+      ...(clip.timeRemap !== undefined ? { timeRemap: clip.timeRemap } : {}),
+      ...(clip.speedCurve !== undefined ? { speedCurve: clip.speedCurve } : {}),
+    });
+  };
+  const indexComposition = (composition: CompositionLike | undefined) => {
+    if (!composition) return;
+    for (const track of composition.tracks) {
+      for (const clip of track.clips) indexClip(clip);
     }
   };
-  indexCompositions(timelineProject.compositions);
-  indexCompositions(visualProject.compositions);
+  // Restrict direct clip indexing to the root composition to avoid unmapped
+  // nested-composition startUs collisions.
+  indexComposition(timelineProject.compositions[timelineProject.rootCompositionId]);
+  indexComposition(visualProject.compositions?.[timelineProject.rootCompositionId]);
   for (const item of visualProject.universalTimeline?.items ?? []) {
-    if (!clipIndex.has(item.id)) {
-      clipIndex.set(item.id, {
-        startUs: item.startUs,
-        durationUs: item.durationUs,
-        sourceInUs: item.sourceInUs ?? 0,
-      });
-    }
+    indexClip(item);
   }
 
   const fallbackTimeUs = Math.max(0, Math.round(timeUs));
@@ -117,9 +141,8 @@ export function resolveHtmlSceneObjectTimesUs(
       for (const clipId of boundClipIds) {
         const clip = clipIndex.get(clipId);
         if (clip === undefined) continue;
-        const localTimeUs = sourceTimeAtPlayhead(clip, timeUs);
-        if (localTimeUs !== undefined) {
-          resolvedTimeUs = Math.max(0, Math.round(localTimeUs));
+        if (timeUs >= clip.startUs && timeUs < clip.startUs + clip.durationUs) {
+          resolvedTimeUs = Math.max(0, Math.round(sourceTimeAtVideoClipTime(clip, timeUs)));
           break;
         }
       }

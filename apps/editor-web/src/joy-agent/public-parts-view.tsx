@@ -141,21 +141,35 @@ export function redactPublicToolDetail(raw: string | undefined): string | undefi
   return result.length > 240 ? `${result.slice(0, 237)}…` : result;
 }
 
+const MAX_REDACT_PAYLOAD_CACHE = 512;
+const redactFullToolPayloadCache = new Map<string, string | undefined>();
+
 function redactFullToolPayload(raw: string | undefined): string | undefined {
   if (raw === undefined) return undefined;
+  if (redactFullToolPayloadCache.has(raw)) {
+    return redactFullToolPayloadCache.get(raw);
+  }
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return undefined;
-  let result = trimmed;
-  for (const [pattern, replacement] of REDACT_PATTERNS) {
-    result = result.replace(pattern, replacement);
+  let formatted: string | undefined;
+  if (trimmed.length > 0) {
+    let result = trimmed;
+    for (const [pattern, replacement] of REDACT_PATTERNS) {
+      result = result.replace(pattern, replacement);
+    }
+    try {
+      const parsed: unknown = JSON.parse(result);
+      const pretty = JSON.stringify(parsed, null, 2);
+      formatted = pretty.length > 1400 ? `${pretty.slice(0, 1397)}…` : pretty;
+    } catch {
+      formatted = result.length > 1400 ? `${result.slice(0, 1397)}…` : result;
+    }
   }
-  try {
-    const parsed: unknown = JSON.parse(result);
-    const pretty = JSON.stringify(parsed, null, 2);
-    return pretty.length > 1400 ? `${pretty.slice(0, 1397)}…` : pretty;
-  } catch {
-    return result.length > 1400 ? `${result.slice(0, 1397)}…` : result;
+  if (redactFullToolPayloadCache.size >= MAX_REDACT_PAYLOAD_CACHE) {
+    const oldest = redactFullToolPayloadCache.keys().next().value as string | undefined;
+    if (oldest !== undefined) redactFullToolPayloadCache.delete(oldest);
   }
+  redactFullToolPayloadCache.set(raw, formatted);
+  return formatted;
 }
 
 function formatPublicToolRow(tool: PublicToolPartItem): FormattedToolStep {

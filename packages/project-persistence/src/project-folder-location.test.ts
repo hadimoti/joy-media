@@ -435,6 +435,52 @@ describe('PORT-03-T1 canonical root-boundary validation and atomic lifecycle', (
       existsSync(join(projectsRoot, projectFolderName('Should Not Persist', fixture.projectId))),
     ).toBe(false);
     expect(directoryInventory(renamed.value.folder)).toEqual(beforeRollbackInventory);
+
+    // Busy WAL checkpoint failure must leave sourceCanonical/project.sqlite 100% untouched.
+    const sourceDbPath = join(renamed.value.folder, 'project.sqlite');
+    const readerDb = new DatabaseSync(sourceDbPath);
+    const writerDb = new DatabaseSync(sourceDbPath);
+    try {
+      readerDb.exec('PRAGMA journal_mode = WAL; BEGIN; SELECT count(*) FROM sqlite_schema;');
+      writerDb.exec(
+        'PRAGMA wal_autocheckpoint = 0; CREATE TABLE IF NOT EXISTS busy_pin (v INTEGER); INSERT INTO busy_pin VALUES (1);',
+      );
+      const sqliteBytesBeforeBusy = createHash('sha256')
+        .update(readFileSync(sourceDbPath))
+        .digest('hex');
+      const busyRename = await renameProjectFolder({
+        projectsRoot,
+        sourceFolder: renamed.value.folder,
+        newTitle: 'Busy Should Not Mutate',
+        catalogPath,
+      });
+      expect(busyRename.ok).toBe(false);
+      if (!busyRename.ok) {
+        expect(busyRename.code).toBe('busy');
+      }
+      expect(existsSync(renamed.value.folder)).toBe(true);
+      expect(
+        existsSync(
+          join(projectsRoot, projectFolderName('Busy Should Not Mutate', fixture.projectId)),
+        ),
+      ).toBe(false);
+      expect(createHash('sha256').update(readFileSync(sourceDbPath)).digest('hex')).toBe(
+        sqliteBytesBeforeBusy,
+      );
+    } finally {
+      readerDb.exec('ROLLBACK;');
+      readerDb.close();
+      writerDb.close();
+    }
+    const checkDb = new DatabaseSync(sourceDbPath, { readOnly: true });
+    try {
+      const profile = checkDb
+        .prepare('SELECT display_name FROM joy_folder_profile WHERE project_id = ?')
+        .get(fixture.projectId) as { readonly display_name?: string } | undefined;
+      expect(profile?.display_name).not.toBe('Busy Should Not Mutate');
+    } finally {
+      checkDb.close();
+    }
   });
 
   it('atomically moves across roots with EXDEV copy+verify+swap fallback and refuses move-into-self/descendant', async () => {
