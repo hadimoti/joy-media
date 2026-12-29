@@ -54,7 +54,7 @@ The runner policy is enforced by two offline test suites:
   persist `RUNNER_TOKEN`, and the explicit
   `--configure-only` / long-running `run.sh` split.
 
-`.github/workflows/ci.yml` runs on manual dispatch, on pull requests, and on pushes to main.
+`.github/workflows/ci.yml` runs on manual dispatch and on pushes to main.
 `.github/workflows/ci-dev.yml` runs on manual dispatch and on pull requests into main. Both run on
 GitHub-hosted `ubuntu-latest`, so pull-request code runs in GitHub's ephemeral VMs, not on the PC.
 
