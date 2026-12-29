@@ -37,14 +37,54 @@ permissions:
   contents: read
 
 jobs:
-  static-and-unit:
-    name: static + unit/integration (development verification)
+  static-checks:
+    name: static checks + builds (development verification)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          fetch-depth: 0
+          node-version: 22
+      - name: Verify runner toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          corepack enable pnpm
+          pnpm --version
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck all workspace references (single tsc -b pass)
+        run: pnpm typecheck
+      - name: Lint
+        run: pnpm lint
+      - name: Format check
+        run: pnpm format:check
+      - name: Non-tsc workspace builds (100% parity with pnpm build without 43 redundant tsc spawns)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @joy-media/adapter-openrouter build
+          pnpm --filter @joy-media/editor-web build
+          pnpm --filter @joy-media/cli run bundle
+          pnpm --filter @joy-media/desktop exec node scripts/copy-static.mjs
+          pnpm --filter @joy-media/account-web build
+          pnpm --filter @joy-media/site build
+      - name: Production dependency audit
+        run: pnpm audit:prod
+      - name: Harness unit tests (cross-platform subset — POSIX cases run on the Linux release gate)
+        run: pnpm run test:harness
+
+  unit-shard:
+    name: unit/integration shard ${{ matrix.shard }}/4 (development verification)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -61,14 +101,17 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: pnpm install --frozen-lockfile
-      - name: verify:ci (format, lint, typecheck, full vitest, build, prod audit)
-        run: pnpm run verify:ci
-      - name: harness unit tests (cross-platform subset — POSIX cases run on the Linux release gate)
-        run: pnpm run test:harness
+      - name: Build CLI, Worker, and provider-oauth runtime artifacts for unit/integration suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec tsc -b apps/cli
+          pnpm --filter @joy-media/cli run bundle
+      - name: Run Vitest shard ${{ matrix.shard }}/4
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/4
 
   browser:
     name: browser suite (development verification) — ${{ matrix.label }}
-    needs: static-and-unit
     strategy:
       fail-fast: false
       matrix:
@@ -178,7 +221,7 @@ jobs:
 
   development-verification-summary:
     name: development verification summary (NOT release approval)
-    needs: [static-and-unit, browser, site-build]
+    needs: [static-checks, unit-shard, browser, site-build]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -192,7 +235,7 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          # Structured, name-keyed evaluation (shared with release-candidate-v2).
+          # Structured, name-keyed evaluation (shared with release-candidate-v3).
           node --experimental-strip-types tooling/release/src/ci-gate-summary.ts "$NEEDS_JSON" \
-            'static-and-unit,browser,site-build'
+            'static-checks,unit-shard,browser,site-build'
           echo 'development verification passed — this is NOT a release approval'
