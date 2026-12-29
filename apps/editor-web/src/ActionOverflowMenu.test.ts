@@ -11,16 +11,6 @@ import { ActionOverflowMenu } from './ActionOverflowMenu.js';
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('timeline overflow contract', () => {
-  it('documents the stable priority order for compact panels', () => {
-    expect(['add-track', 'marker', 'duplicate', 'delete', 'flow']).toEqual([
-      'add-track',
-      'marker',
-      'duplicate',
-      'delete',
-      'flow',
-    ]);
-  });
-
   it('keeps the compact overflow trigger visibly discoverable', () => {
     const markup = renderToStaticMarkup(createElement(ActionOverflowMenu, { items: [] }));
 

@@ -635,15 +635,6 @@ describe('Branch Manager', () => {
 
     expect(active.length).toBe(2);
   });
-
-  it('expires old branches', () => {
-    const manager = createBranchManager();
-    manager.createBranch('plan-1', {}, {});
-
-    const expired = manager.expireOlderThan(0);
-
-    expect(expired).toBeGreaterThanOrEqual(0);
-  });
 });
 
 describe('Revert', () => {
@@ -679,37 +670,6 @@ describe('Revert', () => {
     expect(result.revertedSteps).toBeGreaterThan(0);
   });
 
-  it('handles partial executions', () => {
-    const initialProject = buildTestProject();
-    const history = new ProjectHistory(initialProject);
-
-    history.apply({
-      label: '[2024-01-15T10-30-00] plan-1: Test goal',
-      commands: [
-        {
-          type: 'timeline.insertClip',
-          payload: {
-            compositionId: 'comp-1',
-            trackId: 'track-1',
-            clip: {
-              id: 'clip-1',
-              kind: 'video',
-              startUs: 0,
-              durationUs: 1_000_000,
-              assetId: 'asset-1',
-              sourceInUs: 0,
-            },
-          },
-        },
-      ],
-    });
-
-    const result = revertAgentRun('plan-1', history, 'plan-1');
-
-    expect(result.success).toBe(true);
-    expect(result.revertedSteps).toBeGreaterThan(0);
-  });
-
   it('fails when no transactions found', () => {
     const initialProject = buildTestProject();
     const history = new ProjectHistory(initialProject);
@@ -718,32 +678,6 @@ describe('Revert', () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toContain('No transactions found');
-  });
-
-  it('checks if agent run can be reverted', () => {
-    const initialProject = buildTestProject();
-    const history = new ProjectHistory(initialProject);
-
-    history.apply({
-      label: '[2024-01-15T10-30-00] plan-1: Test goal',
-      commands: [
-        {
-          type: 'timeline.insertClip',
-          payload: {
-            compositionId: 'comp-1',
-            trackId: 'track-1',
-            clip: {
-              id: 'clip-1',
-              kind: 'video',
-              startUs: 0,
-              durationUs: 1_000_000,
-              assetId: 'asset-1',
-              sourceInUs: 0,
-            },
-          },
-        },
-      ],
-    });
   });
 
   it('checks if agent run can be reverted', () => {

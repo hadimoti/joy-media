@@ -291,12 +291,11 @@ describe('runScopedLookToolLoop — actual agent Look tool-loop (GAP 5)', () => 
 
   it('fails the loop (nothing staged) when the run scope is no longer current', async () => {
     const { session } = newSession();
-    const { deps, preparedChanges, scope } = makeDeps(session, APPLY_INTENT, {
+    const { deps, scope } = makeDeps(session, APPLY_INTENT, {
       authorityCurrent: false,
     });
     const result = await runScopedLookToolLoop(deps, { scope, prompt: 'apply' });
     expect(result.kind).toBe('failed');
-    expect(preparedChanges).toBeDefined();
   });
 
   it('an agent look_update stages a recompiled instance with the requested control value', async () => {

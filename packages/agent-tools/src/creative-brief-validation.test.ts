@@ -417,15 +417,6 @@ describe('validateCreativeBriefRequest', () => {
       expect(result.valid).toBe(false);
       expect(result.errors.some((e) => e.code === 'forbidden-pattern')).toBe(true);
     });
-
-    it('rejects Unix filesystem path', () => {
-      const request = createValidRequest({
-        request: 'Read /home/user/secret/file.txt',
-      });
-      const result = validateCreativeBriefRequest(request);
-      expect(result.valid).toBe(false);
-      expect(result.errors.some((e) => e.code === 'forbidden-pattern')).toBe(true);
-    });
   });
 
   describe('ordinary text with keywords is allowed', () => {

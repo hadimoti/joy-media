@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ProviderUnavailableError } from '@joy-media/provider-sdk';
 import type { BrowserControlPlaneClient } from './control-plane-client.js';
 import { transcribeReferenceCaption } from './local-transcription.js';
 import { DesktopSpeechError } from './local-media-client.js';
@@ -312,10 +311,6 @@ describe('transcribeReferenceCaption (live + fixture fallback)', () => {
     await expect(
       transcribeReferenceCaption('caption-en', 'en-US', client, { media, mediaType: 'audio/wav' }),
     ).rejects.toThrow('Local Whisper is not configured.');
-  });
-
-  it('keeps ProviderUnavailableError typed for callers', () => {
-    expect(ProviderUnavailableError.name).toBe('ProviderUnavailableError');
   });
 
   it('uses first-party speech without loading media', async () => {

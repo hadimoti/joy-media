@@ -17,10 +17,7 @@ import {
 } from './asset-library-identity.js';
 import { assetLibraryItemKey, indexAssetLibraryCatalogs } from './asset-library-state.js';
 import type { BrowserAsset } from './control-plane-client.js';
-import {
-  registerEditorPointerDndRoot,
-  type EditorPointerDragPayload,
-} from './editor-pointer-dnd.js';
+import { registerEditorPointerDndRoot } from './editor-pointer-dnd.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -592,9 +589,6 @@ describe('AssetLibraryPanel root-aware async lifecycles (1B-02 mounted)', () => 
       });
       expect(onDrop).not.toHaveBeenCalled();
       expect(document.body.dataset.editorPointerDragging).toBeUndefined();
-      // Keep type import referenced
-      const _unusedPayloadType: EditorPointerDragPayload | undefined = undefined;
-      expect(_unusedPayloadType).toBeUndefined();
     } finally {
       document.elementFromPoint = origElementFromPoint;
       unregisterDnd();
