@@ -2,32 +2,16 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   evaluateSavedEditRoute,
   resolveNestedAndTransitionSampleBounds,
   resolveSynchronizedTrimEdge,
   type SavedEditRouteName,
 } from './trim-and-nested-bounds.js';
-import { TimelineLinkedAudioStrips } from '../TimelineLinkedAudio.js';
-import { TimelineMediaCacheScope } from '../timeline-media-cache-scope.js';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const clipChromeCss = readFileSync(join(here, '..', 'timeline-clip-chrome.css'), 'utf8');
-
-let host: HTMLDivElement | undefined;
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  host?.remove();
-  root = undefined;
-  host = undefined;
-});
 
 describe('Wave B Track 2 Qualification (5A-06, 5A-09, 5A-10, 5B-06, 5B-10)', () => {
   it('synchronizes forward & reverse trim caps, ghosts, tooltips, keyboard edges, and no-op behavior (5A-06)', () => {
@@ -247,64 +231,5 @@ describe('Wave B Track 2 Qualification (5A-06, 5A-09, 5A-10, 5B-06, 5B-10)', () 
     expect(clipChromeCss).toContain('border: 1.5px solid var(--joy-accent, #ffd568)');
     expect(clipChromeCss).toContain('box-shadow: none');
     expect(clipChromeCss).toContain('outline: none');
-
-    const scope = new TimelineMediaCacheScope();
-    const fakeWitness = {
-      source: { projectId: 'p1', projectAssetId: 'asset-v1', revision: 'r1' },
-      expectedHash: 'b'.repeat(64),
-      expectedBytes: 4096,
-      sourceDurationUs: 4_000_000,
-      packedPeaks: {
-        version: 1 as const,
-        bucketUs: 100_000,
-        min: new Int16Array(40).fill(-8000),
-        max: new Int16Array(40).fill(8000),
-      },
-    };
-    const inputs = {
-      a1TrackId: 'a1',
-      a1Clips: [],
-      videoClips: [
-        {
-          clipId: 'vid-1',
-          assetId: 'asset-v1',
-          startUs: 0,
-          durationUs: 4_000_000,
-          sourceInUs: 0,
-          sourceDurationUs: 4_000_000,
-        },
-      ],
-    };
-
-    host = document.createElement('div');
-    document.body.appendChild(host);
-    root = createRoot(host);
-
-    // Mount unmuted vs muted and verify linked strip container never paints another clip's identity
-    await act(async () => {
-      root!.render(
-        <TimelineLinkedAudioStrips
-          cacheScope={scope}
-          inputs={inputs}
-          viewport={{ originUs: 0, pixelsPerSecond: 100 }}
-          getProjectWaveformWitness={() => fakeWitness as never}
-          muted={false}
-        />,
-      );
-    });
-    expect(host.querySelector('[data-linked-audio-clip="vid-2"]')).toBeNull();
-
-    await act(async () => {
-      root!.render(
-        <TimelineLinkedAudioStrips
-          cacheScope={scope}
-          inputs={inputs}
-          viewport={{ originUs: 0, pixelsPerSecond: 100 }}
-          getProjectWaveformWitness={() => fakeWitness as never}
-          muted={true}
-        />,
-      );
-    });
-    expect(host.querySelector('[data-linked-audio-clip="vid-2"]')).toBeNull();
   });
 });

@@ -123,6 +123,5 @@ describe('5B-03 / 5B-11: Virtualized picture & waveform resource bounds and leak
     });
     expect(layout.visibleRows.length).toBeLessThan(20);
     expect(layout.hasAnyOverlap).toBe(false);
-    expect(vi.fn).toBeDefined();
   });
 });

@@ -128,10 +128,6 @@ function cssRuleBody(stylesheet: string, selector: string, fromIndex = 0): strin
 }
 
 describe('workspace presets', () => {
-  it('keeps the edit preset as the normal seeded layout', () => {
-    expect(workspacePresetLayout('edit', 'vertical')).toBeDefined();
-  });
-
   it('keeps a solid-black app canvas, obsidian panel tokens, and readable panel headers across presets', async () => {
     const stylesheet = await readFile(new URL('./app.css', import.meta.url), 'utf8');
     const appSource = await readFile(new URL('./App.tsx', import.meta.url), 'utf8');

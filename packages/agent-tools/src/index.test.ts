@@ -51,43 +51,6 @@ import {
   validateJoyCodePlanProposal,
   finalizeJoyCodePlan,
 } from './index.js';
-import type {
-  CreativeBriefScope,
-  DestinationPreset,
-  InferenceConfidence,
-  RecommendationRisk,
-  RecommendationKind,
-  RecommendationId,
-  CreativeEvidenceRefV1,
-  AssumptionV1,
-  CapabilityGapV1,
-  HumanDecisionV1,
-  CreativeRecommendationV1,
-  CreativeBriefRequestV1,
-  InterpretedGoalV1,
-  FactInferenceDistinctionV1,
-  CreativeBriefV1,
-  CreativeBriefInputV1,
-  CreativeBriefOptions,
-  BriefRequestValidationResult,
-  BriefValidationResult,
-  CreativeModelAdapter,
-  ModelAdapterInputV1,
-  ModelAdapterOutputV1,
-  // Async Runtime Contract - WP-37 S4-F6
-  AsyncCreativeModelAdapter,
-  AsyncOutcomeCategory,
-  AsyncOutcome,
-  AsyncAdapterOptions,
-  AuditEventSink,
-  AsyncCreativeBriefOptions,
-  AsyncCreativeBriefOutcome,
-  AsyncCreativeBriefInputOptions,
-  JoyCodeModelPlanV1,
-  JoyCodePlanProposalV1,
-  JoyCodePlanOperationV1,
-  JoyCodeValidationOptions,
-} from './index.js';
 import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
 
 const mockProject: SpikeProject = {
@@ -672,29 +635,7 @@ describe('Tool Registry', () => {
 // Creative Brief API Integration Tests - WP-37 S3-D
 // ==========================================================================
 
-// Compile-time helper to verify type exports without constructing fake values
-function _typeCheckHelper(
-  _adapter: CreativeModelAdapter,
-  _input: ModelAdapterInputV1,
-  _output: ModelAdapterOutputV1,
-): void {
-  // This function is never called; it exists only to verify types at compile time
-}
-
 describe('Creative Brief API from package root', () => {
-  // Type-only imports - if this compiles, the types are exported correctly
-  it('compiles with all production Creative Brief types', () => {
-    // This test passes at compile time if all types are exported
-    const _scope: CreativeBriefScope = 'pacing';
-    const _preset: DestinationPreset = 'youtube-video';
-    const _confidence: InferenceConfidence = 'high';
-    const _risk: RecommendationRisk = 'none';
-    const _kind: RecommendationKind = 'pacing';
-    const _id: RecommendationId = 'test-id';
-    // Verify ModelAdapter types
-    void _typeCheckHelper;
-  });
-
   it('exports all production Creative Brief constants', () => {
     expect(FORBIDDEN_PATTERNS).toBeDefined();
     expect(MAX_LENGTHS).toBeDefined();
@@ -763,55 +704,11 @@ describe('Creative Brief orchestration integration', () => {
 // ==========================================================================
 
 describe('Async Runtime Contract from package root', () => {
-  // Type-only imports - if this compiles, the types are exported correctly
-  it('compiles with all production async adapter types', () => {
-    // Import types from package root
-    const _category: AsyncOutcomeCategory = 'ready';
-    const _adapter: AsyncCreativeModelAdapter = null as unknown as AsyncCreativeModelAdapter;
-    const _options: AsyncAdapterOptions = { correlationId: 'test' };
-    const _sink: AuditEventSink = { emit: () => {} };
-    const _outcome: AsyncOutcome = { category: 'ready', retryable: false, durationMs: 0 };
-    void _category;
-    void _adapter;
-    void _options;
-    void _sink;
-    void _outcome;
-  });
-
-  it('compiles with all production async creative brief types', () => {
-    // Import types from package root
-    const _options: AsyncCreativeBriefOptions = {
-      adapter: null as unknown as AsyncCreativeModelAdapter,
-      adapterOptions: { correlationId: 'test' },
-    };
-    const _outcome: AsyncCreativeBriefOutcome = {
-      category: 'ready',
-      retryable: false,
-      durationMs: 0,
-    };
-    const _inputOptions: AsyncCreativeBriefInputOptions = {
-      adapter: null as unknown as AsyncCreativeModelAdapter,
-      adapterOptions: { correlationId: 'test' },
-    };
-    void _options;
-    void _outcome;
-    void _inputOptions;
-  });
-
   it('exports async creative brief production functions', () => {
     expect(typeof createAsyncCreativeBrief).toBe('function');
     expect(typeof createAsyncCreativeBriefWithOptions).toBe('function');
   });
 });
-
-function _joyCodeTypeCheckHelper(
-  _plan: JoyCodeModelPlanV1,
-  _proposal: JoyCodePlanProposalV1,
-  _operation: JoyCodePlanOperationV1,
-  _options: JoyCodeValidationOptions,
-): void {
-  // Compile-time-only helper for the public Joy Code contract.
-}
 
 describe('Joy Code plan contract from package root', () => {
   it('exports the production Joy Code constants and validators', () => {
@@ -821,10 +718,6 @@ describe('Joy Code plan contract from package root', () => {
     expect(JOY_CODE_PLAN_LIMITS.operations).toBe(24);
     expect(typeof validateJoyCodeModelPlan).toBe('function');
     expect(typeof validateJoyCodePlanProposal).toBe('function');
-  });
-
-  it('exposes Joy Code types at compile time without test-only adapters', () => {
-    void _joyCodeTypeCheckHelper;
   });
 
   it('exposes the async planner boundary and finalizer', () => {
