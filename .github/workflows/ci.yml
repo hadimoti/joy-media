@@ -1,19 +1,19 @@
 name: ci
 
-# DEVELOPMENT VERIFICATION (push-only legacy lane) — superseded by ci-dev.yml
-# for the developer feedback loop. Kept here for the legacy `push to main`
-# trigger. All jobs run on owner-controlled self-hosted runners, NOT on
-# GitHub-hosted minutes: GitHub-hosted Actions minutes/billing are
-# unavailable from Iran, so every job in this repository targets an
-# allowed PC Docker self-hosted runner label. See:
-#   - tooling/release/src/ci-runner-policy.test.ts (offline enforcement)
-#   - ops/self-hosted/linux-runner/ (Linux Docker runner contract)
-#   - docs/SELF-HOSTED-CI.md (the full runner policy)
+# MAINLINE VERIFICATION (`push` to `main` and manual `workflow_dispatch`).
+# Pull-request verification runs exclusively in `ci-dev.yml` (which owns the
+# required `development verification summary (NOT release approval)` check),
+# so `pull_request:` is intentionally omitted here to avoid running two full
+# duplicate CI suites on every PR commit.
 #
+# All jobs in this workflow target GitHub-hosted `ubuntu-latest` (free for
+# public repositories). Release and acceptance workflows run on self-hosted
+# Docker runners. See:
+#   - tooling/release/src/ci-runner-policy.test.ts (offline enforcement)
+#   - docs/SELF-HOSTED-CI.md (full runner policy)
 
 on:
   workflow_dispatch:
-  pull_request:
   push:
     branches: [main]
 concurrency:
