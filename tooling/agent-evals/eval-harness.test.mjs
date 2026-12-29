@@ -11,7 +11,13 @@ import {
   verifyEvidenceBundle,
   writeEvidenceBundle,
 } from './run-evals.mjs';
-import { makeResult } from './validators.mjs';
+import {
+  makeResult,
+  parseCssRules,
+  validateCrlfHashNormalization,
+  validateRtlLayoutCss,
+  validateTestFileHygiene,
+} from './validators.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -173,4 +179,29 @@ test('tamper-evident evidence bundle writes manifest.sha256 and detects tamperin
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('validator edge cases: balanced test bodies, @media selectors, .joy-panel-root descendants, and CRLF pair', () => {
+  const nestedTest = `it('nested callbacks before expect', () => {
+    const rows = [1, 2].map((n) => {
+      return { value: n };
+    });
+    expect(rows.length).toBe(2);
+  });`;
+  const hygiene = validateTestFileHygiene(nestedTest, 'nested.test.ts');
+  assert.equal(hygiene.ok, true);
+
+  const rules = parseCssRules('@media (max-width: 600px) { .section-kicker { font-size: 11px; } }');
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].selector, '.section-kicker');
+
+  const descendantCss = validateRtlLayoutCss(
+    '.joy-panel-root .library-card-grid { padding: 0.45rem; }',
+    'library-panels.css',
+  );
+  assert.equal(descendantCss.ok, true);
+
+  const mismatchedCrlf = validateCrlfHashNormalization('a\nb', 'a\r\nc', (s) => s);
+  assert.equal(mismatchedCrlf.ok, false);
+  assert.equal(mismatchedCrlf.violations[0].ruleId, 'WIN_CRLF_UNNORMALIZED_HASH');
 });

@@ -265,23 +265,35 @@ export function parseCssRules(source) {
   const text = stripCssComments(normalizeLf(source));
   const found = [];
   const stack = [];
-  let lastClose = 0;
+  let selectorStart = 0;
   for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === '{') {
-      stack.push(index);
-    } else if (text[index] === '}' && stack.length > 0) {
-      const open = stack.pop();
+    const ch = text[index];
+    if (ch === ';' && stack.length === 0) {
+      selectorStart = index + 1;
+    } else if (ch === '{') {
+      const selector = text.slice(selectorStart, index).trim().replace(/\s+/g, ' ');
+      stack.push({ open: index, selector });
+      selectorStart = index + 1;
+    } else if (ch === '}' && stack.length > 0) {
+      const { open, selector } = stack.pop();
       const inner = text.slice(open + 1, index);
       if (!inner.includes('{')) {
-        found.push({
-          selector: text.slice(lastClose, open).trim().replace(/\s+/g, ' '),
-          body: inner,
-        });
+        found.push({ selector, body: inner });
       }
-      lastClose = index + 1;
+      selectorStart = index + 1;
     }
   }
   return found;
+}
+
+function selectorTargetsJoyPanelRoot(selector) {
+  return selector.split(',').some((branch) => {
+    const trimmed = branch.trim();
+    if (!trimmed) return false;
+    const segments = trimmed.split(/\s*(?:>|\+|~)\s*|\s+/);
+    const subject = segments[segments.length - 1] ?? '';
+    return /\.joy-panel-root(?![\w-])/.test(subject);
+  });
 }
 
 export function validateRtlLayoutCss(cssSource, location = 'fixture.css') {
@@ -302,7 +314,7 @@ export function validateRtlLayoutCss(cssSource, location = 'fixture.css') {
       });
     }
 
-    if (/(?:^|[,\s])\.joy-panel-root\b/.test(rule.selector)) {
+    if (selectorTargetsJoyPanelRoot(rule.selector)) {
       const padMatch = /(?:^|;)\s*padding\s*:\s*([^;]+)/i.exec(rule.body);
       if (padMatch) {
         const val = padMatch[1].trim();
@@ -843,10 +855,19 @@ export function validatePowerShell51Command(command, location = 'ps51-command') 
 
 export function validateCrlfHashNormalization(textA, textB, hashFn) {
   const violations = [];
-  const assertions = 1;
-  const lf = normalizeLf(textA);
-  const crlf = lf.replace(/\n/g, '\r\n');
-  if (hashFn(lf) !== hashFn(crlf)) {
+  let assertions = 0;
+
+  assertions += 1;
+  if (normalizeLf(textA) !== normalizeLf(textB)) {
+    violations.push({
+      ruleId: 'WIN_CRLF_UNNORMALIZED_HASH',
+      location: 'crlf-hash-check',
+      message: 'Input pair differs in content beyond CRLF/LF line endings.',
+    });
+  }
+
+  assertions += 1;
+  if (hashFn(textA) !== hashFn(textB)) {
     violations.push({
       ruleId: 'WIN_CRLF_UNNORMALIZED_HASH',
       location: 'crlf-hash-check',
@@ -967,7 +988,75 @@ export function validateVitestConfigSource(source, location = 'vitest.config.ts'
   return makeResult(assertions, violations);
 }
 
-export function validateTestFileHygiene(source, location = 'fixture.test.ts') {
+function extractTestCallbackBodies(text) {
+  const bodies = [];
+  const headerPattern =
+    /\b(?:it|test)\s*\(\s*(['"`])(?:\\.|(?!\1)[^\\])*\1\s*,\s*(?:async\s*)?(?:\([^)]*\)\s*=>|function\s*\([^)]*\))\s*\{/g;
+
+  for (const match of text.matchAll(headerPattern)) {
+    const openBrace = match.index + match[0].length - 1;
+    let depth = 1;
+    let quote = null;
+    let inLineComment = false;
+    let inBlockComment = false;
+    let i = openBrace + 1;
+
+    for (; i < text.length && depth > 0; i += 1) {
+      const ch = text[i];
+      const next = text[i + 1];
+
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i += 1;
+        }
+        continue;
+      }
+      if (quote) {
+        if (ch === '\\') {
+          i += 1;
+        } else if (ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+      }
+    }
+
+    if (depth === 0) {
+      bodies.push(text.slice(openBrace + 1, i - 1));
+    }
+  }
+  return bodies;
+}
+
+export function validateTestFileHygiene(
+  source,
+  location = 'fixture.test.ts',
+  { checkZeroAssertions = true } = {},
+) {
   const violations = [];
   let assertions = 0;
   const text = normalizeLf(source);
@@ -995,17 +1084,16 @@ export function validateTestFileHygiene(source, location = 'fixture.test.ts') {
   }
 
   // Ban zero-assertion test blocks (DevKit A10/A15 anti-false-success)
-  assertions += 1;
-  const testCallPattern =
-    /\b(?:it|test)\s*\(\s*['"`][^'"`]+['"`]\s*,\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{([\s\S]*?)\n\s*\}\s*\)/g;
-  for (const match of text.matchAll(testCallPattern)) {
-    const body = match[1];
-    if (!/\b(?:expect|assert)\s*[.(]/.test(body)) {
-      violations.push({
-        ruleId: 'ZERO_ASSERTION_EVAL_TEST',
-        location,
-        message: 'Test block executes zero expect()/assert.* assertions (false-success hazard).',
-      });
+  if (checkZeroAssertions) {
+    assertions += 1;
+    for (const body of extractTestCallbackBodies(text)) {
+      if (!/\b(?:expect|assert)\s*[.(]/.test(body)) {
+        violations.push({
+          ruleId: 'ZERO_ASSERTION_EVAL_TEST',
+          location,
+          message: 'Test block executes zero expect()/assert.* assertions (false-success hazard).',
+        });
+      }
     }
   }
 
@@ -1111,18 +1199,28 @@ export function validateAgentWiring(repoState) {
     });
   }
 
-  assertions += 1;
-  const allDeps = {
-    ...(repoState.packageJson?.dependencies ?? {}),
-    ...(repoState.packageJson?.devDependencies ?? {}),
-  };
-  const agplDep = Object.keys(allDeps).find((dep) => /essentia/i.test(dep));
-  if (agplDep) {
-    violations.push({
-      ruleId: 'FORBIDDEN_AGPL_DEP',
-      location: 'package.json',
-      message: `Forbidden AGPL/GPL dependency "${agplDep}" detected.`,
-    });
+  const packagesToScan =
+    Array.isArray(repoState.workspacePackages) && repoState.workspacePackages.length > 0
+      ? repoState.workspacePackages
+      : [{ file: 'package.json', packageJson: repoState.packageJson ?? {} }];
+
+  for (const pkgEntry of packagesToScan) {
+    assertions += 1;
+    const pkg = pkgEntry.packageJson ?? {};
+    const allDeps = {
+      ...(pkg.dependencies ?? {}),
+      ...(pkg.devDependencies ?? {}),
+      ...(pkg.optionalDependencies ?? {}),
+      ...(pkg.peerDependencies ?? {}),
+    };
+    const agplDep = Object.keys(allDeps).find((dep) => /essentia/i.test(dep));
+    if (agplDep) {
+      violations.push({
+        ruleId: 'FORBIDDEN_AGPL_DEP',
+        location: pkgEntry.file,
+        message: `Forbidden AGPL/GPL dependency "${agplDep}" detected in ${pkgEntry.file}.`,
+      });
+    }
   }
 
   return makeResult(assertions, violations);

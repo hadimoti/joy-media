@@ -63,7 +63,7 @@ This file codifies the verified invariants, Windows-safe command recipes, and re
 
 - **CI runner policy (`tooling/release/src/ci-runner-policy.test.ts`):** `ubuntu-latest` is allowed **only** in `.github/workflows/ci.yml` and `.github/workflows/ci-dev.yml`. Never use `windows-*` or `macos-*` hosted runners. All release/acceptance jobs must target the declared self-hosted Docker tuples.
 - **Self-hosted runner contract (`tooling/release/src/ci-runner-contract.test.ts`):** Pin base images and binaries in `ops/self-hosted/linux-runner/Dockerfile` to full 64-hex SHA-256 digests and run as non-root `joyci`.
-- **Version lockstep (`tooling/release/src/version-sources.test.ts`):** Update all 9 version sources together (`apps/desktop`, `apps/cli`, `apps/site`, `CLI_VERSION`, `JOY_MCP_HOST_VERSION`, `Setup.cs`, `build-installer.ps1`).
+- **Version lockstep (`tooling/release/src/version-sources.test.ts`):** Update all version sources together (`apps/desktop/package.json`, `apps/cli/package.json`, `apps/site/package.json`, `apps/cli/src/version.ts` `CLI_VERSION`, `packages/agent-tools/src/mcp-server.ts` `JOY_MCP_HOST_VERSION`, `apps/desktop/installer/Setup.cs` `ProductVersion`, `apps/desktop/installer/build-installer.ps1`, and `expectedVersion` in `version-sources.test.ts` — backing all 9 lockstep assertions).
 - **Security & license firewall:** Keep renderer file references opaque (`OpaqueFileRef`, no raw host paths over IPC), maintain MIT/Apache-2.0 notices, never introduce AGPL/GPL packages (e.g., `Essentia.js`), and never commit `.codegraph/` into Git.
 
 ## 9. Test & Eval Hygiene (`JOY-Local-DevKit` Aligned)

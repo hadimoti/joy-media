@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -41,6 +42,46 @@ function mergeResults(results, advisories = []) {
 function captureFirst(source, regex) {
   const match = source ? regex.exec(source) : null;
   return match ? match[1] : null;
+}
+
+function isCodegraphTrackedInRepo(repoRoot) {
+  if (existsSync(join(repoRoot, '.git'))) {
+    try {
+      const tracked = execFileSync('git', ['-C', repoRoot, 'ls-files', '--', '.codegraph'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      }).trim();
+      return tracked.length > 0;
+    } catch {
+      // Fall through to filesystem check when git is unavailable.
+    }
+  }
+  return existsSync(resolve(repoRoot, '.codegraph'));
+}
+
+function collectWorkspacePackageJsons(repoRoot) {
+  const entries = [];
+  const rootPkgText = readFileSafe(join(repoRoot, 'package.json'));
+  if (rootPkgText) {
+    entries.push({ file: 'package.json', packageJson: JSON.parse(rootPkgText) });
+  }
+  for (const parent of ['apps', 'packages', 'tooling']) {
+    const parentDir = join(repoRoot, parent);
+    if (!existsSync(parentDir)) continue;
+    for (const dirent of readdirSync(parentDir, { withFileTypes: true })) {
+      if (!dirent.isDirectory()) continue;
+      const rel = `${parent}/${dirent.name}/package.json`;
+      const raw = readFileSafe(join(repoRoot, rel));
+      if (!raw) continue;
+      try {
+        entries.push({ file: rel, packageJson: JSON.parse(raw) });
+      } catch {
+        // Ignore malformed non-JSON fixtures.
+      }
+    }
+  }
+  return entries.sort((a, b) => a.file.localeCompare(b.file));
 }
 
 function makeHealthyCasHandler() {
@@ -302,6 +343,9 @@ export const EVAL_CASES = [
               flex-direction: column;
               padding: 0;
             }
+            .joy-panel-root .library-card-grid {
+              padding: 0.45rem;
+            }
             [dir="rtl"] .skip-link {
               inset-inline-start: 12px;
               padding-inline-start: 8px;
@@ -419,6 +463,9 @@ export const EVAL_CASES = [
                 .panel-tab-badge { font-size: 0.75rem; }
                 .section-kicker { font-size: 11px; text-transform: uppercase; }
                 .section-kicker span { font-size: 0.6875rem; }
+                @media (max-width: 600px) {
+                  .section-kicker { font-size: 11px; }
+                }
                 .token-copy { font-size: var(--joy-type-2xs); }
               `,
             },
@@ -560,17 +607,28 @@ export const EVAL_CASES = [
       },
     ],
     runRepoCheck: (repoRoot) => {
-      const agentPanel = readFileSafe(join(repoRoot, 'apps/editor-web/src/AgentPanel.tsx')) ?? '';
       const agentsMd = readFileSafe(join(repoRoot, 'AGENTS.md'));
       const advisories = [];
-
-      const panelScan = validateElectronUiPatterns(
-        agentPanel,
-        'apps/editor-web/src/AgentPanel.tsx',
+      const editorProdFiles = collectRepoFilesRelative(
+        repoRoot,
+        'apps/editor-web/src',
+        (_f, name) => /\.(?:ts|tsx)$/.test(name) && !/\.test\.(?:ts|tsx)$/.test(name),
       );
-      for (const v of panelScan.violations) {
-        if (v.ruleId === 'SCALAR_ACTIVE_TOOL_DESYNC') {
-          advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
+
+      let scannedAssertions = 0;
+      const scannedViolations = [];
+      for (const fileEntry of editorProdFiles) {
+        const res = validateElectronUiPatterns(fileEntry.source, fileEntry.file);
+        scannedAssertions += res.assertions;
+        for (const v of res.violations) {
+          if (
+            v.ruleId === 'SCALAR_ACTIVE_TOOL_DESYNC' &&
+            fileEntry.file === 'apps/editor-web/src/AgentPanel.tsx'
+          ) {
+            advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
+          } else {
+            scannedViolations.push(v);
+          }
         }
       }
 
@@ -587,6 +645,7 @@ export const EVAL_CASES = [
 
       return mergeResults(
         [
+          makeResult(scannedAssertions, scannedViolations),
           makeResult(1, focusViolations),
           validateAgentsMdGuardrail(agentsMd, [
             { pattern: /currentTarget/, description: 'React 19 event.currentTarget capture rule' },
@@ -721,6 +780,10 @@ export const EVAL_CASES = [
         readFileSafe(join(repoRoot, 'apps/desktop/installer/build-installer.ps1')),
         /\[string\]\$Version = "([^"]+)"/,
       );
+      const versionTestExpected = captureFirst(
+        readFileSafe(join(repoRoot, 'tooling/release/src/version-sources.test.ts')),
+        /const expectedVersion = '([^']+)';/,
+      );
 
       const agentsMd = readFileSafe(join(repoRoot, 'AGENTS.md'));
 
@@ -735,6 +798,7 @@ export const EVAL_CASES = [
           'packages/agent-tools/src/mcp-server.ts': mcpVersion,
           'apps/desktop/installer/Setup.cs': setupVersion,
           'apps/desktop/installer/build-installer.ps1': buildPs1Version,
+          'tooling/release/src/version-sources.test.ts': versionTestExpected,
         }),
         validateAgentsMdGuardrail(agentsMd, [
           { pattern: /ubuntu-latest/, description: 'ubuntu-latest PR-gate restriction' },
@@ -1041,9 +1105,15 @@ export const EVAL_CASES = [
               'vitest.config.ts',
             ),
             validateTestFileHygiene(
-              `it('writes inside mkdtempSync', () => {
+              `it('writes inside mkdtempSync with nested callbacks', () => {
                 const dir = mkdtempSync(join(tmpdir(), 'joy-eval-'));
-                expect(dir.length).toBeGreaterThan(0);
+                const mapped = [1, 2].map((n) => {
+                  return {
+                    id: n,
+                    dir,
+                  };
+                });
+                expect(mapped.length).toBe(2);
               });`,
               'clean.test.ts',
             ),
@@ -1060,10 +1130,21 @@ export const EVAL_CASES = [
       const evalTests = collectRepoFilesRelative(repoRoot, 'tooling/agent-evals', (_f, name) =>
         name.endsWith('.test.mjs'),
       );
-      const hygieneChecks = evalTests.map((f) => validateTestFileHygiene(f.source, f.file));
+      const allRepoTests = ['apps', 'packages', 'tooling'].flatMap((dir) =>
+        collectRepoFilesRelative(repoRoot, dir, (_f, name) =>
+          /\.test\.(?:ts|tsx|js|mjs)$/.test(name),
+        ),
+      );
+      const evalHygieneChecks = evalTests.map((f) =>
+        validateTestFileHygiene(f.source, f.file, { checkZeroAssertions: true }),
+      );
+      const repoScratchChecks = allRepoTests.map((f) =>
+        validateTestFileHygiene(f.source, f.file, { checkZeroAssertions: false }),
+      );
       return mergeResults([
         validateVitestConfigSource(vitestConfig, 'vitest.config.ts'),
-        ...hygieneChecks,
+        ...evalHygieneChecks,
+        ...repoScratchChecks,
         validateAgentsMdGuardrail(agentsMd, [
           { pattern: /dist-types/, description: 'vitest dist-types exclusion rule' },
           { pattern: /pnpm exec vitest run/, description: 'scoped pnpm exec vitest run recipe' },
@@ -1121,7 +1202,7 @@ export const EVAL_CASES = [
           }),
       },
       {
-        name: 'forbidden-agpl-essentia-dependency',
+        name: 'forbidden-agpl-essentia-dependency-in-workspace-package',
         expectedRuleId: 'FORBIDDEN_AGPL_DEP',
         run: () =>
           validateAgentWiring({
@@ -1129,8 +1210,14 @@ export const EVAL_CASES = [
             evalSkillMd: '---\nname: joy-media-agent-evals\ndescription: test\n---\n',
             packageJson: {
               scripts: { 'eval:agent': 'node tooling/agent-evals/run-evals.mjs' },
-              dependencies: { 'essentia.js': '^0.1.3' },
             },
+            workspacePackages: [
+              { file: 'package.json', packageJson: { dependencies: {} } },
+              {
+                file: 'packages/audio-core/package.json',
+                packageJson: { dependencies: { 'essentia.js': '^0.1.3' } },
+              },
+            ],
             hasTrackedCodegraph: false,
           }),
       },
@@ -1157,12 +1244,14 @@ export const EVAL_CASES = [
         join(repoRoot, '.agent/skills/joy-media-agent-evals/SKILL.md'),
       );
       const packageJson = JSON.parse(readFileSafe(join(repoRoot, 'package.json')) ?? '{}');
-      const hasTrackedCodegraph = existsSync(resolve(repoRoot, '.codegraph'));
+      const workspacePackages = collectWorkspacePackageJsons(repoRoot);
+      const hasTrackedCodegraph = isCodegraphTrackedInRepo(repoRoot);
 
       return validateAgentWiring({
         agentsMd,
         evalSkillMd,
         packageJson,
+        workspacePackages,
         hasTrackedCodegraph,
       });
     },
