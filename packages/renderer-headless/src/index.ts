@@ -118,6 +118,8 @@ export function renderHeadlessFrame(frame: RenderFrameIR): HeadlessFrame {
   return { width, height, pixels };
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+
 function cropFilteredLayer(
   layer: Uint8Array,
   width: number,
@@ -147,21 +149,34 @@ function cropFilteredLayer(
     crop.y !== fullBox.y ||
     crop.width !== fullBox.width ||
     crop.height !== fullBox.height;
+
+  const rowBytes = width * 4;
+  const layerRowBytes = layerWidth * 4;
+  const padBytes = padding * 4;
+
+  if (!hasCrop) {
+    for (let y = 0; y < height; y++) {
+      const rowSrc = (y + padding) * layerRowBytes + padBytes;
+      result.set(layer.subarray(rowSrc, rowSrc + rowBytes), y * rowBytes);
+    }
+    return result;
+  }
+
+  const cropRight = crop.x + crop.width;
+  const cropBottom = crop.y + crop.height;
   for (let y = 0; y < height; y++) {
+    const srcRow = (y + padding) * layerRowBytes + padBytes;
+    const dstRow = y * rowBytes;
     for (let x = 0; x < width; x++) {
-      if (hasCrop) {
-        const local = frameToLocalPoint(node.transform, crop, { x: x + 0.5, y: y + 0.5 });
-        if (
-          local.x < crop.x ||
-          local.x >= crop.x + crop.width ||
-          local.y < crop.y ||
-          local.y >= crop.y + crop.height
-        )
-          continue;
-      }
-      const source = ((y + padding) * layerWidth + x + padding) * 4;
-      const target = (y * width + x) * 4;
-      result.set(layer.subarray(source, source + 4), target);
+      const local = frameToLocalPoint(node.transform, crop, { x: x + 0.5, y: y + 0.5 });
+      if (local.x < crop.x || local.x >= cropRight || local.y < crop.y || local.y >= cropBottom)
+        continue;
+      const source = srcRow + x * 4;
+      const target = dstRow + x * 4;
+      result[target] = layer[source]!;
+      result[target + 1] = layer[source + 1]!;
+      result[target + 2] = layer[source + 2]!;
+      result[target + 3] = layer[source + 3]!;
     }
   }
   return result;
@@ -174,30 +189,33 @@ function compositeNode(
   height: number,
   opacity: number,
 ): void {
-  for (let i = 0; i < width * height; i++) {
-    const base = i * 4;
-    composite(
-      dest,
-      base,
-      {
-        r: src[base]!,
-        g: src[base + 1]!,
-        b: src[base + 2]!,
-        a: src[base + 3]!,
-      },
-      opacity,
-    );
+  const len = width * height * 4;
+  for (let base = 0; base < len; base += 4) {
+    compositeRgba(dest, base, src[base]!, src[base + 1]!, src[base + 2]!, src[base + 3]!, opacity);
   }
 }
 
 function fillBackground(width: number, height: number, background: Rgba): Uint8Array {
-  const result = new Uint8Array(width * height * 4);
-  for (let pixel = 0; pixel < width * height; pixel++) {
-    const base = pixel * 4;
-    result[base] = background.r;
-    result[base + 1] = background.g;
-    result[base + 2] = background.b;
-    result[base + 3] = background.a;
+  const pixelCount = width * height;
+  const result = new Uint8Array(pixelCount * 4);
+  if (IS_LITTLE_ENDIAN) {
+    const packed =
+      ((background.a & 0xff) << 24) |
+      ((background.b & 0xff) << 16) |
+      ((background.g & 0xff) << 8) |
+      (background.r & 0xff);
+    new Uint32Array(result.buffer, result.byteOffset, pixelCount).fill(packed >>> 0);
+    return result;
+  }
+  const r = background.r;
+  const g = background.g;
+  const b = background.b;
+  const a = background.a;
+  for (let base = 0; base < pixelCount * 4; base += 4) {
+    result[base] = r;
+    result[base + 1] = g;
+    result[base + 2] = b;
+    result[base + 3] = a;
   }
   return result;
 }
@@ -324,10 +342,35 @@ function rasterizeRaw(
   }
 }
 
-function composite(buffer: Uint8Array, base: number, source: Rgba, opacity: number): void {
-  const sourceAlpha = (source.a * opacity) / 255;
+function compositeRgba(
+  buffer: Uint8Array,
+  base: number,
+  sr: number,
+  sg: number,
+  sb: number,
+  sa: number,
+  opacity: number,
+): void {
+  const sourceAlpha = (sa * opacity) / 255;
+  if (sourceAlpha === 0) {
+    if (buffer[base + 3] === 0) {
+      buffer[base] = 0;
+      buffer[base + 1] = 0;
+      buffer[base + 2] = 0;
+      buffer[base + 3] = 0;
+    }
+    return;
+  }
+  if (sourceAlpha === 1) {
+    buffer[base] = sr;
+    buffer[base + 1] = sg;
+    buffer[base + 2] = sb;
+    buffer[base + 3] = 255;
+    return;
+  }
   const destinationAlpha = buffer[base + 3]! / 255;
-  const outputAlpha = sourceAlpha + destinationAlpha * (1 - sourceAlpha);
+  const daFactor = destinationAlpha * (1 - sourceAlpha);
+  const outputAlpha = sourceAlpha + daFactor;
   if (outputAlpha === 0) {
     buffer[base] = 0;
     buffer[base + 1] = 0;
@@ -335,16 +378,14 @@ function composite(buffer: Uint8Array, base: number, source: Rgba, opacity: numb
     buffer[base + 3] = 0;
     return;
   }
-  const sourceChannels = [source.r, source.g, source.b];
-  for (let component = 0; component < 3; component++) {
-    const destination = buffer[base + component]!;
-    buffer[base + component] = Math.round(
-      (sourceChannels[component]! * sourceAlpha +
-        destination * destinationAlpha * (1 - sourceAlpha)) /
-        outputAlpha,
-    );
-  }
+  buffer[base] = Math.round((sr * sourceAlpha + buffer[base]! * daFactor) / outputAlpha);
+  buffer[base + 1] = Math.round((sg * sourceAlpha + buffer[base + 1]! * daFactor) / outputAlpha);
+  buffer[base + 2] = Math.round((sb * sourceAlpha + buffer[base + 2]! * daFactor) / outputAlpha);
   buffer[base + 3] = Math.round(outputAlpha * 255);
+}
+
+function composite(buffer: Uint8Array, base: number, source: Rgba, opacity: number): void {
+  compositeRgba(buffer, base, source.r, source.g, source.b, source.a, opacity);
 }
 
 /** Apply CPU-side effects to pixel data. Returns diagnostics for unsupported effects. */
