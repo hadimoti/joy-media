@@ -24,12 +24,20 @@ import {
 const CONTEXT_CLI = path.join(DEFAULT_REPO_ROOT, 'tooling/agent-context/context.mjs');
 const TEST_TARGET_CLI = path.join(DEFAULT_REPO_ROOT, 'tooling/agent-context/test-target.mjs');
 
-test('loadWorkspaceGraph maps all 47 packages, 66 Vitest aliases, and tsconfig drift', () => {
+test('loadWorkspaceGraph maps all 47 packages, 74 Vitest aliases, and tsconfig drift', () => {
   const graph = loadWorkspaceGraph(DEFAULT_REPO_ROOT);
   assert.equal(graph.packages.length, 47);
 
   const aliases = parseVitestAliases(DEFAULT_REPO_ROOT);
-  assert.equal(aliases.length, 66);
+  assert.equal(aliases.length, 74);
+  assert.ok(
+    aliases.some(
+      (a) =>
+        a.specifier === '@joy-media/provider-oauth' &&
+        a.target === 'packages/provider-oauth/src/index.ts',
+    ),
+    'must include @joy-media/provider-oauth alias',
+  );
   assert.ok(
     aliases.some(
       (a) =>

@@ -148,8 +148,8 @@ export function validateLocalRcEvidence(
     if (kit.version !== value.candidateVersion) {
       reasons.push('local-rc: kit01Binding.version must match candidateVersion');
     }
-    if (kit.mcpServerName !== 'joy-media' || kit.toolsCount !== 9) {
-      reasons.push('local-rc: kit01Binding must pin joy-media MCP server with 9 tools');
+    if (kit.mcpServerName !== 'joy-media' || kit.toolsCount !== 15) {
+      reasons.push('local-rc: kit01Binding must pin joy-media MCP server with 15 tools');
     }
     if (
       typeof kit.pluginJsonSha256 !== 'string' ||
