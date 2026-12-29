@@ -2,27 +2,24 @@ name: ci-dev
 
 # DEVELOPMENT VERIFICATION — NOT a release approval.
 #
-# Fast feedback on every PR into main: static checks, the full unit/integration
-# suite, the full browser suite at the reference
-# viewport, and responsive checkpoints at the two tightest viewports. It does
-# NOT run the real-service acceptance lane, the effects soak, or the encoded
-# real-export delivery journey — those live only in release-candidate(-v2).yml
-# and only a green run there, plus independent review and the owner's
-# deployment go-ahead, authorizes a deploy.
+# Fast feedback on every PR into main: fail-safe path classification, parallel
+# static checks + agent evals, 4-way sharded unit/integration Vitest runs,
+# ungated 4-way sharded desktop-primary browser suite plus responsive
+# checkpoints, and landing site checks. It does NOT run the real-service
+# acceptance lane, the effects soak, or the encoded real-export delivery
+# journey — those live only in release-candidate-v3.yml and only a green run
+# there, plus independent review and the owner's deployment go-ahead,
+# authorizes a deploy.
 #
-# Affected-test selection is deliberately NOT used: any change to shared
-# runtime / controller / schema / render / CI config runs the whole set below.
+# RUNNER POLICY:
+#   - All jobs in ci-dev.yml target GitHub-hosted `ubuntu-latest` (free for
+#     public repositories).
+#   - Release and acceptance workflows run on owner-controlled self-hosted
+#     Docker runners. Enforced offline by
+#     tooling/release/src/ci-runner-policy.test.ts.
 #
-# RUNNER POLICY (self-hosted only — no GitHub-hosted minutes/billing):
-#   - static-and-unit / browser: joy-media-ci Linux Docker container
-#   - development-verification-summary: joy-media-ci Linux Docker container
-# No job uses ubuntu-latest / windows-latest / macos-latest. The contract is
-# enforced offline by tooling/release/src/ci-runner-policy.test.ts.
-#
-# TRIGGERS: workflow_dispatch, and pull_request into main. The owner enabled the
-# pull_request trigger on 19 Nov 2026, because a dispatched run does not count toward
-# a pull request's merge gate on GitHub. The push trigger stays off: push CI (ci.yml)
-# covers pushes to main.
+# TRIGGERS: workflow_dispatch, and pull_request into main. The push trigger
+# stays off: push CI (ci.yml) covers pushes to main.
 
 on:
   workflow_dispatch:
@@ -107,16 +104,98 @@ jobs:
             emit false false "docs-only"
           fi
 
-  static-and-unit:
-    name: static + unit/integration (development verification)
+  static-checks:
+    name: static checks + builds (development verification)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Verify runner toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          corepack enable pnpm
+          pnpm --version
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
+      - run: pnpm install --frozen-lockfile
+      - name: Cache TypeScript incremental builds
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            apps/**/tsconfig*.tsbuildinfo
+            packages/**/tsconfig*.tsbuildinfo
+            tooling/**/tsconfig*.tsbuildinfo
+            apps/cli/dist
+            !apps/cli/dist/joy-media-bundle.mjs
+            !apps/cli/dist/joy-media-bundle.mjs.map
+            apps/desktop/dist
+            !apps/desktop/dist/preload
+            !apps/desktop/dist/assets
+            apps/worker/dist
+            apps/editor-web/dist-types
+            packages/*/dist
+            tooling/*/dist
+          key: tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-
+            tsc-build-${{ runner.os }}-
+      - name: Typecheck all workspace references (single tsc -b pass)
+        run: pnpm typecheck
+      - name: Lint
+        run: pnpm lint
+      - name: Format check
+        run: pnpm format:check
+      - name: Non-tsc workspace builds (100% parity with pnpm build without 43 redundant tsc spawns)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --filter @joy-media/adapter-openrouter build
+          pnpm --filter @joy-media/editor-web build
+          pnpm --filter @joy-media/cli run bundle
+          pnpm --filter @joy-media/desktop exec node scripts/copy-static.mjs
+          pnpm --filter @joy-media/account-web build
+          pnpm --filter @joy-media/site build
+      - name: Production dependency audit
+        run: pnpm audit:prod
+      - name: Harness unit tests (cross-platform subset — POSIX cases run on the Linux release gate)
+        run: pnpm run test:harness
+      - name: Agent eval harness self-tests
+        run: pnpm run test:evals
+      - name: Agent evals (deterministic invariant checks)
+        run: pnpm run eval:agent
+
+  unit-shard:
+    name: unit/integration shard ${{ matrix.shard }}/4 (development verification)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -132,38 +211,110 @@ jobs:
           sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation fonts-noto-core
           ffmpeg -version
           ffprobe -version
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
-      - name: verify:ci (format, lint, typecheck, full vitest, build, prod audit)
-        run: pnpm run verify:ci
-      - name: harness unit tests (cross-platform subset — POSIX cases run on the Linux release gate)
-        run: pnpm run test:harness
+      - name: Cache TypeScript incremental builds
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            apps/**/tsconfig*.tsbuildinfo
+            packages/**/tsconfig*.tsbuildinfo
+            tooling/**/tsconfig*.tsbuildinfo
+            apps/cli/dist
+            !apps/cli/dist/joy-media-bundle.mjs
+            !apps/cli/dist/joy-media-bundle.mjs.map
+            apps/desktop/dist
+            !apps/desktop/dist/preload
+            !apps/desktop/dist/assets
+            apps/worker/dist
+            apps/editor-web/dist-types
+            packages/*/dist
+            tooling/*/dist
+          key: tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-
+            tsc-build-${{ runner.os }}-
+      - name: Build CLI, Worker, and provider-oauth runtime artifacts for unit/integration suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec tsc -b apps/cli
+          pnpm --filter @joy-media/cli run bundle
+      - name: Run Vitest shard ${{ matrix.shard }}/4
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/4
 
   browser:
     name: browser suite (development verification) — ${{ matrix.label }}
-    needs: [changes, static-and-unit]
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - label: desktop-primary full
+          - label: desktop-primary shard 1/4
             project: desktop-primary
             spec: tests/e2e
+            shard: '1/4'
+            shard_slug: shard-1
             workers: '1'
             api_port: 4174
             web_port: 4173
+            build_targets: 'apps/editor-web apps/worker'
+          - label: desktop-primary shard 2/4
+            project: desktop-primary
+            spec: tests/e2e
+            shard: '2/4'
+            shard_slug: shard-2
+            workers: '1'
+            api_port: 4184
+            web_port: 4183
+            build_targets: 'apps/editor-web apps/worker'
+          - label: desktop-primary shard 3/4
+            project: desktop-primary
+            spec: tests/e2e
+            shard: '3/4'
+            shard_slug: shard-3
+            workers: '1'
+            api_port: 4194
+            web_port: 4193
+            build_targets: 'apps/editor-web apps/worker'
+          - label: desktop-primary shard 4/4
+            project: desktop-primary
+            spec: tests/e2e
+            shard: '4/4'
+            shard_slug: shard-4
+            workers: '1'
+            api_port: 4204
+            web_port: 4203
+            build_targets: 'apps/editor-web apps/worker'
           - label: desktop-compact responsive
             project: desktop-compact
             spec: tests/e2e/wp32-responsive-checkpoints.spec.ts
+            shard: ''
+            shard_slug: responsive
             workers: '1'
             api_port: 4274
             web_port: 4273
+            build_targets: 'apps/editor-web'
           - label: desktop-minimum responsive
             project: desktop-minimum
             spec: tests/e2e/wp32-responsive-checkpoints.spec.ts
+            shard: ''
+            shard_slug: responsive
             workers: '1'
             api_port: 4374
             web_port: 4373
+            build_targets: 'apps/editor-web'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -179,9 +330,11 @@ jobs:
       - name: Set Playwright output paths
         shell: bash
         run: |
-          echo "PLAYWRIGHT_HTML_REPORT=$RUNNER_TEMP/playwright-report-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
-          echo "PLAYWRIGHT_TEST_RESULTS_DIR=$RUNNER_TEMP/playwright-test-results-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_HTML_REPORT=$RUNNER_TEMP/playwright-report-${{ matrix.project }}-${{ matrix.shard_slug }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_TEST_RESULTS_DIR=$RUNNER_TEMP/playwright-test-results-${{ matrix.project }}-${{ matrix.shard_slug }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -197,11 +350,70 @@ jobs:
           sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation fonts-noto-core
           ffmpeg -version
           ffprobe -version
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Cache TypeScript incremental builds
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            apps/**/tsconfig*.tsbuildinfo
+            packages/**/tsconfig*.tsbuildinfo
+            tooling/**/tsconfig*.tsbuildinfo
+            apps/cli/dist
+            !apps/cli/dist/joy-media-bundle.mjs
+            !apps/cli/dist/joy-media-bundle.mjs.map
+            apps/desktop/dist
+            !apps/desktop/dist/preload
+            !apps/desktop/dist/assets
+            apps/worker/dist
+            apps/editor-web/dist-types
+            packages/*/dist
+            tooling/*/dist
+          key: tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-
+            tsc-build-${{ runner.os }}-
+      - name: Build minimal workspace packages for browser audit (${{ matrix.build_targets }})
+        shell: bash
+        run: pnpm exec tsc -b ${{ matrix.build_targets }}
+      - name: Resolve Playwright version
+        id: playwright-version
+        shell: bash
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" == "true" ]]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
       - name: Run browser audit (${{ matrix.label }})
-        run: pnpm exec playwright test ${{ matrix.spec }} --project=${{ matrix.project }} --workers=${{ matrix.workers }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(${{ matrix.spec }} --project=${{ matrix.project }} --workers=${{ matrix.workers }})
+          if [[ -n "${{ matrix.shard }}" ]]; then
+            args+=(--shard=${{ matrix.shard }})
+          fi
+          pnpm exec playwright test "${args[@]}"
       - name: Verify no checkout residue
         if: always()
         shell: bash
@@ -214,7 +426,7 @@ jobs:
             esac
             rm -rf -- "$output_path" 2>/dev/null || true
           done
-          if (( $(git status --porcelain | wc -l) != 0 )); then git status --porcelain; throw 'browser audit left residue in the checkout'; fi
+          if (( $(git status --porcelain | wc -l) != 0 )); then git status --porcelain; echo 'browser audit left residue in the checkout' >&2; exit 1; fi
 
   site-build:
     name: landing site build and checks (development verification)
@@ -226,6 +438,8 @@ jobs:
       CI: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -236,13 +450,44 @@ jobs:
           node --version
           corepack enable pnpm
           pnpm --version
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
       - name: Build the static site (apps/site)
         run: pnpm --filter @joy-media/site build
       - name: Site source and build checks (vitest)
         run: pnpm exec vitest run apps/site
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Resolve Playwright version
+        id: playwright-version
+        shell: bash
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" == "true" ]]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
       - name: Site runtime checks (Playwright against the wrangler Pages preview)
+        env:
+          SITE_SKIP_BUILD: '1'
         run: pnpm exec playwright test --config playwright.site.config.ts
       - name: Verify no checkout residue
         if: always()
@@ -253,11 +498,13 @@ jobs:
 
   development-verification-summary:
     name: development verification summary (NOT release approval)
-    needs: [changes, static-and-unit, browser, site-build]
+    needs: [changes, static-checks, unit-shard, browser, site-build]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -286,20 +533,20 @@ jobs:
 
           if [[ "$CODE_ACTIVE" == "false" && "$SITE_ACTIVE" == "false" ]]; then
             ACTIVE_LANES='changes'
-            INACTIVE_LANES='static-and-unit,browser,site-build'
-            SUMMARY_NOTE="Docs/metadata-only fast-path ($FILTER_REASON): skipped static-and-unit, browser, and site-build."
+            INACTIVE_LANES='static-checks,unit-shard,browser,site-build'
+            SUMMARY_NOTE="Docs/metadata-only fast-path ($FILTER_REASON): skipped static-checks, unit-shard, browser, and site-build."
           elif [[ "$CODE_ACTIVE" == "false" && "$SITE_ACTIVE" == "true" ]]; then
             ACTIVE_LANES='changes,site-build'
-            INACTIVE_LANES='static-and-unit,browser'
-            SUMMARY_NOTE="Site/release-metadata fast-path ($FILTER_REASON): verified site-build; skipped static-and-unit and browser."
+            INACTIVE_LANES='static-checks,unit-shard,browser'
+            SUMMARY_NOTE="Site/release-metadata fast-path ($FILTER_REASON): verified site-build; skipped static-checks, unit-shard, and browser."
           elif [[ "$CODE_ACTIVE" == "true" && "$SITE_ACTIVE" == "false" ]]; then
-            ACTIVE_LANES='changes,static-and-unit,browser'
+            ACTIVE_LANES='changes,static-checks,unit-shard,browser'
             INACTIVE_LANES='site-build'
-            SUMMARY_NOTE="Code-only path ($FILTER_REASON): verified static-and-unit and browser; skipped site-build."
+            SUMMARY_NOTE="Code-only path ($FILTER_REASON): verified static-checks, unit-shard, and browser; skipped site-build."
           else
-            ACTIVE_LANES='changes,static-and-unit,browser,site-build'
+            ACTIVE_LANES='changes,static-checks,unit-shard,browser,site-build'
             INACTIVE_LANES=''
-            SUMMARY_NOTE="Full development verification ($FILTER_REASON): verified static-and-unit, browser, and site-build."
+            SUMMARY_NOTE="Full development verification ($FILTER_REASON): verified static-checks, unit-shard, browser, and site-build."
           fi
 
           FILTERED_NEEDS_JSON="$(
