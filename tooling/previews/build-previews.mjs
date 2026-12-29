@@ -43,7 +43,12 @@ const require = createRequire(import.meta.url);
 const viteEntry = pathToFileURL(
   require.resolve('vite', { paths: [resolve(REPO_ROOT, 'apps/editor-web'), REPO_ROOT] }),
 ).href;
-const playwrightEntry = pathToFileURL(require.resolve('playwright', { paths: [REPO_ROOT] })).href;
+const playwrightTestDir = dirname(
+  require.resolve('@playwright/test/package.json', { paths: [REPO_ROOT] }),
+);
+const playwrightEntry = pathToFileURL(
+  require.resolve('playwright', { paths: [playwrightTestDir, REPO_ROOT] }),
+).href;
 const prettierBin = resolve(REPO_ROOT, 'node_modules/prettier/bin/prettier.cjs');
 
 function parseArgs(argv) {

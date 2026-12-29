@@ -32,11 +32,11 @@
       "height": 240,
       "bytes": 2808,
       "outputSha256": "ff1e22f0a7d41e184da9c3335c388c250bf7faa6c32c5278107bf41d51e437b7",
-      "inputHash": "38edf5a3c25f3af5a885c6fa396c50397b2bd85b778a3897170db5c4c918848d",
+      "inputHash": "d08bd600e670537b48035e4100522ca1d3967dbeb9f813fad093520f71119e7b",
       "inputs": {
         "sourcePicture": "flight.webp",
         "sourceSha256": "5db71c07b8852ef55ce49303e971d058fe87d2304dd4daa0b441990de06e619f",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "blend": 0.08,
           "screen": "green",
@@ -54,11 +54,11 @@
       "height": 240,
       "bytes": 8346,
       "outputSha256": "bd7e815111263f49213ba4fe64347aa9b8ba4a6a99c44f028a9823205c578a5d",
-      "inputHash": "99eee4da7155592cc9c244c87ccd6e7d0569df92156494b3f59d1a3307f30d97",
+      "inputHash": "574323f1c5cdda3bc7574b789da13db6dc391ae233ecf9dec6fadfef647fb184",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {},
         "builderVersion": "alpine-v1",
         "secondSource": false
@@ -71,11 +71,11 @@
       "height": 240,
       "bytes": 5974,
       "outputSha256": "59b53e7730380c03c35e04d99bbf6a4ab70f1a5927f4c2a2e387c412db95e9ab",
-      "inputHash": "e573e3f8e8722625bcde6f8c268138a461a46a74bab2a31ab163cc864b6bad0c",
+      "inputHash": "09e01593347144b0d2a9bfc9289c2041b44fb16eb8ff09e6a1657e06169acb3e",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "feather": 0.035,
           "height": 0.82,
@@ -94,11 +94,11 @@
       "height": 240,
       "bytes": 5460,
       "outputSha256": "91dfb3140ceb7e43157b5412d67caf3665b1ba7fea9c02bc7759efa99a56a426",
-      "inputHash": "290588b1008647653213e3845fe823eb8b40fea376c0f999887016330f4c8cff",
+      "inputHash": "33bbfcb9f887d537b07ffecde2a5e1332aeda4ee063ab0cbfb5216d4266b2c9e",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "feather": 0.05,
           "height": 0.87,
@@ -141,11 +141,11 @@
       "height": 240,
       "bytes": 11870,
       "outputSha256": "eb416cf236bc530d99c1452200fc58afaafccbd8ad687a29fa60792e4dfb46e9",
-      "inputHash": "93075b273b8bb5be4c2e3fed1dce2246f10c87d98c5070747ce262b60dd82f91",
+      "inputHash": "a4cfce5435134ce93d9cec4132ff3db28c1372b56283f81d11e1c6b7333f74bb",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "brightness": 0.18,
           "contrast": 0.32
@@ -161,11 +161,11 @@
       "height": 240,
       "bytes": 10764,
       "outputSha256": "43609f4964ddb45def824dd94c0c6c327af934f4707fa06cd39a7680bb8bb4a3",
-      "inputHash": "8ae8a165fefb80303f451ed453b969968f1a3839003c1aa278f96c79fc3f7313",
+      "inputHash": "f02494fb565d922343d5762d8aaad34a6156733e0fcdad1153d07ce7d89f0b2a",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "hue": 0.28,
           "saturation": 0.45
@@ -181,11 +181,11 @@
       "height": 240,
       "bytes": 10554,
       "outputSha256": "c78527cbefe70a2c56a76ed6df1676b96bf8177d6c16fb5060320bff2d7fbab8",
-      "inputHash": "8ffed190c5eb1c6a9f0267e15ea5214492159fcee6fef83026ad4527283aea92",
+      "inputHash": "091431fe63d4ed65098ed1b951cb5d21521996e6a7630e0f4b05984b5fedc258",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.85
         },
@@ -200,11 +200,11 @@
       "height": 240,
       "bytes": 9180,
       "outputSha256": "4339069d58d8da3e52fc3d66a9b389af92f745a60a4a8ed17404c3317213443c",
-      "inputHash": "1963e96ebd5e1f41ab7f8e3a1587543d013f189544c6d9e4d6409b2ad84b9b2e",
+      "inputHash": "d3c41041aeaed388c2f72f62cbbbbbe22f6eb091f32cd83c85ad3dea20c569e5",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.35
         },
@@ -219,11 +219,11 @@
       "height": 240,
       "bytes": 9608,
       "outputSha256": "e93c26ad0339001db6238d8ebce6ad21d084ec6e22fa17068bd1d9e49c4d56ab",
-      "inputHash": "4962bc81e3d6766c7690162b90fcfee66e71d27cb31efea2e4afb4b27aaf5426",
+      "inputHash": "830702b35db19c2904b1f1f4986fafb66bdeebbdac0de014832fc65307c604ec",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.5
         },
@@ -238,11 +238,11 @@
       "height": 240,
       "bytes": 2780,
       "outputSha256": "e9059355073dab173163dc5f3b88680999e718cbb902918376bd19575bcd9605",
-      "inputHash": "634d8354c300c7d857f194aad8a147939d0cf2cb996f8c04775b58dfe5f3933c",
+      "inputHash": "073df9f77c94be4f0af361e8ffca30e55431915844a107f6545b4f746699c934",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 4
         },
@@ -257,11 +257,11 @@
       "height": 240,
       "bytes": 9640,
       "outputSha256": "a5e3168d16ac3fd02851ba247c8d5196f9ef9feba0a8cc14699ce5e81ac1cc23",
-      "inputHash": "dc89c76b093d72f69a819d9fc690e9dc78b7617d4bad8e1c93f87d933f514d35",
+      "inputHash": "da83b2e66dbd83fb2d471a181b1282d24432fc6ed4f2c1513e2f8388d8878510",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.4,
           "threshold": 0.6
@@ -277,11 +277,11 @@
       "height": 240,
       "bytes": 2852,
       "outputSha256": "1cb222e1b55de31eaae1f99d3721ce38da09d22d41b4c47402cb9a9271323fcb",
-      "inputHash": "926a1553a23255f4b46f320e040ea79d87ee6581d0020a19a35b8123c9bae32e",
+      "inputHash": "9d668a3062de282f61080a5b1aa121bf12ac822ae2eaa9e6ee82667f06fead85",
       "inputs": {
         "sourcePicture": "flight.webp",
         "sourceSha256": "5db71c07b8852ef55ce49303e971d058fe87d2304dd4daa0b441990de06e619f",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "distance": 14,
           "opacity": 0.78
@@ -297,11 +297,11 @@
       "height": 240,
       "bytes": 2682,
       "outputSha256": "fad59df6cbfe2b9530c25816ae84d0e86b3ebfc42e9d1254fb663ca7154ed2dc",
-      "inputHash": "1096b1a4e9533e4ce89142e29dde8e9f85927972cb4c30b2462eb02905cb67fc",
+      "inputHash": "350cca89aba455afe3ca777846578155f53fc27d8a10c269ca85e6c51dd60da6",
       "inputs": {
         "sourcePicture": "flight.webp",
         "sourceSha256": "5db71c07b8852ef55ce49303e971d058fe87d2304dd4daa0b441990de06e619f",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.94
         },
@@ -316,11 +316,11 @@
       "height": 240,
       "bytes": 32730,
       "outputSha256": "c34025cfb95968402724f67d134e14bd9caafca80c19b5af9fa1d94d997acff2",
-      "inputHash": "8258e9277561d99222aa25d4153df6a4ad9bbc415dd18201d4607b57ec6e56b3",
+      "inputHash": "1e0776dfeb993bd79d44339b192a72ee70c2ead36d0f8bdc16ab5c7a95732167",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.44
         },
@@ -335,11 +335,11 @@
       "height": 240,
       "bytes": 17060,
       "outputSha256": "0bb3b57c751f816459d53291476600feb909ab27459ce18da74ab3df526034dd",
-      "inputHash": "d0dafd84bab05af7da6780eddd9d5b8b7e2f241296081f0d99dedbc8a88f99e6",
+      "inputHash": "bc8180ac49daceaada39f8e7f0871dcb6c44815be92886b754bcb7dc97a13efc",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "levels": 4
         },
@@ -354,11 +354,11 @@
       "height": 240,
       "bytes": 2134,
       "outputSha256": "3393ecb544e6319307002dbc3207806e7d142188d105200a7cff5198a8a36b10",
-      "inputHash": "16d115e05f25c76f57e2c8844966f062e778d6bcd38840867054bc4ed51a5138",
+      "inputHash": "dac03f6b4956dbbca5b46369aa5bc2c66a243c11f398f709160d015035f3a219",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "blockSize": 8
         },
@@ -373,11 +373,11 @@
       "height": 240,
       "bytes": 7202,
       "outputSha256": "3094fd6b86fab6d8de56c876dee69ddc9d99c5de6878ac8ccec714f996d3d530",
-      "inputHash": "be1725e2d2b9e19a8a43e7c07a0d06d689cbcdb3e30aa9487ba0de854a9d5d22",
+      "inputHash": "ffac347be07b36b7c0b5ec776054ac38db85cdc125e9846dbd2b0503d03f5927",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "b": 0,
           "g": 0,
@@ -395,11 +395,11 @@
       "height": 240,
       "bytes": 12586,
       "outputSha256": "e1ee6baae9d9e536e5f6bcc689cdbaac1167fca33104be039af65e09503686a0",
-      "inputHash": "4646f37dd0436d440916d311c9bb009b7d02c30b7c2c348ba47d2b259bcf606b",
+      "inputHash": "1bb93d0177459072bcc9a915fd8e83fe5bfff56d7d5d4344c1d16b763ab04442",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "highlights": 0.24,
           "midtones": 0.2,
@@ -416,11 +416,11 @@
       "height": 240,
       "bytes": 4660,
       "outputSha256": "0943de468f07d675c6efd037f8bed3b3134f9e4f049db9ad56dc8f93278a8614",
-      "inputHash": "f2c9184744c8fa80bc478760de716ac51b5e984035490e2b628debd2f3f88519",
+      "inputHash": "948fb60d52bf1ac788e6e22ff51b93cc826bc69fc122f1e6a4a983427db1a7e5",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 6
         },
@@ -435,11 +435,11 @@
       "height": 240,
       "bytes": 6088,
       "outputSha256": "a25acb6c9de7a6e767b31fc97f22b6e0b5356c1c947e191b781ba4cd8d8605ad",
-      "inputHash": "d98f586e34ea35a602a5b1db3fa7d50a3ac7e13d126734bdfbb02dc4fc832761",
+      "inputHash": "4ccb450e2c9d10ba8d7dad559ef034ebdb38fb42388296769bc30268188a7d47",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 5
         },
@@ -454,11 +454,11 @@
       "height": 240,
       "bytes": 6714,
       "outputSha256": "79edaee1742bd704449d93f1345bccaf14440ceb2cce0c39f283e5a5c37ba87a",
-      "inputHash": "cefaafd569b17993417ddd3c22267612069d1695633922a2be1fdff01fb18e24",
+      "inputHash": "05cfc639dda034d43bb5f5b6b0a69cddf16b7df528332d4893e3adf468664717",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 14,
           "focusHeight": 0.3,
@@ -475,11 +475,11 @@
       "height": 240,
       "bytes": 9176,
       "outputSha256": "7bb77695cdcbfdc2f6b1da095a500a767b8e7b48dc7758800e2de5edfe743a26",
-      "inputHash": "1c77496ca50954522bec22beafe5aac49e305e9dd6598e24cad77679ca17e0e0",
+      "inputHash": "2e59b5f5bdcb1b9473d2dfe1a39f3bee02cc6e9936c4a0adbd6c9e2c5c73ab40",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.65,
           "radius": 0.4
@@ -495,11 +495,11 @@
       "height": 240,
       "bytes": 10216,
       "outputSha256": "16f32b92b8bcf686609ee58d127a2de1dc45c7b9cffb2db68e506f4180365fd1",
-      "inputHash": "370b34d48e9c43acad54562872f87da2d86c9a1e095c799f069d5d25f7655caf",
+      "inputHash": "2066e90e9d240c9a73284f752e20f7afce782b04a3b4d4caac2b74c204cc233a",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "angle": 1.35,
           "radius": 0.5
@@ -515,11 +515,11 @@
       "height": 240,
       "bytes": 9004,
       "outputSha256": "3424c2737fc104ba15e3bc29155fb6acd99d324c7bbf8dc9ca232a2789066939",
-      "inputHash": "f52195c90549eb650db05de0f13dd65476ce15b33cb9b0503485608c4126bc2f",
+      "inputHash": "34f671f0d40df427c58d9abd20b4a4e1b03fd23f1064871854564f0a7e3c6a91",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amplitude": 0.02,
           "frequency": 10
@@ -535,11 +535,11 @@
       "height": 240,
       "bytes": 16450,
       "outputSha256": "6ed423f5fa882fce7dad12f8dff9e2f6e598d22fdb7defbec9e22dcfd6a61975",
-      "inputHash": "5fc84bdb01dd1cf031748ce87083131c7fcf20a3d84be05402b16043bae83ec9",
+      "inputHash": "058e53101de10b5d1564e4884832e6f3d823ee7dc6348a34f222307e33b026b4",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "noise": 0.08,
           "scanlines": 0.5
@@ -555,11 +555,11 @@
       "height": 240,
       "bytes": 16656,
       "outputSha256": "f1e0a568be71323b22d93935aeb9421bdc7ef32ab1133a70556eb0a35178e4ec",
-      "inputHash": "a2417f5e6c71525ffe58d1de755a2dc700c45a5bb04bab75d85708261e1598d4",
+      "inputHash": "35e59c7ce3851e33691fb563ce8ef062188971bed2822935a35413a0d4d29723",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "threshold": 0.3
         },
@@ -574,11 +574,11 @@
       "height": 240,
       "bytes": 13324,
       "outputSha256": "5fac3828d1e7874c91533694ce323e285e89d07ab576fa01f253ecdec4e9377b",
-      "inputHash": "8c41de94740c338cf934b6b5f5e8038a7f9bde384832fc2c834ecbf1a5940f65",
+      "inputHash": "e36a774f903552e9023b3e6ceb870b19cdbcf5f21e2054f919ae1a60474eb2fc",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "strength": 1
         },
@@ -593,11 +593,11 @@
       "height": 240,
       "bytes": 1464,
       "outputSha256": "45fd736f982b2d581ea95782332098fb3010a547437e9c0e73f77183c042a1a6",
-      "inputHash": "768fa045d4cf509ee169cee55f788ae49a06407a073e0533e9f8a9d147a17055",
+      "inputHash": "a87021c43e4fbf71fa6b16450bb315fe68e25b9fc7066780f9cc4ec885167b1f",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "blockSize": 16
         },
@@ -612,11 +612,11 @@
       "height": 240,
       "bytes": 18698,
       "outputSha256": "2c137e704b56c237181466adb092402e5e926342534f18f4298009d6a4ea8c39",
-      "inputHash": "bdb32fe177b6afe5cc2e0b7a93c3973839e8296efe64dd8f49c69992431528c2",
+      "inputHash": "c30449baf4bf6db86febee5446397ca8e10c8a2dad8113a6f086f5f29d4d08da",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "amount": 0.5,
           "radius": 1,
@@ -633,11 +633,11 @@
       "height": 240,
       "bytes": 8226,
       "outputSha256": "cd67b792e7a28483574ee966d6575e9856010c9e514e525220165ad61d9e0c75",
-      "inputHash": "68ef0f232542d71219c4020eb5d2e26a4f9bd5017f77e4166cb66309b5971bd0",
+      "inputHash": "d4ed8aab0074ef7aaffc8bc8f013e2da7beaaaf6416fe8da72ad655d575a8e1d",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "contrast": 0.2,
           "invert": 0,
@@ -655,11 +655,11 @@
       "height": 240,
       "bytes": 31910,
       "outputSha256": "490a6e6a30871736253e32e8b47369e0e36c0425ae36cd137b279faed0f32038",
-      "inputHash": "d427d01ec965ee8d6a90e2f5d4f08ccf468c45c956f8b3500031036ead9dd414",
+      "inputHash": "69b31c5a4b176a11d5b3e7711b628813280cf0ef86f0b987b286cff2ce1fe895",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "cellSize": 2,
           "colorMode": 0,
@@ -678,11 +678,11 @@
       "height": 240,
       "bytes": 27848,
       "outputSha256": "f9a3108c9c189771a87337b5d2e81c10cf3c0ca6513ddb588ce0ddf9adcf2471",
-      "inputHash": "eddd53bd187bf75a3f357a1358c7a761251897b1f47a2faed01e2e5e65ba6c0a",
+      "inputHash": "23c8d1a5a66467e070bff4d3473c1e04321ec06d58c4bf1aaf93e62c79fbb580",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "angle": 22.5,
           "cellSize": 7,
@@ -702,11 +702,11 @@
       "height": 240,
       "bytes": 35850,
       "outputSha256": "c14955c0908dcc8e3f0e9735c239ead5cb7f95c711bc02a514b1e73683b38a23",
-      "inputHash": "4e94b680cdf353e4cf34fcd22dc716d9381c4e57ff85a4c3ecf323f16df4492f",
+      "inputHash": "bec449a999655272bb162a48e57dbdc5f823dd8102b434abd97ac236697e690b",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "detail": 1,
           "edgeBoost": 0.75,
@@ -725,11 +725,11 @@
       "height": 240,
       "bytes": 26452,
       "outputSha256": "351357d3705b08b411dafc00ff98d12ac90574dd5a2db3ff56054f2bfeb88bfc",
-      "inputHash": "d785d6ff2479ac6a4b7ea8220203b6fe01e9757c838ec0bdd231be9bb996a416",
+      "inputHash": "bd139d9edd026b80204319c6dda057c8fa7026cb25aca69016236fc9791e73af",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "cellHeight": 14,
           "cellWidth": 10,
@@ -754,11 +754,11 @@
       "height": 240,
       "bytes": 3526,
       "outputSha256": "6f6c0331b006d8e2a645ff87b4ae08a9c43e8713f7b9b7772d197c9d4d19498f",
-      "inputHash": "56edc7b30e9b577fa5a06a56b7f0ffb90d0c4d97936a9f2f556aea8f1154b7a2",
+      "inputHash": "d6f543fdb94fc558d44dab0eace347c19208a7dc2e61f62a60b0b4c38c28b06b",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "cellSize": 12,
           "colorMode": 1,
@@ -777,11 +777,11 @@
       "height": 240,
       "bytes": 13870,
       "outputSha256": "14f8e052e12a0075793617aeee8c02638ed8b78e2a581d72b34e12b136ad35a0",
-      "inputHash": "a946dc36c6c7b817671ef22cfa95088ef6f12a5857df4fd016efb0bf3ef15a9f",
+      "inputHash": "fa9582aa128b4354396100326dafa93ba0f6aaa3089d54c705368cc37d0b28fe",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "angle": 0,
           "cellSize": 14,
@@ -801,11 +801,11 @@
       "height": 240,
       "bytes": 19190,
       "outputSha256": "da993df2259f44c616eb62082b6630ec34b2936c06e90c9e61344539cc54fa33",
-      "inputHash": "f0ca0696ec66121d18cac87e5c944365c7be3b6012404290c121ff2239255f6d",
+      "inputHash": "4fdffec69a2ab13031fcd743143cd054649673b1d14f67403eeb0103a92f7b4a",
       "inputs": {
         "sourcePicture": "alpine.jpg",
         "sourceSha256": "6e725277b14660d5ff873ef322d02cd5dd0763eb4f8bb9343104a4853a89d47c",
-        "shaderSource": "7cfa282745d36b1e6ccab07f44be407e85666a446a8e41c53559822980b72e17",
+        "shaderSource": "27dce03d52d1676e82e28bfbe3f6850be710b7c20d6202e79e6486e98ddd8783",
         "defaultValues": {
           "colorMode": 1,
           "direction": 1,
