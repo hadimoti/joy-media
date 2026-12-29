@@ -574,15 +574,18 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
 
   async #enforceWebGlBudget(): Promise<void> {
     let totalGl = 0;
-    const idle: PooledWorkerPage[] = [];
-    for (const entry of this.#pool) {
+    for (const entry of [...this.#pool]) {
       totalGl += await entry.filmPage.glContextCount();
-      if (!entry.busy) idle.push(entry);
     }
     if (totalGl < MAX_ACTIVE_WEBGL_CONTEXTS) return;
-    idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    // Re-filter synchronously after awaiting glContextCount so a concurrent
+    // #acquirePage cannot lose a page it just marked busy.
+    const idle = this.#pool
+      .filter((entry) => !entry.busy)
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
     const victim = idle[0];
     if (victim) {
+      victim.busy = true;
       const idx = this.#pool.indexOf(victim);
       if (idx >= 0) this.#pool.splice(idx, 1);
       await victim.filmPage.close().catch(() => {});

@@ -1002,6 +1002,8 @@ function parseOperation(
         path + '.yPx',
       );
     }
+    const styleErrorStart = errors.length;
+    const styleFields = readInsertTemplateStyleFields(value, errors, path);
     if (
       templateId === undefined ||
       content === undefined ||
@@ -1011,7 +1013,8 @@ function parseOperation(
       (xPx !== undefined &&
         (typeof xPx !== 'number' || !Number.isFinite(xPx) || Math.abs(xPx) > 100_000)) ||
       (yPx !== undefined &&
-        (typeof yPx !== 'number' || !Number.isFinite(yPx) || Math.abs(yPx) > 100_000))
+        (typeof yPx !== 'number' || !Number.isFinite(yPx) || Math.abs(yPx) > 100_000)) ||
+      errors.length > styleErrorStart
     )
       return undefined;
     return {
@@ -1023,6 +1026,7 @@ function parseOperation(
       durationUs,
       placementPreset: placementPreset as JoyCodePlacementPreset,
       ...(outputRef === undefined ? {} : { outputRef }),
+      ...styleFields,
       ...(xPx === undefined ? {} : { xPx }),
       ...(yPx === undefined ? {} : { yPx }),
     };
@@ -1995,6 +1999,463 @@ export function validateJoyCodePlanProposal(
     },
     errors: [],
   };
+}
+
+const TEXT_HEX_COLOR_RE = /^#(?:[\da-f]{3}|[\da-f]{6})$/iu;
+
+function readValidatedTextFill(
+  raw: unknown,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): TextFillV1 | undefined {
+  if (!isRecord(raw) || typeof raw.kind !== 'string') {
+    error(errors, 'invalid-style', 'fill must be a solid or linear-gradient object', path);
+    return undefined;
+  }
+  if (raw.kind === 'solid') {
+    if (typeof raw.color !== 'string' || !TEXT_HEX_COLOR_RE.test(raw.color)) {
+      error(errors, 'invalid-style', 'solid fill color must be a hex color', path + '.color');
+      return undefined;
+    }
+    return { kind: 'solid', color: raw.color };
+  }
+  if (raw.kind !== 'linear-gradient') {
+    error(errors, 'invalid-style', 'fill.kind must be solid or linear-gradient', path + '.kind');
+    return undefined;
+  }
+  if (
+    typeof raw.angleDeg !== 'number' ||
+    !Number.isFinite(raw.angleDeg) ||
+    Math.abs(raw.angleDeg) > 3600
+  ) {
+    error(
+      errors,
+      'invalid-style',
+      'linear-gradient angleDeg must be finite within [-3600, 3600]',
+      path + '.angleDeg',
+    );
+    return undefined;
+  }
+  if (!Array.isArray(raw.stops) || raw.stops.length < 2 || raw.stops.length > 8) {
+    error(errors, 'invalid-style', 'linear-gradient stops must have 2..8 items', path + '.stops');
+    return undefined;
+  }
+  const stops: { readonly offset: number; readonly color: string }[] = [];
+  for (let i = 0; i < raw.stops.length; i += 1) {
+    const stop = raw.stops[i];
+    if (
+      !isRecord(stop) ||
+      typeof stop.offset !== 'number' ||
+      !Number.isFinite(stop.offset) ||
+      stop.offset < 0 ||
+      stop.offset > 1 ||
+      typeof stop.color !== 'string' ||
+      !TEXT_HEX_COLOR_RE.test(stop.color)
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'linear-gradient stop must have offset in [0,1] and hex color',
+        `${path}.stops[${i}]`,
+      );
+      return undefined;
+    }
+    stops.push({ offset: stop.offset, color: stop.color });
+  }
+  const readAnchor = (
+    anchor: unknown,
+    anchorPath: string,
+  ): { readonly x: number; readonly y: number } | undefined => {
+    if (anchor === undefined) return undefined;
+    if (
+      !isRecord(anchor) ||
+      typeof anchor.x !== 'number' ||
+      !Number.isFinite(anchor.x) ||
+      anchor.x < -1 ||
+      anchor.x > 2 ||
+      typeof anchor.y !== 'number' ||
+      !Number.isFinite(anchor.y) ||
+      anchor.y < -1 ||
+      anchor.y > 2
+    ) {
+      error(errors, 'invalid-style', 'gradient anchor coordinates must be in [-1, 2]', anchorPath);
+      return undefined;
+    }
+    return { x: anchor.x, y: anchor.y };
+  };
+  const start = readAnchor(raw.start, path + '.start');
+  const end = readAnchor(raw.end, path + '.end');
+  if (
+    (raw.start !== undefined && start === undefined) ||
+    (raw.end !== undefined && end === undefined)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: 'linear-gradient',
+    angleDeg: raw.angleDeg,
+    stops,
+    ...(start === undefined ? {} : { start }),
+    ...(end === undefined ? {} : { end }),
+  };
+}
+
+function readValidatedTextShadow(
+  raw: unknown,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): TextShadowV1 | undefined {
+  if (
+    !isRecord(raw) ||
+    typeof raw.color !== 'string' ||
+    !TEXT_HEX_COLOR_RE.test(raw.color) ||
+    typeof raw.offsetX !== 'number' ||
+    !Number.isFinite(raw.offsetX) ||
+    Math.abs(raw.offsetX) > 512 ||
+    typeof raw.offsetY !== 'number' ||
+    !Number.isFinite(raw.offsetY) ||
+    Math.abs(raw.offsetY) > 512 ||
+    typeof raw.blurPx !== 'number' ||
+    !Number.isFinite(raw.blurPx) ||
+    raw.blurPx < 0 ||
+    raw.blurPx > 512 ||
+    typeof raw.opacity !== 'number' ||
+    !Number.isFinite(raw.opacity) ||
+    raw.opacity < 0 ||
+    raw.opacity > 1
+  ) {
+    error(errors, 'invalid-style', 'shadow must be a valid TextShadowV1 object', path);
+    return undefined;
+  }
+  return {
+    color: raw.color,
+    offsetX: raw.offsetX,
+    offsetY: raw.offsetY,
+    blurPx: raw.blurPx,
+    opacity: raw.opacity,
+  };
+}
+
+function readValidatedHighlightSpans(
+  raw: unknown,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): readonly TextHighlightSpanV1[] | undefined {
+  if (!Array.isArray(raw) || raw.length > 64) {
+    error(errors, 'invalid-style', 'highlightSpans must be an array of at most 64 items', path);
+    return undefined;
+  }
+  const result: TextHighlightSpanV1[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    const itemPath = `${path}[${i}]`;
+    if (!isRecord(item) || typeof item.color !== 'string' || !TEXT_HEX_COLOR_RE.test(item.color)) {
+      error(errors, 'invalid-style', 'highlightSpan must be an object with a hex color', itemPath);
+      return undefined;
+    }
+    const extras: {
+      fontFamily?: string;
+      italic?: boolean;
+      fontWeight?: number;
+      fontSizePx?: number;
+      fill?: TextFillV1;
+    } = {};
+    if (item.fontFamily !== undefined) {
+      if (
+        typeof item.fontFamily !== 'string' ||
+        item.fontFamily.length < 1 ||
+        item.fontFamily.length > 128
+      ) {
+        error(
+          errors,
+          'invalid-style',
+          'highlightSpan.fontFamily is invalid',
+          itemPath + '.fontFamily',
+        );
+        return undefined;
+      }
+      extras.fontFamily = item.fontFamily;
+    }
+    if (item.italic !== undefined) {
+      if (typeof item.italic !== 'boolean') {
+        error(
+          errors,
+          'invalid-style',
+          'highlightSpan.italic must be a boolean',
+          itemPath + '.italic',
+        );
+        return undefined;
+      }
+      extras.italic = item.italic;
+    }
+    if (item.fontWeight !== undefined) {
+      if (
+        typeof item.fontWeight !== 'number' ||
+        !Number.isInteger(item.fontWeight) ||
+        item.fontWeight < 100 ||
+        item.fontWeight > 900
+      ) {
+        error(
+          errors,
+          'invalid-style',
+          'highlightSpan.fontWeight must be 100..900 integer',
+          itemPath + '.fontWeight',
+        );
+        return undefined;
+      }
+      extras.fontWeight = item.fontWeight;
+    }
+    if (item.fontSizePx !== undefined) {
+      if (
+        typeof item.fontSizePx !== 'number' ||
+        !Number.isInteger(item.fontSizePx) ||
+        item.fontSizePx < 8 ||
+        item.fontSizePx > 512
+      ) {
+        error(
+          errors,
+          'invalid-style',
+          'highlightSpan.fontSizePx must be 8..512 integer',
+          itemPath + '.fontSizePx',
+        );
+        return undefined;
+      }
+      extras.fontSizePx = item.fontSizePx;
+    }
+    if (item.fill !== undefined) {
+      const fill = readValidatedTextFill(item.fill, errors, itemPath + '.fill');
+      if (fill === undefined) return undefined;
+      extras.fill = fill;
+    }
+    if (typeof item.word === 'string' && item.word.length >= 1 && item.word.length <= 200) {
+      result.push({ word: item.word, color: item.color, ...extras });
+    } else if (
+      typeof item.start === 'number' &&
+      Number.isInteger(item.start) &&
+      item.start >= 0 &&
+      typeof item.end === 'number' &&
+      Number.isInteger(item.end) &&
+      item.end > item.start
+    ) {
+      result.push({ start: item.start, end: item.end, color: item.color, ...extras });
+    } else {
+      error(
+        errors,
+        'invalid-style',
+        'highlightSpan requires word or valid start/end range',
+        itemPath,
+      );
+      return undefined;
+    }
+  }
+  return result;
+}
+
+function readInsertTemplateStyleFields(
+  value: RecordValue,
+  errors: JoyCodePlanValidationError[],
+  path: string,
+): Partial<
+  Pick<
+    JoyCodeInsertTemplateOperationV1,
+    | 'fontFamily'
+    | 'fontWeight'
+    | 'fontSizePx'
+    | 'italic'
+    | 'color'
+    | 'fill'
+    | 'maxWidthPx'
+    | 'shadow'
+    | 'textShadow'
+    | 'accentWord'
+    | 'accentColor'
+    | 'accentFontFamily'
+    | 'accentItalic'
+    | 'accentFontWeight'
+    | 'accentFontSizePx'
+    | 'accentFill'
+    | 'highlightSpans'
+    | 'anchorY'
+  >
+> {
+  const out: {
+    fontFamily?: string;
+    fontWeight?: number;
+    fontSizePx?: number;
+    italic?: boolean;
+    color?: string;
+    fill?: TextFillV1;
+    maxWidthPx?: number;
+    shadow?: TextShadowV1;
+    textShadow?: TextShadowV1;
+    accentWord?: string;
+    accentColor?: string;
+    accentFontFamily?: string;
+    accentItalic?: boolean;
+    accentFontWeight?: number;
+    accentFontSizePx?: number;
+    accentFill?: TextFillV1;
+    highlightSpans?: readonly TextHighlightSpanV1[];
+    anchorY?: 'center' | 'top';
+  } = {};
+
+  if (value.fontFamily !== undefined) {
+    if (
+      typeof value.fontFamily !== 'string' ||
+      value.fontFamily.length < 1 ||
+      value.fontFamily.length > 128
+    ) {
+      error(errors, 'invalid-style', 'fontFamily must be 1..128 characters', path + '.fontFamily');
+    } else out.fontFamily = value.fontFamily;
+  }
+  if (value.fontWeight !== undefined) {
+    if (
+      typeof value.fontWeight !== 'number' ||
+      !Number.isInteger(value.fontWeight) ||
+      value.fontWeight < 100 ||
+      value.fontWeight > 900
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'fontWeight must be an integer in [100, 900]',
+        path + '.fontWeight',
+      );
+    } else out.fontWeight = value.fontWeight;
+  }
+  if (value.fontSizePx !== undefined) {
+    if (
+      typeof value.fontSizePx !== 'number' ||
+      !Number.isInteger(value.fontSizePx) ||
+      value.fontSizePx < 8 ||
+      value.fontSizePx > 512
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'fontSizePx must be an integer in [8, 512]',
+        path + '.fontSizePx',
+      );
+    } else out.fontSizePx = value.fontSizePx;
+  }
+  if (value.italic !== undefined) {
+    if (typeof value.italic !== 'boolean') {
+      error(errors, 'invalid-style', 'italic must be a boolean', path + '.italic');
+    } else out.italic = value.italic;
+  }
+  if (value.color !== undefined) {
+    if (typeof value.color !== 'string' || !TEXT_HEX_COLOR_RE.test(value.color)) {
+      error(errors, 'invalid-style', 'color must be a hex color', path + '.color');
+    } else out.color = value.color;
+  }
+  if (value.fill !== undefined) {
+    const fill = readValidatedTextFill(value.fill, errors, path + '.fill');
+    if (fill !== undefined) out.fill = fill;
+  }
+  if (value.maxWidthPx !== undefined) {
+    if (
+      typeof value.maxWidthPx !== 'number' ||
+      !Number.isFinite(value.maxWidthPx) ||
+      value.maxWidthPx < 16 ||
+      value.maxWidthPx > 8192
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'maxWidthPx must be finite in [16, 8192]',
+        path + '.maxWidthPx',
+      );
+    } else out.maxWidthPx = value.maxWidthPx;
+  }
+  if (value.shadow !== undefined) {
+    const shadow = readValidatedTextShadow(value.shadow, errors, path + '.shadow');
+    if (shadow !== undefined) out.shadow = shadow;
+  }
+  if (value.textShadow !== undefined) {
+    const textShadow = readValidatedTextShadow(value.textShadow, errors, path + '.textShadow');
+    if (textShadow !== undefined) out.textShadow = textShadow;
+  }
+  if (value.accentWord !== undefined) {
+    if (
+      typeof value.accentWord !== 'string' ||
+      value.accentWord.length < 1 ||
+      value.accentWord.length > 200
+    ) {
+      error(errors, 'invalid-style', 'accentWord must be 1..200 characters', path + '.accentWord');
+    } else out.accentWord = value.accentWord;
+  }
+  if (value.accentColor !== undefined) {
+    if (typeof value.accentColor !== 'string' || !TEXT_HEX_COLOR_RE.test(value.accentColor)) {
+      error(errors, 'invalid-style', 'accentColor must be a hex color', path + '.accentColor');
+    } else out.accentColor = value.accentColor;
+  }
+  if (value.accentFontFamily !== undefined) {
+    if (
+      typeof value.accentFontFamily !== 'string' ||
+      value.accentFontFamily.length < 1 ||
+      value.accentFontFamily.length > 128
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'accentFontFamily must be 1..128 characters',
+        path + '.accentFontFamily',
+      );
+    } else out.accentFontFamily = value.accentFontFamily;
+  }
+  if (value.accentItalic !== undefined) {
+    if (typeof value.accentItalic !== 'boolean') {
+      error(errors, 'invalid-style', 'accentItalic must be a boolean', path + '.accentItalic');
+    } else out.accentItalic = value.accentItalic;
+  }
+  if (value.accentFontWeight !== undefined) {
+    if (
+      typeof value.accentFontWeight !== 'number' ||
+      !Number.isInteger(value.accentFontWeight) ||
+      value.accentFontWeight < 100 ||
+      value.accentFontWeight > 900
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'accentFontWeight must be an integer in [100, 900]',
+        path + '.accentFontWeight',
+      );
+    } else out.accentFontWeight = value.accentFontWeight;
+  }
+  if (value.accentFontSizePx !== undefined) {
+    if (
+      typeof value.accentFontSizePx !== 'number' ||
+      !Number.isInteger(value.accentFontSizePx) ||
+      value.accentFontSizePx < 8 ||
+      value.accentFontSizePx > 512
+    ) {
+      error(
+        errors,
+        'invalid-style',
+        'accentFontSizePx must be an integer in [8, 512]',
+        path + '.accentFontSizePx',
+      );
+    } else out.accentFontSizePx = value.accentFontSizePx;
+  }
+  if (value.accentFill !== undefined) {
+    const accentFill = readValidatedTextFill(value.accentFill, errors, path + '.accentFill');
+    if (accentFill !== undefined) out.accentFill = accentFill;
+  }
+  if (value.highlightSpans !== undefined) {
+    const highlightSpans = readValidatedHighlightSpans(
+      value.highlightSpans,
+      errors,
+      path + '.highlightSpans',
+    );
+    if (highlightSpans !== undefined) out.highlightSpans = highlightSpans;
+  }
+  if (value.anchorY !== undefined) {
+    if (value.anchorY !== 'center' && value.anchorY !== 'top') {
+      error(errors, 'invalid-style', 'anchorY must be "center" or "top"', path + '.anchorY');
+    } else out.anchorY = value.anchorY;
+  }
+  return out;
 }
 
 export function containsJoyCodeForbiddenData(value: string): boolean {

@@ -373,9 +373,9 @@ function getClock(options: CreativeBriefOptions): () => string {
  */
 export const FORBIDDEN_PATTERNS = [
   // Command execution patterns
-  /\b(C|D|E|F):\\\[^\s\\]*\b/i,
-  /bexecs*:/i,
-  /brms+-s*r[af]/i,
+  /\b[A-Z]:\\[^\s]+/i,
+  /\bexec\s*:/i,
+  /\brm\s+-\s*[rf]{1,2}\b/i,
   /\b\/([^\s/]+\/)+[^\s/]+\b/,
   // URLs and object store references
   /\bhttps?:\/\/[^\s]+/i,

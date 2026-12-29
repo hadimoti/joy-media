@@ -1104,6 +1104,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       );
       deps.localDatabase.deleteProviderProfile(id);
       clearAgentSlotsForProfile(deps.localDatabase, id);
+      agentRequests.retireAccount(id);
       return { ok: true };
     },
     'desktop.provider.test': async (payload): Promise<IpcResult> => {
@@ -2985,7 +2986,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         payload === undefined
           ? deps.localDatabase.getAssetLibraryDirectory()
           : (payload as { directory: string }).directory;
-      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir)) {
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir)) {
         return { ok: false, error: 'Library root is not configured.' };
       }
       try {
@@ -3015,7 +3022,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         typeof req.directory === 'string'
           ? req.directory
           : deps.localDatabase.getAssetLibraryDirectory();
-      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir)) {
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir)) {
         return { ok: false, error: 'Library root is not configured.' };
       }
       try {

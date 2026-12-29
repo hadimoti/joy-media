@@ -102,6 +102,14 @@ function candidateKey(candidate: unknown, index: number): string {
   return `candidate-${String(index)}`;
 }
 
+export function approvalItemsFromPayload(payload: unknown): readonly unknown[] {
+  if (typeof payload !== 'object' || payload === null) return [];
+  const record = payload as Record<string, unknown>;
+  if (Array.isArray(record.speakers)) return record.speakers;
+  if (Array.isArray(record.candidates)) return record.candidates;
+  return [];
+}
+
 interface WorkflowOutcomeSignals {
   readonly hasDeferredOutput: boolean;
   readonly hasFixtureOutput: boolean;
@@ -258,8 +266,7 @@ export function WorkflowsPanel({
 
   function applyOutcome(outcome: WorkflowRunOutcome): void {
     if (outcome.status === 'waiting_for_input') {
-      const payload = outcome.request.payload as { candidates?: readonly unknown[] } | undefined;
-      const candidates = payload?.candidates ?? [];
+      const candidates = approvalItemsFromPayload(outcome.request.payload);
       setApproval({
         runId: outcome.runId,
         workflowId: outcome.workflowId,
@@ -280,8 +287,7 @@ export function WorkflowsPanel({
     setApproval(undefined);
     const parked = listParkedWorkflowRuns(session, storage)[0];
     if (parked === undefined) return;
-    const payload = parked.request.payload as { candidates?: readonly unknown[] } | undefined;
-    const candidates = payload?.candidates ?? [];
+    const candidates = approvalItemsFromPayload(parked.request.payload);
     setApproval({
       runId: parked.runId,
       workflowId: parked.workflowId,
@@ -446,8 +452,7 @@ export function WorkflowsPanel({
 
   const approvalCandidates =
     approval?.request.kind === 'choose-candidates'
-      ? (((approval.request.payload as { candidates?: readonly unknown[] } | undefined)
-          ?.candidates ?? []) as readonly unknown[])
+      ? approvalItemsFromPayload(approval.request.payload)
       : [];
 
   const isEmpty = workflows.length === 0 && systemWorkflows.length === 0;
@@ -569,8 +574,12 @@ export function WorkflowsPanel({
               {approvalCandidates.map((candidate, index) => {
                 const key = candidateKey(candidate, index);
                 const title =
-                  typeof candidate === 'object' && candidate !== null && 'title' in candidate
-                    ? String((candidate as { title: unknown }).title)
+                  typeof candidate === 'object' && candidate !== null
+                    ? 'name' in candidate && candidate.name !== undefined
+                      ? String((candidate as { name: unknown }).name)
+                      : 'title' in candidate && candidate.title !== undefined
+                        ? String((candidate as { title: unknown }).title)
+                        : key
                     : key;
                 return (
                   <li key={key}>

@@ -80,7 +80,11 @@ export function MonitorPointOverlay({
     if (pt === null) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Pointer capture is not available in all test and embedded browsers.
+    }
     setDrag({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
   };
 
@@ -109,6 +113,10 @@ export function MonitorPointOverlay({
     });
   };
 
+  const handlePointerCancel = () => {
+    setDrag(null);
+  };
+
   return (
     <div
       ref={layerRef}
@@ -117,6 +125,8 @@ export function MonitorPointOverlay({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           setDrag(null);

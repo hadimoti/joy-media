@@ -181,4 +181,43 @@ describe('renderer-headless bit-exact parity (H-R4)', () => {
     expect(rendered.pixels[centerOff + 3]).toBeGreaterThan(200);
     expect(rendered.pixels[centerOff + 1]).toBeGreaterThan(60);
   });
+
+  it('preserves neutral gray, desaturation, and primary luminance in hue-saturation (R13-BUG-01)', () => {
+    const renderColor = (
+      color: { r: number; g: number; b: number; a: number },
+      hue: number,
+      saturation: number,
+    ) => {
+      const result = renderHeadlessFrame({
+        version: 1,
+        compositionId: 'hs-parity',
+        viewport: { width: 4, height: 4, dpr: 1 },
+        timeUs: 0,
+        background: { r: 0, g: 0, b: 0, a: 255 },
+        nodes: [
+          {
+            kind: 'sprite',
+            id: 'swatch',
+            zIndex: 0,
+            opacity: 1,
+            width: 4,
+            height: 4,
+            transform: { translateX: 0, translateY: 0, scaleX: 1, scaleY: 1 },
+            color,
+            effects: [
+              { id: 'hs', kind: 'hue-saturation', enabled: true, params: { hue, saturation } },
+            ],
+          },
+        ],
+      });
+      return [result.pixels[0]!, result.pixels[1]!, result.pixels[2]!];
+    };
+
+    // Neutral gray must remain unchanged at any saturation multiplier.
+    expect(renderColor({ r: 128, g: 128, b: 128, a: 255 }, 0, 0.5)).toEqual([128, 128, 128]);
+    // Full desaturation (saturation = -1 => sat = 0) yields neutral gray at max value.
+    expect(renderColor({ r: 200, g: 100, b: 50, a: 255 }, 0, -1)).toEqual([200, 200, 200]);
+    // Pure red shifted 180 deg (hue = 1) at unchanged saturation keeps full luminance on cyan.
+    expect(renderColor({ r: 255, g: 0, b: 0, a: 255 }, 1, 0)).toEqual([0, 255, 255]);
+  });
 });

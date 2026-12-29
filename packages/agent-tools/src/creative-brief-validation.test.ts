@@ -426,6 +426,18 @@ describe('validateCreativeBriefRequest', () => {
       expect(result.valid).toBe(false);
       expect(result.errors.some((e) => e.code === 'forbidden-pattern')).toBe(true);
     });
+
+    it('rejects Windows path, exec:, and rm -rf payloads (R11-BUG-10)', () => {
+      for (const payload of [
+        'Open C:\\Users\\secret\\keys.json',
+        'Run exec: whoami',
+        'Clean up with rm -rf /',
+      ]) {
+        const result = validateCreativeBriefRequest(createValidRequest({ request: payload }));
+        expect(result.valid, `expected forbidden match for: ${payload}`).toBe(false);
+        expect(result.errors.some((e) => e.code === 'forbidden-pattern')).toBe(true);
+      }
+    });
   });
 
   describe('ordinary text with keywords is allowed', () => {

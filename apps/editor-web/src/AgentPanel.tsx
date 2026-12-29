@@ -1565,13 +1565,22 @@ export function AgentPanel({
   const [sessionRenameOpen, setSessionRenameOpen] = useState(false);
   const activeTurnLeaseRef = useRef<JoyCodeTurnLease | undefined>(undefined);
   const activeSession = coordinatorSnapshot.activeSession;
+  const hostCatalogProjectId = joyAgentRunProjectId ?? attachmentProjectId ?? project.id;
   useEffect(() => {
-    const unregister = acpLiveTurnStore.setHostCoordinator(project.id, coordinator);
+    const unregister = acpLiveTurnStore.setHostCoordinator(
+      project.id,
+      coordinator,
+      hostCatalogProjectId,
+    );
     return unregister;
-  }, [coordinator, project.id]);
+  }, [coordinator, hostCatalogProjectId, project.id]);
   useEffect(() => {
     const activeId = sessionContract.activeSessionId;
-    const deliveries = acpLiveTurnStore.takePendingDeliveries(project.id, activeId);
+    const deliveries = acpLiveTurnStore.takePendingDeliveries(
+      project.id,
+      activeId,
+      hostCatalogProjectId,
+    );
     if (deliveries.length === 0) return;
     const scope = coordinator.getVerifiedScope(activeId);
     if (scope === undefined) return;
@@ -1592,7 +1601,7 @@ export function AgentPanel({
       }
       coordinator.finish(admitted.lease, delivery.outcome);
     }
-  }, [coordinator, project.id, sessionContract.activeSessionId]);
+  }, [coordinator, hostCatalogProjectId, project.id, sessionContract.activeSessionId]);
   const attachmentOwner = useMemo(
     () =>
       sessionContract.projectId === project.id
@@ -6128,7 +6137,10 @@ export function AgentPanel({
         }
         // BUG-DESKTOP-v123-12: If the coordinator was replaced during a live-head reopen(),
         // deliver onto the current host coordinator or buffer for the remounting panel.
-        const liveCoord = acpLiveTurnStore.getHostCoordinator(project.id);
+        const liveCoord = acpLiveTurnStore.getHostCoordinator(
+          project.id,
+          effectiveCatalogProjectId,
+        );
         if (liveCoord !== undefined) {
           const liveScope = liveCoord.getVerifiedScope(threadId);
           if (liveScope !== undefined) {
@@ -6148,6 +6160,7 @@ export function AgentPanel({
           reqId,
           threadId,
           projectId: project.id,
+          catalogProjectId: effectiveCatalogProjectId,
           body: safeBody,
           outcome,
           ...(persistedParts !== undefined ? { parts: persistedParts } : {}),

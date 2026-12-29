@@ -9,6 +9,9 @@ const state = vi.hoisted(() => ({
   firstSeekStarted: undefined as (() => void) | undefined,
   releaseFirstSeek: undefined as (() => void) | undefined,
   failFirstOpen: false,
+  glContextsPerPage: 1,
+  onGlCount: undefined as (() => Promise<void> | void) | undefined,
+  closedWhileBusy: 0,
 }));
 
 const tinyPng = Buffer.from(
@@ -54,22 +57,32 @@ vi.mock('./vendor/openfilm/host.js', () => ({
       state.livePages += 1;
       state.peakLivePages = Math.max(state.peakLivePages, state.livePages);
       const seekIndex = state.openCalls;
+      let seeking = false;
       return {
-        glContextCount: async () => 1,
+        glContextCount: async () => {
+          await state.onGlCount?.();
+          return state.glContextsPerPage;
+        },
         seek: async () => {
-          if (seekIndex === 1 && state.releaseFirstSeek !== undefined) {
-            state.firstSeekStarted?.();
-            await new Promise<void>((resolve) => {
-              state.releaseFirstSeek = resolve;
-            });
-          } else {
-            await new Promise((resolve) => setTimeout(resolve, 10));
+          seeking = true;
+          try {
+            if (seekIndex === 1 && state.releaseFirstSeek !== undefined) {
+              state.firstSeekStarted?.();
+              await new Promise<void>((resolve) => {
+                state.releaseFirstSeek = resolve;
+              });
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return { orphanedOverrideSelectors: [] };
+          } finally {
+            seeking = false;
           }
-          return { orphanedOverrideSelectors: [] };
         },
         capture: async () => tinyPng,
         collectDiagnostics: () => ({ consoleErrors: [], missingAssets: [] }),
         close: async () => {
+          if (seeking) state.closedWhileBusy += 1;
           state.livePages = Math.max(0, state.livePages - 1);
         },
       };
@@ -101,6 +114,9 @@ describe('ParallelChromiumSceneDriver strict pool cap', () => {
     state.firstSeekStarted = undefined;
     state.releaseFirstSeek = undefined;
     state.failFirstOpen = false;
+    state.glContextsPerPage = 1;
+    state.onGlCount = undefined;
+    state.closedWhileBusy = 0;
   });
 
   it('never exceeds maxWorkers during concurrent opens and wakes waiters on page release', async () => {
@@ -141,6 +157,31 @@ describe('ParallelChromiumSceneDriver strict pool cap', () => {
       expect(second.status).toBe('fulfilled');
       expect(state.peakOpeningNow).toBe(1);
       expect(state.peakLivePages).toBe(1);
+    } finally {
+      await driver.dispose();
+    }
+  });
+
+  it('re-checks busy status before evicting a page in #enforceWebGlBudget (R11-BUG-04)', async () => {
+    const driver = new ParallelChromiumSceneDriver({
+      executablePath: 'fake-chrome',
+      maxWorkers: 2,
+      readWindowsMemory: () => ({ free: 8 * 1024 ** 3, commit: 8 * 1024 ** 3 }),
+    });
+    try {
+      // Seed one idle page in pool for scene-a with high GL context count.
+      await driver.renderFrame(makeRequest('scene-a', 0));
+      state.glContextsPerPage = 100;
+      let triggeredConcurrentAcquire = false;
+      state.onGlCount = async () => {
+        if (triggeredConcurrentAcquire) return;
+        triggeredConcurrentAcquire = true;
+        // Concurrently re-acquire scene-a while #enforceWebGlBudget awaits glContextCount().
+        void driver.renderFrame(makeRequest('scene-a', 1));
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      };
+      await driver.renderFrame(makeRequest('scene-b', 0));
+      expect(state.closedWhileBusy).toBe(0);
     } finally {
       await driver.dispose();
     }

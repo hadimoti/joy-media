@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
 import {
+  ALPHA_PRORES_PIX_FMTS,
   assertProresDiskHeadroom,
   encodeNativeProres,
   PRORES_CLEANUP_UNCONFIRMED,
@@ -603,14 +604,16 @@ function checkedExistingVerification(value: unknown): Record<string, unknown> {
   return report;
 }
 
-function checkedExistingMovVerification(value: unknown): Record<string, unknown> {
+export function checkedExistingMovVerification(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object')
     throw new Error('The decoded ProRes MOV verification report is missing.');
   const report = value as Record<string, unknown>;
   const videoTracks = report.videoTracks;
   const audioTracks = report.audioTracks;
   const video = Array.isArray(videoTracks) ? videoTracks[0] : undefined;
-  const audio = Array.isArray(audioTracks) ? audioTracks[0] : undefined;
+  const audioTrackCount = report.audioTrackCount;
+  const hasAudio = audioTrackCount === 1;
+  const audio = hasAudio && Array.isArray(audioTracks) ? audioTracks[0] : undefined;
   if (
     report.container !== 'mov' ||
     !Number.isSafeInteger(report.durationUs) ||
@@ -620,16 +623,21 @@ function checkedExistingMovVerification(value: unknown): Record<string, unknown>
     (report.decodedVideoFrames as number) < 1 ||
     !Array.isArray(videoTracks) ||
     videoTracks.length !== 1 ||
-    report.audioTrackCount !== 1 ||
+    (audioTrackCount !== 0 && audioTrackCount !== 1) ||
     !Number.isSafeInteger(report.decodedAudioFrames) ||
-    (report.decodedAudioFrames as number) < 1 ||
-    !Array.isArray(audioTracks) ||
-    audioTracks.length !== 1 ||
+    (hasAudio
+      ? (report.decodedAudioFrames as number) < 1 ||
+        !Array.isArray(audioTracks) ||
+        audioTracks.length !== 1
+      : report.decodedAudioFrames !== 0 ||
+        !Array.isArray(audioTracks) ||
+        audioTracks.length !== 0) ||
     video === null ||
     typeof video !== 'object' ||
     video.codec !== 'prores' ||
     video.codecTag !== 'ap4h' ||
-    video.pixelFormat !== 'yuva444p12le' ||
+    typeof video.pixelFormat !== 'string' ||
+    !ALPHA_PRORES_PIX_FMTS.has(video.pixelFormat) ||
     video.alphaDecoded !== true ||
     video.decodedFrames !== report.decodedVideoFrames ||
     !Number.isSafeInteger(video.width) ||
@@ -639,12 +647,13 @@ function checkedExistingMovVerification(value: unknown): Record<string, unknown>
     typeof video.frameRate !== 'number' ||
     !Number.isFinite(video.frameRate) ||
     video.frameRate <= 0 ||
-    audio === null ||
-    typeof audio !== 'object' ||
-    audio.codec !== 'pcm_s24le' ||
-    audio.sampleRate !== 48000 ||
-    audio.channels !== 2 ||
-    audio.decodedFrames !== report.decodedAudioFrames
+    (hasAudio &&
+      (audio === null ||
+        typeof audio !== 'object' ||
+        audio.codec !== 'pcm_s24le' ||
+        audio.sampleRate !== 48000 ||
+        audio.channels !== 2 ||
+        audio.decodedFrames !== report.decodedAudioFrames))
   )
     throw new Error('The decoded ProRes MOV verification report is invalid.');
   return report;

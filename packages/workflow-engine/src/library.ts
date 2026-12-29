@@ -271,7 +271,8 @@ export function evaluateCondition(
       );
     case 'defined':
       try {
-        return resolveValueRef(condition.value, ctx) !== null;
+        const resolved = resolveValueRef(condition.value, ctx);
+        return resolved !== null && resolved !== undefined;
       } catch (error) {
         if (error instanceof NodeLibraryError && error.code === 'workflow/ref-unresolved') {
           return false;

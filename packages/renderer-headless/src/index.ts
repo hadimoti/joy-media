@@ -591,11 +591,10 @@ function applyHueSaturation(
   hue: number,
   sat: number,
 ): [number, number, number] {
-  const len = Math.sqrt(r * r + g * g + b * b);
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const chroma = max - min;
-  if (chroma === 0) return [clamp(r * sat), clamp(g * sat), clamp(b * sat)];
+  if (chroma === 0) return [r, g, b];
 
   let h = 0;
   if (max === r) h = ((g - b) / chroma + 6) % 6;
@@ -603,10 +602,10 @@ function applyHueSaturation(
   else h = (r - g) / chroma + 4;
   h = (h * 60 + hue * 180 + 360) % 360;
 
-  const s = sat !== 1 ? Math.min(1, (chroma / max) * sat + (1 - sat)) : chroma / max;
+  const s = max === 0 ? 0 : Math.min(1, Math.max(0, (chroma / max) * sat));
   const c = max * s;
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-  const m = (len / 3) * 1.5 - c;
+  const m = max - c;
 
   let r2 = 0,
     g2 = 0,

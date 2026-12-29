@@ -1783,9 +1783,13 @@ export async function createBrowserPixiRenderer(
   };
 }
 
-function colorLutStateKey(grade: ColorGradeIR | undefined, lut: ParsedCubeLut | undefined): string {
-  if (grade?.lut?.assetId === undefined) return '';
-  return `${grade.lut.assetId}:${grade.lut.sha256 ?? ''}:${lut === undefined ? 'pending' : 'ready'}`;
+export function colorLutStateKey(
+  grade: ColorGradeIR | undefined,
+  lut: ParsedCubeLut | undefined,
+): string {
+  const lutRef = grade?.lut;
+  if (lutRef?.assetId === undefined && lutRef?.sha256 === undefined) return '';
+  return `${lutRef.assetId ?? ''}:${lutRef.sha256 ?? ''}:${lut === undefined ? 'pending' : 'ready'}`;
 }
 
 interface TransitionLayerContainer extends Container {

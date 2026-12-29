@@ -573,9 +573,11 @@ function translateAnthropicEventStream(
                 : '';
           const code = /auth|permission|unauthorized/i.test(label)
             ? 'JOY_AGENT_AUTH_FAILED'
-            : /rate|overload|timeout/i.test(label)
-              ? 'JOY_AGENT_CORS_OR_NETWORK'
-              : 'JOY_AGENT_PROVIDER_INCOMPATIBLE';
+            : /rate_limit|rate/i.test(label)
+              ? 'JOY_AGENT_RATE_LIMITED'
+              : /overload|timeout/i.test(label)
+                ? 'JOY_AGENT_CORS_OR_NETWORK'
+                : 'JOY_AGENT_PROVIDER_INCOMPATIBLE';
           emitError(controller, code);
           streamError = true;
         }
@@ -652,15 +654,13 @@ class SecretStreamRedactor {
       return value;
     }
     this.pending = scrub(this.pending, this.secret);
-    const held = trailingSecretPrefixLength(this.pending, this.secret);
     if (final) {
-      const output =
-        held === 0
-          ? this.pending
-          : this.pending.slice(0, this.pending.length - held) + '[Redacted]';
+      // Any full secret was already scrubbed above; release trailing partial prefixes unchanged.
+      const output = this.pending;
       this.pending = '';
       return output;
     }
+    const held = trailingSecretPrefixLength(this.pending, this.secret);
     if (held === 0) {
       const output = this.pending;
       this.pending = '';

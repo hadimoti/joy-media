@@ -57,4 +57,15 @@ describe('PlaybackDiagnosticsSession', () => {
       maxStallUs: 0,
     });
   });
+
+  it('treats expectedDisplayTime as milliseconds when computing callbackLatenessUs (R12-BUG-09)', () => {
+    const diagnostics = new PlaybackDiagnosticsSession();
+    diagnostics.start('clip-a', 'full');
+    diagnostics.recordFrame(
+      { mediaTime: 1, presentedFrames: 1, expectedDisplayTime: 100 },
+      1_000_000,
+      112.5,
+    );
+    expect(diagnostics.snapshot().callbackLatenessUs).toBe(12_500);
+  });
 });
