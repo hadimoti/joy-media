@@ -12,9 +12,8 @@
  * subpath export, never the browser-safe `.` barrel that `apps/editor-web` bundles with Vite —
  * same convention `desktop-store.ts` already established.
  */
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { assertLegacyProjectAdmission } from './project-folder-admission.js';
-import { retainNewestSnapshots } from './persistence.js';
 import type { ProjectStore, StoredSnapshot, StoredTransaction } from './persistence.js';
 
 interface SnapshotRow {
@@ -37,6 +36,9 @@ export type ConditionalSnapshotWriteResult =
 /** Atomic desktop SQLite adapter for snapshot/log persistence. Safe to open on `:memory:` for tests. */
 export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   private readonly db: DatabaseSync;
+  private readonly selectHeadRevisionStmt: StatementSync;
+  private readonly insertSnapshotStmt: StatementSync;
+  private readonly pruneSnapshotsStmt: StatementSync;
 
   constructor(filePath: string) {
     this.db = new DatabaseSync(filePath);
@@ -64,19 +66,32 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
          PRIMARY KEY (project_id, revision)
        )`,
     );
+    this.selectHeadRevisionStmt = this.db.prepare(
+      'SELECT revision FROM snapshots WHERE project_id = ? ORDER BY revision DESC LIMIT 1',
+    );
+    this.insertSnapshotStmt = this.db.prepare(
+      'INSERT INTO snapshots (project_id, revision, schema_version, payload, checksum) VALUES (?, ?, ?, ?, ?)',
+    );
+    this.pruneSnapshotsStmt = this.db.prepare(
+      `DELETE FROM snapshots
+       WHERE project_id = ?
+         AND revision NOT IN (
+           SELECT revision FROM snapshots WHERE project_id = ? ORDER BY revision DESC LIMIT ?
+         )`,
+    );
   }
 
   writeSnapshot(projectId: string, snapshot: StoredSnapshot<P>, retainSnapshots?: number): void {
     this.transaction(projectId, () => {
-      const kept = retainNewestSnapshots(this.snapshots(projectId), snapshot, retainSnapshots);
-      this.replaceSnapshots(projectId, kept);
+      this.insertAndPruneSnapshot(projectId, snapshot, retainSnapshots);
     });
   }
 
   /**
    * Atomically appends a snapshot only when the DB head still matches the
-   * revision observed by the caller. The head check, retention read and write
-   * all run under the same BEGIN IMMEDIATE transaction.
+   * revision observed by the caller. The head check, insert, and retention
+   * prune all run under the same BEGIN IMMEDIATE transaction without reading
+   * or deserializing prior snapshot payloads.
    */
   writeSnapshotIfCurrentRevision(
     projectId: string,
@@ -85,16 +100,16 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
     retainSnapshots?: number,
   ): ConditionalSnapshotWriteResult {
     return this.transaction(projectId, () => {
-      const existing = this.snapshots(projectId);
-      const actualRevision = existing.at(-1)?.revision ?? 0;
+      const head = this.selectHeadRevisionStmt.get(projectId) as
+        { readonly revision: number } | undefined;
+      const actualRevision = head?.revision ?? 0;
       if (actualRevision !== expectedCurrentRevision)
         return { written: false, actualRevision } as const;
       if (!Number.isSafeInteger(snapshot.revision) || snapshot.revision <= actualRevision)
         throw new RangeError(
           'The new snapshot revision must be a safe integer greater than the current revision.',
         );
-      const kept = retainNewestSnapshots(existing, snapshot, retainSnapshots);
-      this.replaceSnapshots(projectId, kept);
+      this.insertAndPruneSnapshot(projectId, snapshot, retainSnapshots);
       return { written: true, actualRevision: snapshot.revision } as const;
     });
   }
@@ -162,19 +177,22 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
     this.db.close();
   }
 
-  private replaceSnapshots(projectId: string, snapshots: readonly StoredSnapshot<P>[]): void {
-    this.db.prepare('DELETE FROM snapshots WHERE project_id = ?').run(projectId);
-    const insert = this.db.prepare(
-      'INSERT INTO snapshots (project_id, revision, schema_version, payload, checksum) VALUES (?, ?, ?, ?, ?)',
+  private insertAndPruneSnapshot(
+    projectId: string,
+    snapshot: StoredSnapshot<P>,
+    retainSnapshots?: number,
+  ): void {
+    const serializedPayload = JSON.stringify(snapshot.payload);
+    this.insertSnapshotStmt.run(
+      projectId,
+      snapshot.revision,
+      snapshot.schemaVersion,
+      serializedPayload,
+      snapshot.checksum,
     );
-    for (const entry of snapshots) {
-      insert.run(
-        projectId,
-        entry.revision,
-        entry.schemaVersion,
-        JSON.stringify(entry.payload),
-        entry.checksum,
-      );
+    if (retainSnapshots !== undefined && Number.isFinite(retainSnapshots)) {
+      const limit = Math.max(1, Math.trunc(retainSnapshots));
+      this.pruneSnapshotsStmt.run(projectId, projectId, limit);
     }
   }
 

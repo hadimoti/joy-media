@@ -21,6 +21,7 @@ const fake = vi.hoisted(() => ({
   mkdirSync: vi.fn(),
   realpathSync: vi.fn((path: string) => path),
   appendFile: vi.fn().mockResolvedValue(undefined),
+  open: vi.fn(),
   writeFile: vi.fn().mockResolvedValue(undefined),
   readSavedProjectHead: vi.fn(),
   readSavedProjectLifecycleFromDatabase: vi.fn(),
@@ -66,6 +67,7 @@ vi.mock('node:fs', async (original) => ({
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof NodeFsPromises>()),
   appendFile: fake.appendFile,
+  open: fake.open,
   writeFile: fake.writeFile,
 }));
 vi.mock('./native-aac-mux.js', () => ({
@@ -93,6 +95,13 @@ const originalArgv = process.argv;
 beforeEach(() => {
   fake.writeFile.mockResolvedValue(undefined);
   fake.appendFile.mockResolvedValue(undefined);
+  fake.open.mockImplementation(async () => ({
+    write: vi.fn(async (_buffer: Uint8Array, _offset = 0, length?: number) => ({
+      bytesWritten: length ?? _buffer.byteLength,
+      buffer: _buffer,
+    })),
+    close: vi.fn().mockResolvedValue(undefined),
+  }));
 });
 
 afterEach(() => {
@@ -189,6 +198,7 @@ it.each(['already rejected', 'pending during stop'] as const)(
       expect(await finish).toBe(cleanupError);
       fake.handlers.get('joy.headless-render.fail')!(event, 'Synthetic failure');
     } else {
+      await vi.waitFor(() => expect(fake.muxNativeAac).toHaveBeenCalledOnce());
       expect(onEnd).toBeTypeOf('function');
       onEnd!();
       expect(await finish).toBe(cleanupError);
