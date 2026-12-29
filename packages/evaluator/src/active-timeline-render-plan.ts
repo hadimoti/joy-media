@@ -37,6 +37,7 @@ interface IndexedRenderItem {
   readonly item: ActiveTimelineRenderItem;
   readonly startUs: number;
   readonly endUs: number;
+  readonly sourceOrder: number;
 }
 
 /**
@@ -149,6 +150,7 @@ export function createActiveTimelineRenderPlanIndex(
         item: renderItem,
         startUs: item.startUs,
         endUs: item.startUs + item.durationUs,
+        sourceOrder: indexed.length,
       });
     }
   } else {
@@ -192,6 +194,7 @@ export function createActiveTimelineRenderPlanIndex(
           item,
           startUs: clip.startUs,
           endUs: clip.startUs + clip.durationUs,
+          sourceOrder: indexed.length,
         });
       }
     }
@@ -245,26 +248,29 @@ export function queryActiveTimelineRenderPlan(
     else hi = mid;
   }
 
-  const active: ActiveTimelineRenderItem[] = [];
+  const activeEntries: IndexedRenderItem[] = [];
   const prefixMax = index.prefixMaxEndUs;
   for (let i = lo - 1; i >= 0; i -= 1) {
     if (prefixMax[i]! <= timeUs) break;
     const entry = indexed[i]!;
     if (entry.endUs > timeUs) {
-      active.push(entry.item);
+      activeEntries.push(entry);
     }
   }
 
-  if (active.length > 1) {
-    active.sort(
-      (left, right) => left.zIndex - right.zIndex || left.withinTrackOrder - right.withinTrackOrder,
+  if (activeEntries.length > 1) {
+    activeEntries.sort(
+      (left, right) =>
+        left.item.zIndex - right.item.zIndex ||
+        left.item.withinTrackOrder - right.item.withinTrackOrder ||
+        left.sourceOrder - right.sourceOrder,
     );
   }
 
   return {
     compositionId: index.compositionId,
     timeUs,
-    items: active,
+    items: activeEntries.map((entry) => entry.item),
     diagnostics: index.staticDiagnostics,
   };
 }

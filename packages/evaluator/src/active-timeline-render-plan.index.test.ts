@@ -195,4 +195,70 @@ describe('createActiveTimelineRenderPlanIndex & queryActiveTimelineRenderPlan pa
       );
     }
   });
+
+  it('preserves deterministic source order when multiple tracks share the same order and withinTrackOrder', () => {
+    const project = {
+      schemaVersion: 1,
+      projectId: 'tie-break-proj',
+      name: 'Tie Break',
+      rootCompositionId: 'comp-main',
+      assets: {},
+      visualObjects: {},
+      pluginData: {},
+      compositions: {
+        'comp-main': {
+          id: 'comp-main',
+          name: 'Main',
+          width: 1920,
+          height: 1080,
+          frameRate: { num: 30, den: 1 },
+          durationUs: 5_000_000,
+          tracks: [
+            {
+              id: 'track-a',
+              name: 'Track A',
+              kind: 'video',
+              family: 'visual',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  id: 'clip-a',
+                  kind: 'video',
+                  assetId: 'asset-a',
+                  startUs: 0,
+                  durationUs: 5_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+            {
+              id: 'track-b',
+              name: 'Track B',
+              kind: 'video',
+              family: 'visual',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  id: 'clip-b',
+                  kind: 'video',
+                  assetId: 'asset-b',
+                  startUs: 0,
+                  durationUs: 5_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    } as unknown as JoyProjectV1;
+
+    const expected = buildActiveTimelineRenderPlan(project, 1_000_000);
+    const index = createActiveTimelineRenderPlanIndex(project);
+    const actual = queryActiveTimelineRenderPlan(index, 1_000_000);
+    expect(actual).toEqual(expected);
+    expect(actual.items.map((item) => item.id)).toEqual(['clip-a', 'clip-b']);
+  });
 });
