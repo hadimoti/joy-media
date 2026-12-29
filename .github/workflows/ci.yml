@@ -16,6 +16,20 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'STATE.md'
+      - 'CHANGELOG*'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'docs/SELF-HOSTED-CI.md'
+      - 'docs/USER-GUIDE-*.md'
+      - 'docs/DEVELOPMENT.md'
+      - 'docs/OPEN_SOURCE_RELEASE.md'
+      - 'docs/plans/**'
+      - 'docs/reviews/**'
+      - 'docs/archive/**'
+      - 'apps/site/release/**/SHA256SUMS.txt'
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

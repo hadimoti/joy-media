@@ -37,8 +37,80 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: classify changed paths (development verification)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      site: ${{ steps.filter.outputs.site }}
+      reason: ${{ steps.filter.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          fetch-depth: 2
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          emit() {
+            echo "code=$1" >> "$GITHUB_OUTPUT"
+            echo "site=$2" >> "$GITHUB_OUTPUT"
+            echo "reason=$3" >> "$GITHUB_OUTPUT"
+            echo "Path filter result: code=$1 site=$2 reason=$3"
+          }
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            emit true true "event:${{ github.event_name }}"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+            emit true true "fallback:non-merge-head"
+            exit 0
+          fi
+          if ! changed_files="$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)"; then
+            emit true true "fallback:git-diff-failed"
+            exit 0
+          fi
+          if [[ -z "$changed_files" ]]; then
+            emit true true "fallback:empty-diff"
+            exit 0
+          fi
+          code=false
+          site=false
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              apps/site/*)
+                site=true
+                ;;
+              docs/providers/*|docs/copy-removal-ledger.md|docs/qa/*|docs/release/*)
+                code=true
+                site=true
+                break
+                ;;
+              docs/*|README.md|STATE.md|CHANGELOG.md|CONTRIBUTING.md|SECURITY.md|LICENSE|NOTICE|.gitignore|CHANGELOG|CHANGELOG.*)
+                ;;
+              *)
+                code=true
+                site=true
+                break
+                ;;
+            esac
+          done <<< "$changed_files"
+          if [[ "$code" == "true" ]]; then
+            emit true true "code-changes"
+          elif [[ "$site" == "true" ]]; then
+            emit false true "site-only"
+          else
+            emit false false "docs-only"
+          fi
+
   static-and-unit:
     name: static + unit/integration (development verification)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -68,7 +140,8 @@ jobs:
 
   browser:
     name: browser suite (development verification) — ${{ matrix.label }}
-    needs: static-and-unit
+    needs: [changes, static-and-unit]
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -145,6 +218,8 @@ jobs:
 
   site-build:
     name: landing site build and checks (development verification)
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -178,7 +253,7 @@ jobs:
 
   development-verification-summary:
     name: development verification summary (NOT release approval)
-    needs: [static-and-unit, browser, site-build]
+    needs: [changes, static-and-unit, browser, site-build]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -186,13 +261,80 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - name: Require every development lane green
+      - name: Require every active development lane green
         shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_ACTIVE: ${{ needs.changes.outputs.code }}
+          SITE_ACTIVE: ${{ needs.changes.outputs.site }}
+          FILTER_REASON: ${{ needs.changes.outputs.reason }}
         run: |
           set -euo pipefail
-          # Structured, name-keyed evaluation (shared with release-candidate-v2).
-          node --experimental-strip-types tooling/release/src/ci-gate-summary.ts "$NEEDS_JSON" \
-            'static-and-unit,browser,site-build'
-          echo 'development verification passed — this is NOT a release approval'
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "changes gate did not succeed: $CHANGES_RESULT" >&2
+            exit 1
+          fi
+          if [[ "$CODE_ACTIVE" != "true" && "$CODE_ACTIVE" != "false" ]]; then
+            echo "invalid changes.outputs.code value: '$CODE_ACTIVE'" >&2
+            exit 1
+          fi
+          if [[ "$SITE_ACTIVE" != "true" && "$SITE_ACTIVE" != "false" ]]; then
+            echo "invalid changes.outputs.site value: '$SITE_ACTIVE'" >&2
+            exit 1
+          fi
+
+          if [[ "$CODE_ACTIVE" == "false" && "$SITE_ACTIVE" == "false" ]]; then
+            ACTIVE_LANES='changes'
+            INACTIVE_LANES='static-and-unit,browser,site-build'
+            SUMMARY_NOTE="Docs/metadata-only fast-path ($FILTER_REASON): skipped static-and-unit, browser, and site-build."
+          elif [[ "$CODE_ACTIVE" == "false" && "$SITE_ACTIVE" == "true" ]]; then
+            ACTIVE_LANES='changes,site-build'
+            INACTIVE_LANES='static-and-unit,browser'
+            SUMMARY_NOTE="Site/release-metadata fast-path ($FILTER_REASON): verified site-build; skipped static-and-unit and browser."
+          elif [[ "$CODE_ACTIVE" == "true" && "$SITE_ACTIVE" == "false" ]]; then
+            ACTIVE_LANES='changes,static-and-unit,browser'
+            INACTIVE_LANES='site-build'
+            SUMMARY_NOTE="Code-only path ($FILTER_REASON): verified static-and-unit and browser; skipped site-build."
+          else
+            ACTIVE_LANES='changes,static-and-unit,browser,site-build'
+            INACTIVE_LANES=''
+            SUMMARY_NOTE="Full development verification ($FILTER_REASON): verified static-and-unit, browser, and site-build."
+          fi
+
+          FILTERED_NEEDS_JSON="$(
+            ACTIVE_LANES="$ACTIVE_LANES" INACTIVE_LANES="$INACTIVE_LANES" node -e '
+              const needs = JSON.parse(process.env.NEEDS_JSON);
+              const active = process.env.ACTIVE_LANES.split(",").filter(Boolean);
+              const inactive = process.env.INACTIVE_LANES.split(",").filter(Boolean);
+              for (const lane of inactive) {
+                const res = needs[lane]?.result;
+                if (res !== "skipped") {
+                  console.error(`inactive lane ${lane} had unexpected result=${JSON.stringify(res)} (expected "skipped")`);
+                  process.exit(1);
+                }
+              }
+              const subset = {};
+              for (const lane of active) {
+                if (Object.prototype.hasOwnProperty.call(needs, lane)) {
+                  subset[lane] = needs[lane];
+                }
+              }
+              process.stdout.write(JSON.stringify(subset));
+            '
+          )"
+
+          # Structured, name-keyed evaluation (shared with release-candidate-v3).
+          node --experimental-strip-types tooling/release/src/ci-gate-summary.ts "$FILTERED_NEEDS_JSON" \
+            "$ACTIVE_LANES"
+
+          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+              echo "### Development Verification Summary (NOT release approval)"
+              echo ""
+              echo "- **Result:** Passed"
+              echo "- **Mode:** ${SUMMARY_NOTE}"
+              echo "- **Active lanes:** \`${ACTIVE_LANES}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "development verification passed (${SUMMARY_NOTE}) — this is NOT a release approval"
