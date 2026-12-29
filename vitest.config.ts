@@ -112,6 +112,7 @@ export default defineConfig({
       'tests/e2e/helpers/browser-console-audit.unit.ts',
       'tests/native-exact-relink.test.ts',
     ],
+    exclude: ['**/node_modules/**', '**/dist/**', '**/dist-types/**', '**/.git/**'],
     environment: 'node',
   },
 });

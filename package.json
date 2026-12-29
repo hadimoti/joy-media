@@ -10,6 +10,8 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "tsc -b",
     "test": "vitest run",
+    "eval:agent": "node tooling/agent-evals/run-evals.mjs",
+    "test:evals": "node --test tooling/agent-evals/eval-harness.test.mjs",
     "test:qa-live": "node --test tooling/qa/live/*.test.mjs",
     "test:monitor": "vitest run apps/editor-web/src/monitor apps/editor-web/src/preview-quality.test.ts",
     "test:e2e": "playwright test",
