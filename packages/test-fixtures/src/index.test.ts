@@ -2,15 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildReferenceSpikeProject,
   createTimelineScaleFixture,
-  PACKAGE_NAME,
   REFERENCE_PROJECT,
   TIMELINE_SCALE_REFERENCE,
 } from './index.js';
 
 describe('@joy-media/test-fixtures scaffold', () => {
-  it('exports its package name', () => {
-    expect(PACKAGE_NAME).toBe('@joy-media/test-fixtures');
-  });
   it('provides a 30-second dual-format social-edit acceptance fixture', () => {
     expect(REFERENCE_PROJECT.durationUs).toBe(30_000_000);
     expect(REFERENCE_PROJECT.formats).toEqual([

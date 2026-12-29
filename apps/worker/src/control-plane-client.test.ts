@@ -1,11 +1,8 @@
-import type { Server } from 'node:http';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync } from 'node:fs';
-import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createControlPlaneHttpServer, LocalControlPlane } from '@joy-media/test-control-plane';
 import { AI_JOB_CANCELLED } from '@joy-media/job-protocol';
 import { WorkerAiCancelledError } from './local-ai.js';
 import {
@@ -14,15 +11,6 @@ import {
   WorkerSessionExpiredError,
 } from './control-plane-client.js';
 import type { WorkerRequestTimeoutError } from './control-plane-client.js';
-
-const stubMediaAuth = {
-  requestOtp: async () => ({ message: 'stub' }),
-  verifyOtp: async () => 'stub-token',
-  logout: async () => {},
-  authenticate: async (_req: IncomingMessage) => undefined,
-  sessionProfile: async (_req: IncomingMessage) => undefined,
-  avatarBytes: async (_req: IncomingMessage) => undefined,
-};
 
 describe('requestFailure', () => {
   it('distinguishes an explicitly cancelled AI job from an ordinary lease conflict', () => {
@@ -344,35 +332,4 @@ function response(status: number, value: unknown): Response {
     status,
     headers: { 'content-type': 'application/json' },
   });
-}
-
-function realThumbnailReceipt() {
-  return {
-    kind: 'asset.thumbnail' as const,
-    assetId: 'asset-1',
-    sha256: 'a'.repeat(64),
-    bytes: 1024,
-    localRef: 'thumb-job-1-aaaaaaaaaaaaaaaa',
-    descriptor: { mimeType: 'image/jpeg' as const, width: 320, height: 180 },
-  };
-}
-
-async function post(
-  apiUrl: string,
-  pathname: string,
-  body: Record<string, unknown>,
-  bearerToken: string,
-): Promise<{ readonly status: number; readonly body: unknown }> {
-  const response = await fetch(`${apiUrl}${pathname}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${bearerToken}` },
-    body: JSON.stringify(body),
-  });
-  return { status: response.status, body: await response.json() };
-}
-
-async function close(server: Server): Promise<void> {
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => (error === undefined ? resolve() : reject(error))),
-  );
 }

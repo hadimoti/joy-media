@@ -6,7 +6,6 @@ import {
   createCreatorInterchangeFixture,
   createParitySpikeFrame,
   compareGoldenFrame,
-  PACKAGE_NAME,
   runBilingual2dAndAudioStemsSmoke,
   runCreatorSmokeSuite,
   runOffline3dSceneClipSmoke,
@@ -17,10 +16,6 @@ describe('@joy-media/golden-render', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-  });
-
-  it('exports its package name', () => {
-    expect(PACKAGE_NAME).toBe('@joy-media/golden-render');
   });
 
   it.each([
