@@ -1,33 +1,86 @@
-import { cp, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
-  bareImportSpecifiers,
   locateInstalledPackage,
   missingEntryPoints,
   readWorkspacePackages,
+  scanStagedImportsIncremental,
   thirdPartyRuntimeClosure,
   unresolvedThirdPartyImports,
   unresolvedWorkspaceImports,
-  workspaceImportSpecifiers,
   workspaceRuntimeClosure,
 } from './workspace-staging.mjs';
 import { stageSpeechRunners } from './speech-staging.mjs';
 import { prepareBuildOutputDirectory, writeBuildPlan } from './build-output-directory.mjs';
 import { pruneEmptyDirectories } from './isolated-install-lifecycle.mjs';
+import {
+  createConcurrencyLimiter,
+  pruneDirectoryChildren,
+  syncDirectoryIncremental,
+  syncFileIncremental,
+  writeTextFileIfChanged,
+} from './incremental-sync.mjs';
 
 const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
-/** Every `.js`, `.mjs` and `.cjs` file under a folder, for the staged-import check below. */
-async function listJavaScriptFiles(dir) {
-  if (!existsSync(dir)) return [];
-  const files = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = resolve(dir, entry.name);
-    if (entry.isDirectory()) files.push(...(await listJavaScriptFiles(path)));
-    else if (/\.(?:js|mjs|cjs)$/.test(entry.name)) files.push(path);
+const isNonTestArtifact = (source) =>
+  !/\.test\.(js|d\.ts)(\.map)?$/.test(source.replaceAll('\\', '/'));
+
+const ALLOWED_UNPACKED_TOP_ENTRIES = new Set([
+  'dist',
+  'renderer',
+  'worker',
+  'speech',
+  'joy-code-skills',
+  'skills',
+  'node_modules',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
+  'package.json',
+]);
+
+async function ensureRegularDirectory(dirPath) {
+  try {
+    const info = await lstat(dirPath);
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      await rm(dirPath, { recursive: true, force: true });
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
   }
-  return files;
+  await mkdir(dirPath, { recursive: true });
+}
+
+async function pruneStagedNodeModules(nodeModulesDir, expectedPackageNames) {
+  if (!existsSync(nodeModulesDir)) return 0;
+  const expectedSet = new Set(expectedPackageNames);
+  const expectedScopes = new Set(
+    [...expectedSet].filter((name) => name.startsWith('@')).map((name) => name.split('/')[0]),
+  );
+  let removed = 0;
+  for (const entry of await readdir(nodeModulesDir, { withFileTypes: true })) {
+    const entryPath = resolve(nodeModulesDir, entry.name);
+    if (entry.name.startsWith('@')) {
+      const info = await lstat(entryPath);
+      if (!expectedScopes.has(entry.name) || info.isSymbolicLink() || !info.isDirectory()) {
+        await rm(entryPath, { recursive: true, force: true });
+        removed += 1;
+        continue;
+      }
+      for (const scopedChild of await readdir(entryPath, { withFileTypes: true })) {
+        const pkgName = `${entry.name}/${scopedChild.name}`;
+        if (!expectedSet.has(pkgName)) {
+          await rm(resolve(entryPath, scopedChild.name), { recursive: true, force: true });
+          removed += 1;
+        }
+      }
+    } else if (!expectedSet.has(entry.name)) {
+      await rm(entryPath, { recursive: true, force: true });
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 /**
@@ -48,6 +101,7 @@ const rendererStagingDir = resolve(desktopRoot, 'renderer');
 const desktopDistDir = resolve(desktopRoot, 'dist');
 const unpackedDir = resolve(desktopDistDir, 'joy-media-unpacked');
 const compiledMainEntry = resolve(desktopDistDir, 'main', 'electron-entry.js');
+const stagingImportCachePath = resolve(desktopDistDir, 'joy-media-staging-cache.json');
 
 const output = resolve(desktopDistDir, 'joy-media-release-plan.json');
 const isStagingUnpacked = process.argv.includes('--staging') || process.argv.includes('--unpacked');
@@ -67,10 +121,19 @@ async function stageRenderer() {
         `packaging --staging/--unpacked.`,
     );
   }
-  await prepareBuildOutputDirectory(rendererStagingDir, preserveBuildOutputs);
-  await mkdir(rendererStagingDir, { recursive: true });
-  await cp(editorWebDistDir, rendererStagingDir, { recursive: true });
-  process.stderr.write(`Staged production renderer into ${rendererStagingDir}\n`);
+  if (preserveBuildOutputs) {
+    await prepareBuildOutputDirectory(rendererStagingDir, true);
+    await mkdir(rendererStagingDir, { recursive: true });
+    await cp(editorWebDistDir, rendererStagingDir, { recursive: true });
+    process.stderr.write(`Staged production renderer into ${rendererStagingDir}\n`);
+    return;
+  }
+
+  const syncStats = await syncDirectoryIncremental(editorWebDistDir, rendererStagingDir);
+  process.stderr.write(
+    `Staged production renderer into ${rendererStagingDir} ` +
+      `(copied ${syncStats.copiedFiles}, skipped ${syncStats.skippedFiles}, pruned ${syncStats.removedEntries})\n`,
+  );
 }
 
 /**
@@ -112,9 +175,31 @@ async function assembleUnpacked() {
     );
   }
 
-  await prepareBuildOutputDirectory(unpackedDir, preserveBuildOutputs);
+  const limiter = createConcurrencyLimiter(32);
+  const totalSync = { copiedFiles: 0, skippedFiles: 0, removedEntries: 0, copiedBytes: 0 };
+  const addSync = (stats) => {
+    totalSync.copiedFiles += stats.copiedFiles ?? 0;
+    totalSync.skippedFiles += stats.skippedFiles ?? 0;
+    totalSync.removedEntries += stats.removedEntries ?? 0;
+    totalSync.copiedBytes += stats.copiedBytes ?? 0;
+  };
+
+  if (preserveBuildOutputs) {
+    await prepareBuildOutputDirectory(unpackedDir, true);
+  } else {
+    await ensureRegularDirectory(unpackedDir);
+    totalSync.removedEntries += await pruneDirectoryChildren(
+      unpackedDir,
+      ALLOWED_UNPACKED_TOP_ENTRIES,
+    );
+  }
+
   const unpackedDistDir = resolve(unpackedDir, 'dist');
-  await mkdir(unpackedDistDir, { recursive: true });
+  if (preserveBuildOutputs) {
+    await mkdir(unpackedDistDir, { recursive: true });
+  } else {
+    await ensureRegularDirectory(unpackedDistDir);
+  }
 
   // Copy the compiled main/preload/store tree as-is (root-level modules + main/, preload/,
   // store/ subfolders), skipping test output and this script's own JSON evidence files.
@@ -122,53 +207,93 @@ async function assembleUnpacked() {
   // directory into its own subdirectory (even with a filter excluding that subtree) — so copy
   // each top-level `dist/` entry individually instead of `desktopDistDir` as a whole.
   const distEntries = await readdir(desktopDistDir, { withFileTypes: true });
+  const keptDistEntryNames = new Set();
   for (const entry of distEntries) {
     if (entry.name === 'joy-media-unpacked') continue; // this run's own previous output
     if (entry.name === 'joy-media-win32-x64') continue; // standalone distribution directory
     if (entry.name === 'releases') continue; // release zip archives and checksums
-    if (entry.name.endsWith('.json')) continue; // dev/release-plan evidence, not runtime
-    await cp(resolve(desktopDistDir, entry.name), resolve(unpackedDistDir, entry.name), {
-      recursive: true,
-      filter: (source) => !/\.test\.(js|d\.ts)(\.map)?$/.test(source.replaceAll('\\', '/')),
-    });
+    if (entry.name.endsWith('.json')) continue; // dev/release-plan/cache evidence, not runtime
+    const srcEntryPath = resolve(desktopDistDir, entry.name);
+    if (!isNonTestArtifact(srcEntryPath)) continue;
+    const destEntryPath = resolve(unpackedDistDir, entry.name);
+    if (preserveBuildOutputs) {
+      await cp(srcEntryPath, destEntryPath, {
+        recursive: true,
+        filter: isNonTestArtifact,
+      });
+    } else if (entry.isDirectory()) {
+      keptDistEntryNames.add(entry.name);
+      addSync(
+        await syncDirectoryIncremental(srcEntryPath, destEntryPath, {
+          filter: isNonTestArtifact,
+          limiter,
+        }),
+      );
+    } else if (entry.isFile()) {
+      keptDistEntryNames.add(entry.name);
+      addSync(await syncFileIncremental(srcEntryPath, destEntryPath));
+    } else if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing symbolic link inside desktop dist: ${srcEntryPath}`);
+    }
+  }
+  if (!preserveBuildOutputs) {
+    totalSync.removedEntries += await pruneDirectoryChildren(unpackedDistDir, keptDistEntryNames);
   }
   pruneEmptyDirectories(unpackedDistDir);
 
-  await cp(rendererStagingDir, resolve(unpackedDir, 'renderer'), { recursive: true });
-
-  // Include the gl-transitions license alongside the files in the staged artifact.
   const glTransitionsLicenseSrc = resolve(
     repoRoot,
     'packages',
     'transition-shaders',
     'GL-TRANSITIONS-LICENSE',
   );
-  const glTransitionsLicenseDest = resolve(
-    unpackedDir,
-    'renderer',
-    'licenses',
-    'third-party',
-    'GL-TRANSITIONS-LICENSE',
-  );
-  await mkdir(dirname(glTransitionsLicenseDest), { recursive: true });
-  await cp(glTransitionsLicenseSrc, glTransitionsLicenseDest);
+  const glTransitionsLicenseRel = 'licenses/third-party/GL-TRANSITIONS-LICENSE';
+  const glTransitionsLicenseDest = resolve(unpackedDir, 'renderer', glTransitionsLicenseRel);
+
+  if (preserveBuildOutputs) {
+    await cp(rendererStagingDir, resolve(unpackedDir, 'renderer'), { recursive: true });
+    await mkdir(dirname(glTransitionsLicenseDest), { recursive: true });
+    await cp(glTransitionsLicenseSrc, glTransitionsLicenseDest);
+  } else {
+    addSync(
+      await syncDirectoryIncremental(rendererStagingDir, resolve(unpackedDir, 'renderer'), {
+        preserveRelativePaths: new Set([glTransitionsLicenseRel]),
+        limiter,
+      }),
+    );
+    addSync(await syncFileIncremental(glTransitionsLicenseSrc, glTransitionsLicenseDest));
+  }
 
   // Compiled worker package, staged as a sibling of dist/ and renderer/ so
   // `worker-entry.ts`'s `resolveWorkerEntry` finds it at `<mainDirname>/../../worker/index.js`.
   // Test output is excluded the same way the desktop dist copy above is.
-  await cp(workerDistDir, resolve(unpackedDir, 'worker'), {
-    recursive: true,
-    filter: (source) => !/\.test\.(js|d\.ts)(\.map)?$/.test(source.replaceAll('\\', '/')),
-  });
+  const unpackedWorkerDir = resolve(unpackedDir, 'worker');
+  if (preserveBuildOutputs) {
+    await cp(workerDistDir, unpackedWorkerDir, {
+      recursive: true,
+      filter: isNonTestArtifact,
+    });
+  } else {
+    addSync(
+      await syncDirectoryIncremental(workerDistDir, unpackedWorkerDir, {
+        filter: isNonTestArtifact,
+        limiter,
+      }),
+    );
+    pruneEmptyDirectories(unpackedWorkerDir);
+  }
 
   // Ship only JOY-authored Python entrypoints. Python, dependencies, ffmpeg, and model
   // folders remain locally installed/configured and are never copied from the workspace.
-  await stageSpeechRunners(
-    resolve(repoRoot, 'apps', 'worker', 'speech'),
-    resolve(unpackedDir, 'speech'),
+  addSync(
+    await stageSpeechRunners(
+      resolve(repoRoot, 'apps', 'worker', 'speech'),
+      resolve(unpackedDir, 'speech'),
+      { preserve: preserveBuildOutputs },
+    ),
   );
 
-  for (const skill of [
+  const joyCodeSkills = [
     'joy-code-asset-discovery',
     'joy-code-caption-styling',
     'joy-code-cuts-and-motion',
@@ -176,13 +301,26 @@ async function assembleUnpacked() {
     'joy-code-look-and-effects',
     'joy-code-speech-subtitles',
     'joy-code-titles-and-lower-thirds',
-  ]) {
-    const destination = resolve(unpackedDir, 'joy-code-skills', skill);
-    await mkdir(destination, { recursive: true });
-    await cp(
-      resolve(repoRoot, '.agent', 'skills', skill, 'SKILL.md'),
-      resolve(destination, 'SKILL.md'),
+  ];
+  const unpackedJoyCodeSkillsRoot = resolve(unpackedDir, 'joy-code-skills');
+  if (!preserveBuildOutputs) {
+    await ensureRegularDirectory(unpackedJoyCodeSkillsRoot);
+    totalSync.removedEntries += await pruneDirectoryChildren(
+      unpackedJoyCodeSkillsRoot,
+      new Set(joyCodeSkills),
     );
+  }
+  for (const skill of joyCodeSkills) {
+    const destination = resolve(unpackedJoyCodeSkillsRoot, skill);
+    const srcSkillMd = resolve(repoRoot, '.agent', 'skills', skill, 'SKILL.md');
+    if (preserveBuildOutputs) {
+      await mkdir(destination, { recursive: true });
+      await cp(srcSkillMd, resolve(destination, 'SKILL.md'));
+    } else {
+      await ensureRegularDirectory(destination);
+      addSync(await syncFileIncremental(srcSkillMd, resolve(destination, 'SKILL.md')));
+      totalSync.removedEntries += await pruneDirectoryChildren(destination, new Set(['SKILL.md']));
+    }
   }
 
   const shippedSkillCompanionSubdirs = [
@@ -190,15 +328,29 @@ async function assembleUnpacked() {
     ['resources', '.json'],
     ['scripts', '.mjs'],
   ];
-  for (const shippedSkill of [
+  const shippedSkills = [
     'joy-media-desktop',
     'joy-media-cli',
     'joy-film-craft',
     'joy-media-assets',
-  ]) {
+  ];
+  const unpackedSkillsRoot = resolve(unpackedDir, 'skills');
+  if (!preserveBuildOutputs) {
+    await ensureRegularDirectory(unpackedSkillsRoot);
+    totalSync.removedEntries += await pruneDirectoryChildren(
+      unpackedSkillsRoot,
+      new Set(shippedSkills),
+    );
+  }
+  for (const shippedSkill of shippedSkills) {
     const sourceSkillDir = resolve(repoRoot, 'skills', shippedSkill);
-    const destinationSkillDir = resolve(unpackedDir, 'skills', shippedSkill);
-    await mkdir(destinationSkillDir, { recursive: true });
+    const destinationSkillDir = resolve(unpackedSkillsRoot, shippedSkill);
+    if (preserveBuildOutputs) {
+      await mkdir(destinationSkillDir, { recursive: true });
+    } else {
+      await ensureRegularDirectory(destinationSkillDir);
+    }
+    const keptSkillEntries = new Set();
     for (const entry of await readdir(sourceSkillDir, { withFileTypes: true })) {
       if (!entry.name.endsWith('.md') || /\.test\./iu.test(entry.name)) continue;
       const entryPath = resolve(sourceSkillDir, entry.name);
@@ -206,7 +358,12 @@ async function assembleUnpacked() {
       if (entry.isSymbolicLink() || entryStat.isSymbolicLink() || !entryStat.isFile()) {
         throw new Error(`Shipped skill file ${entryPath} must be a regular file (no symlinks).`);
       }
-      await cp(entryPath, resolve(destinationSkillDir, entry.name));
+      keptSkillEntries.add(entry.name);
+      if (preserveBuildOutputs) {
+        await cp(entryPath, resolve(destinationSkillDir, entry.name));
+      } else {
+        addSync(await syncFileIncremental(entryPath, resolve(destinationSkillDir, entry.name)));
+      }
     }
     for (const [subDirName, ext] of shippedSkillCompanionSubdirs) {
       const sourceSubDir = resolve(sourceSkillDir, subDirName);
@@ -218,6 +375,7 @@ async function assembleUnpacked() {
         );
       }
       const destSubDir = resolve(destinationSkillDir, subDirName);
+      const keptSubEntries = new Set();
       for (const entry of await readdir(sourceSubDir, { withFileTypes: true })) {
         const entryPath = resolve(sourceSubDir, entry.name);
         const entryStat = await lstat(entryPath);
@@ -228,9 +386,25 @@ async function assembleUnpacked() {
         if (!entryStat.isFile()) {
           throw new Error(`Shipped skill file ${entryPath} must be a regular file (no symlinks).`);
         }
-        await mkdir(destSubDir, { recursive: true });
-        await cp(entryPath, resolve(destSubDir, entry.name));
+        keptSubEntries.add(entry.name);
+        if (preserveBuildOutputs) {
+          await mkdir(destSubDir, { recursive: true });
+          await cp(entryPath, resolve(destSubDir, entry.name));
+        } else {
+          await ensureRegularDirectory(destSubDir);
+          addSync(await syncFileIncremental(entryPath, resolve(destSubDir, entry.name)));
+        }
       }
+      if (!preserveBuildOutputs && keptSubEntries.size > 0) {
+        keptSkillEntries.add(subDirName);
+        totalSync.removedEntries += await pruneDirectoryChildren(destSubDir, keptSubEntries);
+      }
+    }
+    if (!preserveBuildOutputs) {
+      totalSync.removedEntries += await pruneDirectoryChildren(
+        destinationSkillDir,
+        keptSkillEntries,
+      );
     }
   }
 
@@ -250,49 +424,106 @@ async function assembleUnpacked() {
     stagedRootPackages.map((workspacePackage) => workspacePackage.manifest),
     workspacePackages,
   );
-  for (const workspacePackage of stagedPackages) {
-    const dest = resolve(unpackedNodeModules, ...workspacePackage.name.split('/'));
-    const distSrc = resolve(workspacePackage.dir, 'dist');
-    if (!existsSync(distSrc)) {
-      throw new Error(
-        `${workspacePackage.name} has no dist folder at ${distSrc}. ` +
-          `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
-      );
-    }
-    await prepareBuildOutputDirectory(dest, preserveBuildOutputs);
-    await mkdir(dest, { recursive: true });
-    await cp(resolve(workspacePackage.dir, 'package.json'), resolve(dest, 'package.json'));
-    await cp(distSrc, resolve(dest, 'dist'), {
-      recursive: true,
-      filter: (source) => !/\.test\.(js|d\.ts)(\.map)?$/.test(source.replaceAll('\\', '/')),
-    });
-    const missing = missingEntryPoints(workspacePackage.manifest, dest);
-    if (missing.length > 0) {
-      throw new Error(
-        `${workspacePackage.name} is missing ${missing.join(', ')} after staging. ` +
-          `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
-      );
-    }
-  }
-  process.stderr.write(
-    `Staged ${stagedPackages.length} workspace packages into ${unpackedNodeModules}: ` +
-      `${stagedPackages.map((workspacePackage) => workspacePackage.name).join(', ')}\n`,
-  );
-
-  // The third-party packages that the staged code needs at runtime (including the Worker's fonts and
-  // playwright-core), with their dependencies, copied from the installed pnpm store. The packaged app
-  // has no pnpm install of its own, so nothing else provides them. Without them the Worker exits at
-  // start, and an export waits forever for it.
   const thirdPartyPackages = thirdPartyRuntimeClosure(
     [...stagedRootPackages, ...stagedPackages],
     locateInstalledPackage,
   );
-  for (const thirdParty of thirdPartyPackages) {
-    const dest = resolve(unpackedNodeModules, ...thirdParty.name.split('/'));
-    await prepareBuildOutputDirectory(dest, preserveBuildOutputs);
-    await mkdir(dirname(dest), { recursive: true });
-    await cp(thirdParty.dir, dest, { recursive: true, dereference: true });
+
+  if (!preserveBuildOutputs) {
+    await ensureRegularDirectory(unpackedNodeModules);
+    totalSync.removedEntries += await pruneStagedNodeModules(unpackedNodeModules, [
+      ...stagedPackages.map((pkg) => pkg.name),
+      ...thirdPartyPackages.map((pkg) => pkg.name),
+    ]);
   }
+
+  if (preserveBuildOutputs) {
+    for (const workspacePackage of stagedPackages) {
+      const dest = resolve(unpackedNodeModules, ...workspacePackage.name.split('/'));
+      const distSrc = resolve(workspacePackage.dir, 'dist');
+      if (!existsSync(distSrc)) {
+        throw new Error(
+          `${workspacePackage.name} has no dist folder at ${distSrc}. ` +
+            `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
+        );
+      }
+      await prepareBuildOutputDirectory(dest, true);
+      await mkdir(dest, { recursive: true });
+      await cp(resolve(workspacePackage.dir, 'package.json'), resolve(dest, 'package.json'));
+      await cp(distSrc, resolve(dest, 'dist'), {
+        recursive: true,
+        filter: isNonTestArtifact,
+      });
+      const missing = missingEntryPoints(workspacePackage.manifest, dest);
+      if (missing.length > 0) {
+        throw new Error(
+          `${workspacePackage.name} is missing ${missing.join(', ')} after staging. ` +
+            `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
+        );
+      }
+    }
+    for (const thirdParty of thirdPartyPackages) {
+      const dest = resolve(unpackedNodeModules, ...thirdParty.name.split('/'));
+      await prepareBuildOutputDirectory(dest, true);
+      await mkdir(dirname(dest), { recursive: true });
+      await cp(thirdParty.dir, dest, { recursive: true, dereference: true });
+    }
+  } else {
+    for (const workspacePackage of stagedPackages) {
+      const distSrc = resolve(workspacePackage.dir, 'dist');
+      if (!existsSync(distSrc)) {
+        throw new Error(
+          `${workspacePackage.name} has no dist folder at ${distSrc}. ` +
+            `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
+        );
+      }
+    }
+    await Promise.all([
+      ...stagedPackages.map(async (workspacePackage) => {
+        const dest = resolve(unpackedNodeModules, ...workspacePackage.name.split('/'));
+        const distSrc = resolve(workspacePackage.dir, 'dist');
+        await ensureRegularDirectory(dest);
+        totalSync.removedEntries += await pruneDirectoryChildren(
+          dest,
+          new Set(['package.json', 'dist']),
+        );
+        addSync(
+          await syncFileIncremental(
+            resolve(workspacePackage.dir, 'package.json'),
+            resolve(dest, 'package.json'),
+          ),
+        );
+        addSync(
+          await syncDirectoryIncremental(distSrc, resolve(dest, 'dist'), {
+            filter: isNonTestArtifact,
+            limiter,
+          }),
+        );
+        const missing = missingEntryPoints(workspacePackage.manifest, dest);
+        if (missing.length > 0) {
+          throw new Error(
+            `${workspacePackage.name} is missing ${missing.join(', ')} after staging. ` +
+              `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
+          );
+        }
+      }),
+      ...thirdPartyPackages.map(async (thirdParty) => {
+        const dest = resolve(unpackedNodeModules, ...thirdParty.name.split('/'));
+        await ensureRegularDirectory(dirname(dest));
+        addSync(
+          await syncDirectoryIncremental(thirdParty.dir, dest, {
+            dereference: true,
+            limiter,
+          }),
+        );
+      }),
+    ]);
+  }
+
+  process.stderr.write(
+    `Staged ${stagedPackages.length} workspace packages into ${unpackedNodeModules}: ` +
+      `${stagedPackages.map((workspacePackage) => workspacePackage.name).join(', ')}\n`,
+  );
   process.stderr.write(
     `Staged ${thirdPartyPackages.length} third-party runtime packages into ${unpackedNodeModules}: ` +
       `${thirdPartyPackages.map((thirdParty) => thirdParty.name).join(', ')}\n`,
@@ -303,23 +534,19 @@ async function assembleUnpacked() {
   // apps/desktop/node_modules, so only this check, not a launch, proves the staging. The same goes
   // for every other package the staged JavaScript imports, which must be a built-in, the runtime's
   // `electron`, or a third-party package staged above.
-  const importedWorkspaceSpecifiers = new Set();
-  const importedBareSpecifiers = new Set();
-  for (const folder of [
-    resolve(unpackedDir, 'dist'),
-    resolve(unpackedDir, 'worker'),
-    resolve(unpackedNodeModules, '@joy-media'),
-  ]) {
-    for (const file of await listJavaScriptFiles(folder)) {
-      const sourceText = await readFile(file, 'utf8');
-      for (const specifier of workspaceImportSpecifiers(sourceText))
-        importedWorkspaceSpecifiers.add(specifier);
-      for (const specifier of bareImportSpecifiers(sourceText))
-        importedBareSpecifiers.add(specifier);
-    }
-  }
+  const importScan = await scanStagedImportsIncremental(
+    [
+      resolve(unpackedDir, 'dist'),
+      resolve(unpackedDir, 'worker'),
+      resolve(unpackedNodeModules, '@joy-media'),
+    ],
+    {
+      rootDir: unpackedDir,
+      cachePath: preserveBuildOutputs ? undefined : stagingImportCachePath,
+    },
+  );
   const unresolvedImports = unresolvedWorkspaceImports(
-    [...importedWorkspaceSpecifiers].sort(),
+    importScan.workspaceSpecifiers,
     stagedPackages,
   );
   if (unresolvedImports.length > 0) {
@@ -329,7 +556,7 @@ async function assembleUnpacked() {
     );
   }
   const unresolvedBareImports = unresolvedThirdPartyImports(
-    [...importedBareSpecifiers].sort(),
+    importScan.bareSpecifiers,
     thirdPartyPackages.map((thirdParty) => thirdParty.name),
   );
   if (unresolvedBareImports.length > 0) {
@@ -340,11 +567,23 @@ async function assembleUnpacked() {
   }
 
   // Preserve the project license and desktop-specific dependency notices in the unpacked package.
-  await cp(resolve(repoRoot, 'LICENSE'), resolve(unpackedDir, 'LICENSE'));
-  await cp(
-    resolve(desktopRoot, 'THIRD_PARTY_NOTICES.md'),
-    resolve(unpackedDir, 'THIRD_PARTY_NOTICES.md'),
-  );
+  if (preserveBuildOutputs) {
+    await cp(resolve(repoRoot, 'LICENSE'), resolve(unpackedDir, 'LICENSE'));
+    await cp(
+      resolve(desktopRoot, 'THIRD_PARTY_NOTICES.md'),
+      resolve(unpackedDir, 'THIRD_PARTY_NOTICES.md'),
+    );
+  } else {
+    addSync(
+      await syncFileIncremental(resolve(repoRoot, 'LICENSE'), resolve(unpackedDir, 'LICENSE')),
+    );
+    addSync(
+      await syncFileIncremental(
+        resolve(desktopRoot, 'THIRD_PARTY_NOTICES.md'),
+        resolve(unpackedDir, 'THIRD_PARTY_NOTICES.md'),
+      ),
+    );
+  }
 
   const desktopPackageJson = JSON.parse(
     await readFile(resolve(desktopRoot, 'package.json'), 'utf8'),
@@ -356,13 +595,32 @@ async function assembleUnpacked() {
     type: desktopPackageJson.type,
     main: 'dist/main/electron-entry.js',
   };
-  await writeFile(
-    resolve(unpackedDir, 'package.json'),
-    `${JSON.stringify(unpackedManifest, null, 2)}\n`,
-    'utf8',
-  );
+  const manifestText = `${JSON.stringify(unpackedManifest, null, 2)}\n`;
+  if (preserveBuildOutputs) {
+    await writeFile(resolve(unpackedDir, 'package.json'), manifestText, 'utf8');
+  } else {
+    const manifestWrite = await writeTextFileIfChanged(
+      resolve(unpackedDir, 'package.json'),
+      manifestText,
+    );
+    if (manifestWrite.written) {
+      totalSync.copiedFiles += 1;
+      totalSync.copiedBytes += manifestWrite.bytes;
+    } else {
+      totalSync.skippedFiles += 1;
+    }
+  }
   pruneEmptyDirectories(unpackedDir);
-  process.stderr.write(`Assembled unpacked release at ${unpackedDir}\n`);
+  if (preserveBuildOutputs) {
+    process.stderr.write(`Assembled unpacked release at ${unpackedDir}\n`);
+  } else {
+    const mb = (totalSync.copiedBytes / (1024 * 1024)).toFixed(2);
+    process.stderr.write(
+      `Assembled unpacked release at ${unpackedDir} ` +
+        `(copied ${totalSync.copiedFiles} files / ${mb} MB, skipped ${totalSync.skippedFiles} up-to-date, ` +
+        `pruned ${totalSync.removedEntries}, AST-parsed ${importScan.parsedFiles}/${importScan.totalFiles} JS files)\n`,
+    );
+  }
 }
 
 if (isStagingUnpacked) {
@@ -401,8 +659,8 @@ if (isStagingUnpacked) {
     'owner-approved Windows packaging/signing toolchain is not enabled by this scaffold',
   ];
   // The owner chose to ship unsigned (no signing certificate exists for this build), so the plan says
-  // "unsigned-release" rather than "blocked". This script still produces no release files: the installer
-  // and the portable zip come from package-installer.mjs, so the exit code stays non-zero.
+  // "unsigned-release" manually rather than refusing plan emission. This script still produces no release
+  // files: the installer and portable zip come from package-installer.mjs, so exit code stays non-zero.
   const plan = {
     format: 'joy-media-release-plan/v1',
     appId: 'ir.joyteam.joy-media',

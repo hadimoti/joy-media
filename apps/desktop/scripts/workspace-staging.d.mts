@@ -24,6 +24,29 @@ export function missingEntryPoints(
   stagedDir: string,
   fileExists?: (path: string) => boolean,
 ): string[];
+export interface CollectedImportSpecifiers {
+  readonly workspace: string[];
+  readonly bare: string[];
+}
+
+export interface StagedImportScanOptions {
+  readonly rootDir?: string;
+  readonly cachePath?: string;
+}
+
+export interface StagedImportScanResult {
+  readonly workspaceSpecifiers: string[];
+  readonly bareSpecifiers: string[];
+  readonly totalFiles: number;
+  readonly cachedFiles: number;
+  readonly parsedFiles: number;
+}
+
+export function collectImportSpecifiers(sourceText: string): CollectedImportSpecifiers;
+export function scanStagedImportsIncremental(
+  folders: readonly string[],
+  options?: StagedImportScanOptions,
+): Promise<StagedImportScanResult>;
 export function workspaceImportSpecifiers(sourceText: string): string[];
 export function unresolvedWorkspaceImports(
   specifiers: readonly string[],
