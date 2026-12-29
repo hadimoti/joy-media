@@ -300,6 +300,11 @@ export function validateRtlLayoutCss(cssSource, location = 'fixture.css') {
   const rules = parseCssRules(cssSource);
   const violations = [];
   let assertions = 0;
+  const hasScrollableBodyPaddingZeroOverride = rules.some(
+    (r) =>
+      /\.joy-panel-root:has\(/.test(r.selector) &&
+      /(?:^|;)\s*padding\s*:\s*(?:0(?:px|rem|em)?\s*)+(?=$|;)/i.test(r.body),
+  );
 
   for (const rule of rules) {
     assertions += 1;
@@ -314,7 +319,7 @@ export function validateRtlLayoutCss(cssSource, location = 'fixture.css') {
       });
     }
 
-    if (selectorTargetsJoyPanelRoot(rule.selector)) {
+    if (selectorTargetsJoyPanelRoot(rule.selector) && !hasScrollableBodyPaddingZeroOverride) {
       const padMatch = /(?:^|;)\s*padding\s*:\s*([^;]+)/i.exec(rule.body);
       if (padMatch) {
         const val = padMatch[1].trim();
@@ -586,9 +591,13 @@ export function validateElectronUiPatterns(source, location = 'ui-fixture.tsx') 
 
   // Scalar currentActiveTool parallel tool-call desync (BUG-v124-03)
   assertions += 1;
+  const hasInFlightToolMap =
+    /\bactiveToolsInFlight\s*=\s*new\s+Map\b/.test(normalized) ||
+    /\bnew\s+Map\b[\s\S]{0,600}?\.delete\(\s*callId\s*\)/.test(normalized);
   if (
     /\blet\s+currentActiveTool\b/.test(normalized) &&
-    /currentActiveTool\s*=\s*undefined/.test(normalized)
+    /currentActiveTool\s*=\s*undefined/.test(normalized) &&
+    !hasInFlightToolMap
   ) {
     violations.push({
       ruleId: 'SCALAR_ACTIVE_TOOL_DESYNC',

@@ -366,20 +366,11 @@ export const EVAL_CASES = [
         readFileSafe(join(repoRoot, 'apps/editor-web/src/monitor/MonitorAgentStage.css')) ?? '';
       const appCss = readFileSafe(join(repoRoot, 'apps/editor-web/src/app.css')) ?? '';
 
-      const advisories = [];
       const stageCheck = validateRtlLayoutCss(
         stageCss,
         'apps/editor-web/src/monitor/MonitorAgentStage.css',
       );
-      for (const v of stageCheck.violations) {
-        advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
-      }
       const appCheck = validateRtlLayoutCss(appCss, 'apps/editor-web/src/app.css');
-      for (const v of appCheck.violations) {
-        if (v.ruleId === 'RTL_PANEL_ROOT_OUTER_PADDING') {
-          advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
-        }
-      }
 
       const zwnjViolations = [];
       let zwnjAssertions = 0;
@@ -400,23 +391,22 @@ export const EVAL_CASES = [
         });
       }
 
-      return mergeResults(
-        [
-          makeResult(zwnjAssertions, zwnjViolations),
-          validateAgentsMdGuardrail(agentsMd, [
-            {
-              pattern: /BUG-v124-04|min-width:\s*0/i,
-              description: 'flex-container ellipsis clipping rule',
-            },
-            {
-              pattern: /BUG-v124-05|\.joy-panel-root/i,
-              description: 'scrollable panel scrollbar dead-gap rule',
-            },
-            { pattern: /U\+200C|ZWNJ/i, description: 'Persian ZWNJ preservation rule' },
-          ]),
-        ],
-        advisories,
-      );
+      return mergeResults([
+        stageCheck,
+        appCheck,
+        makeResult(zwnjAssertions, zwnjViolations),
+        validateAgentsMdGuardrail(agentsMd, [
+          {
+            pattern: /BUG-v124-04|min-width:\s*0/i,
+            description: 'flex-container ellipsis clipping rule',
+          },
+          {
+            pattern: /BUG-v124-05|\.joy-panel-root/i,
+            description: 'scrollable panel scrollbar dead-gap rule',
+          },
+          { pattern: /U\+200C|ZWNJ/i, description: 'Persian ZWNJ preservation rule' },
+        ]),
+      ]);
     },
   },
 
@@ -608,7 +598,6 @@ export const EVAL_CASES = [
     ],
     runRepoCheck: (repoRoot) => {
       const agentsMd = readFileSafe(join(repoRoot, 'AGENTS.md'));
-      const advisories = [];
       const editorProdFiles = collectRepoFilesRelative(
         repoRoot,
         'apps/editor-web/src',
@@ -620,16 +609,7 @@ export const EVAL_CASES = [
       for (const fileEntry of editorProdFiles) {
         const res = validateElectronUiPatterns(fileEntry.source, fileEntry.file);
         scannedAssertions += res.assertions;
-        for (const v of res.violations) {
-          if (
-            v.ruleId === 'SCALAR_ACTIVE_TOOL_DESYNC' &&
-            fileEntry.file === 'apps/editor-web/src/AgentPanel.tsx'
-          ) {
-            advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
-          } else {
-            scannedViolations.push(v);
-          }
-        }
+        scannedViolations.push(...res.violations);
       }
 
       // Check focus-modality helper exists (core focus settle architecture on main)
@@ -643,24 +623,21 @@ export const EVAL_CASES = [
         });
       }
 
-      return mergeResults(
-        [
-          makeResult(scannedAssertions, scannedViolations),
-          makeResult(1, focusViolations),
-          validateAgentsMdGuardrail(agentsMd, [
-            { pattern: /currentTarget/, description: 'React 19 event.currentTarget capture rule' },
-            {
-              pattern: /currentActiveTool|callId/i,
-              description: 'parallel tool-call Map tracking rule',
-            },
-            {
-              pattern: /AMBIGUOUS_TARGET|aria-label/i,
-              description: 'accessible scroll container naming rule',
-            },
-          ]),
-        ],
-        advisories,
-      );
+      return mergeResults([
+        makeResult(scannedAssertions, scannedViolations),
+        makeResult(1, focusViolations),
+        validateAgentsMdGuardrail(agentsMd, [
+          { pattern: /currentTarget/, description: 'React 19 event.currentTarget capture rule' },
+          {
+            pattern: /currentActiveTool|callId/i,
+            description: 'parallel tool-call Map tracking rule',
+          },
+          {
+            pattern: /AMBIGUOUS_TARGET|aria-label/i,
+            description: 'accessible scroll container naming rule',
+          },
+        ]),
+      ]);
     },
   },
 
@@ -886,16 +863,10 @@ export const EVAL_CASES = [
         readFileSafe(join(repoRoot, 'apps/desktop/src/main/live-headless-render.ts')) ?? '';
       const agentsMd = readFileSafe(join(repoRoot, 'AGENTS.md'));
 
-      const advisories = [];
       const liveScan = validateWindowsIpcSource(
         liveHeadless,
         'apps/desktop/src/main/live-headless-render.ts',
       );
-      for (const v of liveScan.violations) {
-        if (v.ruleId === 'WIN_UNCONDITIONAL_PARENT_PIPE') {
-          advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
-        }
-      }
 
       const socketViolations = [];
       if (!headlessRender.includes('--joy-media-parent-socket')) {
@@ -906,23 +877,21 @@ export const EVAL_CASES = [
         });
       }
 
-      return mergeResults(
-        [
-          makeResult(1, socketViolations),
-          validateAgentsMdGuardrail(agentsMd, [
-            {
-              pattern: /--joy-media-parent-socket/,
-              description: 'Windows --joy-media-parent-socket lifeline rule',
-            },
-            { pattern: /PowerShell 5\.1/i, description: 'PowerShell 5.1 command hygiene' },
-            {
-              pattern: /shell:\s*false|cmd\.exe/i,
-              description: 'Windows argv/cmd.exe safety rule',
-            },
-          ]),
-        ],
-        advisories,
-      );
+      return mergeResults([
+        liveScan,
+        makeResult(1, socketViolations),
+        validateAgentsMdGuardrail(agentsMd, [
+          {
+            pattern: /--joy-media-parent-socket/,
+            description: 'Windows --joy-media-parent-socket lifeline rule',
+          },
+          { pattern: /PowerShell 5\.1/i, description: 'PowerShell 5.1 command hygiene' },
+          {
+            pattern: /shell:\s*false|cmd\.exe/i,
+            description: 'Windows argv/cmd.exe safety rule',
+          },
+        ]),
+      ]);
     },
   },
 
@@ -1003,36 +972,30 @@ export const EVAL_CASES = [
         readFileSafe(join(repoRoot, 'packages/html-scene-runtime/src/preview-protocol.ts')) ?? '';
       const agentsMd = readFileSafe(join(repoRoot, 'AGENTS.md'));
 
-      const advisories = [];
       const bridgeCheck = validateOpenFilmBridgeSource(
         previewSource,
         'packages/html-scene-runtime/src/preview-protocol.ts',
       );
-      for (const v of bridgeCheck.violations) {
-        advisories.push(`runtime-backlog(fix/v124-live-qa): ${v.ruleId} @ ${v.location}`);
-      }
 
       const cspBlockMatch =
         /export const OPENFILM_OFFLINE_LOOPBACK_CSP\s*=\s*\[([\s\S]*?)\]\.join/.exec(cspSource);
       const cspEvaluated = cspBlockMatch ? cspBlockMatch[1] : '';
 
-      return mergeResults(
-        [
-          validateOfflineLoopbackCsp(cspEvaluated, 'packages/html-scene-runtime/src/csp.ts'),
-          validateAgentsMdGuardrail(agentsMd, [
-            {
-              pattern: /OPENFILM_OFFLINE_LOOPBACK_CSP/,
-              description: 'offline loopback CSP invariant',
-            },
-            { pattern: /AudioContext/, description: 'zero live AudioContext pure f(t) rule' },
-            {
-              pattern: /BUG-v124-07|renderAtTime/,
-              description: 'openfilm multi-driver fallback rule',
-            },
-          ]),
-        ],
-        advisories,
-      );
+      return mergeResults([
+        bridgeCheck,
+        validateOfflineLoopbackCsp(cspEvaluated, 'packages/html-scene-runtime/src/csp.ts'),
+        validateAgentsMdGuardrail(agentsMd, [
+          {
+            pattern: /OPENFILM_OFFLINE_LOOPBACK_CSP/,
+            description: 'offline loopback CSP invariant',
+          },
+          { pattern: /AudioContext/, description: 'zero live AudioContext pure f(t) rule' },
+          {
+            pattern: /BUG-v124-07|renderAtTime/,
+            description: 'openfilm multi-driver fallback rule',
+          },
+        ]),
+      ]);
     },
   },
 

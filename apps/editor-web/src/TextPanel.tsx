@@ -23,13 +23,7 @@ import {
   SliderPropertyControl,
   useTransientPropertyControl,
 } from './components/PropertyControlAdapters.js';
-import {
-  EnhanceIcon,
-  LibraryIcon,
-  LowerThirdIcon,
-  SocialIcon,
-  TextTabIcon,
-} from './icons.js';
+import { EnhanceIcon, LibraryIcon, LowerThirdIcon, SocialIcon, TextTabIcon } from './icons.js';
 import {
   clearHtmlSceneTextOverrides,
   extractEditableHtmlSceneTexts,

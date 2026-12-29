@@ -407,10 +407,18 @@ export function resolveTestPlan(
   for (const file of changedFiles) {
     const ext = path.extname(file);
     if (file.endsWith('.test.mjs')) {
-      nodeTestFiles.add(file);
+      const absTest = path.join(repoRoot, file);
+      const testSrc = fs.existsSync(absTest) ? fs.readFileSync(absTest, 'utf8') : '';
+      if (/\bfrom\s+['"]vitest['"]/.test(testSrc)) vitestFiles.add(file);
+      else nodeTestFiles.add(file);
     } else if (ext === '.mjs' || ext === '.cjs' || ext === '.js') {
       const sibling = file.replace(/\.(?:mjs|cjs|js)$/, '.test.mjs');
-      if (fs.existsSync(path.join(repoRoot, sibling))) nodeTestFiles.add(sibling);
+      const absSibling = path.join(repoRoot, sibling);
+      if (fs.existsSync(absSibling)) {
+        const sibSrc = fs.readFileSync(absSibling, 'utf8');
+        if (/\bfrom\s+['"]vitest['"]/.test(sibSrc)) vitestFiles.add(sibling);
+        else nodeTestFiles.add(sibling);
+      }
     }
     if (
       /\.test\.tsx?$/.test(file) ||

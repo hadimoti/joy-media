@@ -303,7 +303,7 @@ export function resolvePackageQuery(graph, query) {
   );
 }
 
-export function classifyTestFileKind(relPath) {
+export function classifyTestFileKind(relPath, repoRoot = null) {
   const posix = toPosixPath(relPath);
   if (
     posix === 'tests/e2e/helpers/browser-console-audit.unit.ts' ||
@@ -318,6 +318,14 @@ export function classifyTestFileKind(relPath) {
     return 'vitest';
   }
   if (/\.test\.(mjs|cjs)$/.test(posix)) {
+    if (repoRoot && posix.endsWith('.test.mjs')) {
+      try {
+        const src = fs.readFileSync(path.join(repoRoot, posix), 'utf8');
+        if (/\bfrom\s+['"]vitest['"]/.test(src)) return 'vitest';
+      } catch {
+        // ignore unreadable file
+      }
+    }
     return 'node-test';
   }
   if (/\.spec\.ts$/.test(posix) && /^(tests|apps)\//.test(posix)) {
@@ -365,7 +373,7 @@ export function loadRepoFileIndex(
       const relFile = `${relDir}/${entry.name}`;
       if (!/\.(ts|tsx|mts|cts|mjs|cjs|js)$/.test(entry.name)) continue;
       allFiles.push(relFile);
-      const testKind = classifyTestFileKind(relFile);
+      const testKind = classifyTestFileKind(relFile, repoRoot);
       if (testKind === 'vitest') vitestFiles.push(relFile);
       else if (testKind === 'node-test') nodeTestFiles.push(relFile);
       else if (testKind === 'playwright') playwrightFiles.push(relFile);

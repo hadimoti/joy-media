@@ -417,7 +417,7 @@ export function runTestTargetCli(argv = process.argv.slice(2), repoRoot = DEFAUL
 
   if (options.targets.length === 0 && options.packages.length === 0 && !options.changed) {
     console.error(
-      '[test-target] Refusing full-repo 1,765-file run without an explicit target or --changed. Pass --help for usage.',
+      '[test-target] Refusing full-repo run without an explicit target or --changed. Pass --help for usage.',
     );
     return 1;
   }

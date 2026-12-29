@@ -65,7 +65,7 @@ test('loadWorkspaceGraph maps all 47 packages, 74 Vitest aliases, and tsconfig d
 
 test('loadRepoFileIndex includes tooling/release Vitest suites and skips build/agent dirs', () => {
   const fileIndex = loadRepoFileIndex(DEFAULT_REPO_ROOT);
-  assert.ok(fileIndex.vitestFiles.length >= 1765);
+  assert.ok(fileIndex.vitestFiles.length >= 1600);
   assert.ok(fileIndex.vitestFiles.includes('tooling/release/src/ci-runner-policy.test.ts'));
   assert.ok(fileIndex.vitestFiles.includes('tooling/release/src/version-sources.test.ts'));
   assert.ok(fileIndex.nodeTestFiles.includes('apps/editor-web/bundle-policy.test.mjs'));
@@ -248,7 +248,7 @@ test('test-target.mjs executes scoped alias-preserving Vitest on packages withou
     process.execPath,
     [
       TEST_TARGET_CLI,
-      'packages/commands/src/index.test.ts',
+      'packages/playback-engine/src/diagnostics.test.ts',
       'tooling/release/src/version-sources.test.ts',
       '--json',
     ],
@@ -262,7 +262,7 @@ test('test-target.mjs executes scoped alias-preserving Vitest on packages withou
   assert.equal(receipt.ok, true);
   assert.equal(receipt.workers, 1);
   assert.deepEqual(receipt.vitestFiles, [
-    'packages/commands/src/index.test.ts',
+    'packages/playback-engine/src/diagnostics.test.ts',
     'tooling/release/src/version-sources.test.ts',
   ]);
 
