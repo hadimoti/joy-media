@@ -103,6 +103,28 @@ function requireEvenI420Dimensions(width: number, height: number): void {
     throw new RangeError('BT.709 I420 export frames need an even width and height.');
 }
 
+// Precomputed BT.709 limited-range linear coefficients for 8-bit sRGB [0..255] inputs.
+// Y  = 16 + (219 / 255) * (0.2126 R + 0.7152 G + 0.0722 B)
+// Cb = 128 + (224 / (2 * (1 - 0.0722) * 255)) * (B - Y') averaged across 4 pixels (2x2 block)
+// Cr = 128 + (224 / (2 * (1 - 0.2126) * 255)) * (R - Y') averaged across 4 pixels (2x2 block)
+const BT709_Y_R = (219 * 0.2126) / 255;
+const BT709_Y_G = (219 * 0.7152) / 255;
+const BT709_Y_B = (219 * 0.0722) / 255;
+const BT709_KB_QUAD = 224 / (2 * (1 - 0.0722) * 4 * 255);
+const BT709_CB_R = -0.2126 * BT709_KB_QUAD;
+const BT709_CB_G = -0.7152 * BT709_KB_QUAD;
+const BT709_CB_B = (1 - 0.0722) * BT709_KB_QUAD;
+const BT709_KR_QUAD = 224 / (2 * (1 - 0.2126) * 4 * 255);
+const BT709_CR_R = (1 - 0.2126) * BT709_KR_QUAD;
+const BT709_CR_G = -0.7152 * BT709_KR_QUAD;
+const BT709_CR_B = -0.0722 * BT709_KR_QUAD;
+
+// Single guarded RGBA input scratch buffer (never shared across concurrent async calls;
+// output I420 buffers are always freshly allocated so callers/VideoFrame never alias).
+const MAX_REUSABLE_RGBA_SCRATCH_BYTES = 32 * 1024 * 1024;
+let reusableRgbaScratch: Uint8Array | null = null;
+let reusableRgbaScratchInUse = false;
+
 /** Materializes canvas pixels as limited-range BT.709 YUV before video encoding. */
 export async function createBt709YuvExportVideoFrame(
   source: CanvasImageSource,
@@ -110,6 +132,7 @@ export async function createBt709YuvExportVideoFrame(
   VideoFrameConstructor: BrowserExportYuvFrameConstructor = VideoFrame,
 ): Promise<VideoFrame> {
   const sourceFrame = createCanvasExportVideoFrame(source, init, VideoFrameConstructor);
+  let claimedScratch = false;
   try {
     const copyableFrame = sourceFrame as VideoFrame & {
       allocationSize?: (options?: { readonly format?: VideoPixelFormat }) => number;
@@ -123,7 +146,18 @@ export async function createBt709YuvExportVideoFrame(
       throw new Error('This browser cannot produce color-tagged BT.709 video frames.');
 
     const rgbaFormat = 'RGBA';
-    const rgba = new Uint8Array(copyableFrame.allocationSize({ format: rgbaFormat }));
+    const requiredBytes = copyableFrame.allocationSize({ format: rgbaFormat });
+    let rgba: Uint8Array;
+    if (!reusableRgbaScratchInUse && requiredBytes <= MAX_REUSABLE_RGBA_SCRATCH_BYTES) {
+      reusableRgbaScratchInUse = true;
+      claimedScratch = true;
+      if (reusableRgbaScratch === null || reusableRgbaScratch.byteLength !== requiredBytes) {
+        reusableRgbaScratch = new Uint8Array(requiredBytes);
+      }
+      rgba = reusableRgbaScratch;
+    } else {
+      rgba = new Uint8Array(requiredBytes);
+    }
     const [rgbaLayout] = await copyableFrame.copyTo(rgba, { format: rgbaFormat });
     if (rgbaLayout === undefined) throw new Error('Browser returned no RGBA frame layout.');
     const data = convertSrgbRgbaToBt709I420(
@@ -142,6 +176,7 @@ export async function createBt709YuvExportVideoFrame(
       colorSpace: { ...EXPORT_BT709_COLOR_SPACE },
     });
   } finally {
+    if (claimedScratch) reusableRgbaScratchInUse = false;
     sourceFrame.close();
   }
 }
@@ -153,33 +188,53 @@ function convertSrgbRgbaToBt709I420(
   offset: number,
   stride: number,
 ): Uint8Array {
-  const chromaWidth = width / 2;
+  const chromaWidth = width >> 1;
   const lumaSize = width * height;
-  const chromaSize = lumaSize / 4;
+  const chromaSize = lumaSize >> 2;
   const output = new Uint8Array(lumaSize + chromaSize * 2);
-  const clampByte = (value: number): number => Math.min(255, Math.max(0, Math.round(value)));
+  const uPlaneOffset = lumaSize;
+  const vPlaneOffset = lumaSize + chromaSize;
 
   for (let y = 0; y < height; y += 2) {
+    let src0 = offset + y * stride;
+    let src1 = src0 + stride;
+    let yOut0 = y * width;
+    let yOut1 = yOut0 + width;
+    let chromaOut = (y >> 1) * chromaWidth;
+
     for (let x = 0; x < width; x += 2) {
-      let cbTotal = 0;
-      let crTotal = 0;
-      for (let row = y; row < y + 2; row += 1) {
-        let sourceOffset = offset + row * stride + x * 4;
-        const rowStart = row * width;
-        for (let column = x; column < x + 2; column += 1) {
-          const r = rgba[sourceOffset]! / 255;
-          const g = rgba[sourceOffset + 1]! / 255;
-          const b = rgba[sourceOffset + 2]! / 255;
-          const yPrime = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-          output[rowStart + column] = clampByte(16 + 219 * yPrime);
-          cbTotal += 128 + (224 * (b - yPrime)) / (2 * (1 - 0.0722));
-          crTotal += 128 + (224 * (r - yPrime)) / (2 * (1 - 0.2126));
-          sourceOffset += 4;
-        }
-      }
-      const chromaPixel = (y / 2) * chromaWidth + x / 2;
-      output[lumaSize + chromaPixel] = clampByte(cbTotal / 4);
-      output[lumaSize + chromaSize + chromaPixel] = clampByte(crTotal / 4);
+      const r00 = rgba[src0]!;
+      const g00 = rgba[src0 + 1]!;
+      const b00 = rgba[src0 + 2]!;
+      const r01 = rgba[src0 + 4]!;
+      const g01 = rgba[src0 + 5]!;
+      const b01 = rgba[src0 + 6]!;
+
+      const r10 = rgba[src1]!;
+      const g10 = rgba[src1 + 1]!;
+      const b10 = rgba[src1 + 2]!;
+      const r11 = rgba[src1 + 4]!;
+      const g11 = rgba[src1 + 5]!;
+      const b11 = rgba[src1 + 6]!;
+
+      output[yOut0] = (16.5 + BT709_Y_R * r00 + BT709_Y_G * g00 + BT709_Y_B * b00) | 0;
+      output[yOut0 + 1] = (16.5 + BT709_Y_R * r01 + BT709_Y_G * g01 + BT709_Y_B * b01) | 0;
+      output[yOut1] = (16.5 + BT709_Y_R * r10 + BT709_Y_G * g10 + BT709_Y_B * b10) | 0;
+      output[yOut1 + 1] = (16.5 + BT709_Y_R * r11 + BT709_Y_G * g11 + BT709_Y_B * b11) | 0;
+
+      const rSum = r00 + r01 + r10 + r11;
+      const gSum = g00 + g01 + g10 + g11;
+      const bSum = b00 + b01 + b10 + b11;
+      const cb = 128.5 + BT709_CB_R * rSum + BT709_CB_G * gSum + BT709_CB_B * bSum;
+      const cr = 128.5 + BT709_CR_R * rSum + BT709_CR_G * gSum + BT709_CR_B * bSum;
+      output[uPlaneOffset + chromaOut] = cb < 0 ? 0 : cb > 255 ? 255 : cb | 0;
+      output[vPlaneOffset + chromaOut] = cr < 0 ? 0 : cr > 255 ? 255 : cr | 0;
+
+      src0 += 8;
+      src1 += 8;
+      yOut0 += 2;
+      yOut1 += 2;
+      chromaOut += 1;
     }
   }
 
