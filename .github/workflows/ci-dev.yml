@@ -73,24 +73,60 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: desktop-primary full
+          - label: desktop-primary shard 1/4
             project: desktop-primary
             spec: tests/e2e
+            shard: '1/4'
+            shard_slug: shard-1
             workers: '1'
             api_port: 4174
             web_port: 4173
+            build_targets: 'apps/editor-web apps/worker'
+          - label: desktop-primary shard 2/4
+            project: desktop-primary
+            spec: tests/e2e
+            shard: '2/4'
+            shard_slug: shard-2
+            workers: '1'
+            api_port: 4184
+            web_port: 4183
+            build_targets: 'apps/editor-web apps/worker'
+          - label: desktop-primary shard 3/4
+            project: desktop-primary
+            spec: tests/e2e
+            shard: '3/4'
+            shard_slug: shard-3
+            workers: '1'
+            api_port: 4194
+            web_port: 4193
+            build_targets: 'apps/editor-web apps/worker'
+          - label: desktop-primary shard 4/4
+            project: desktop-primary
+            spec: tests/e2e
+            shard: '4/4'
+            shard_slug: shard-4
+            workers: '1'
+            api_port: 4204
+            web_port: 4203
+            build_targets: 'apps/editor-web apps/worker'
           - label: desktop-compact responsive
             project: desktop-compact
             spec: tests/e2e/wp32-responsive-checkpoints.spec.ts
+            shard: ''
+            shard_slug: responsive
             workers: '1'
             api_port: 4274
             web_port: 4273
+            build_targets: 'apps/editor-web'
           - label: desktop-minimum responsive
             project: desktop-minimum
             spec: tests/e2e/wp32-responsive-checkpoints.spec.ts
+            shard: ''
+            shard_slug: responsive
             workers: '1'
             api_port: 4374
             web_port: 4373
+            build_targets: 'apps/editor-web'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -106,8 +142,8 @@ jobs:
       - name: Set Playwright output paths
         shell: bash
         run: |
-          echo "PLAYWRIGHT_HTML_REPORT=$RUNNER_TEMP/playwright-report-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
-          echo "PLAYWRIGHT_TEST_RESULTS_DIR=$RUNNER_TEMP/playwright-test-results-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_HTML_REPORT=$RUNNER_TEMP/playwright-report-${{ matrix.project }}-${{ matrix.shard_slug }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_TEST_RESULTS_DIR=$RUNNER_TEMP/playwright-test-results-${{ matrix.project }}-${{ matrix.shard_slug }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -125,10 +161,19 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      - name: Build minimal workspace packages for browser audit (${{ matrix.build_targets }})
+        shell: bash
+        run: pnpm exec tsc -b ${{ matrix.build_targets }}
       - run: pnpm exec playwright install --with-deps chromium
       - name: Run browser audit (${{ matrix.label }})
-        run: pnpm exec playwright test ${{ matrix.spec }} --project=${{ matrix.project }} --workers=${{ matrix.workers }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(${{ matrix.spec }} --project=${{ matrix.project }} --workers=${{ matrix.workers }})
+          if [[ -n "${{ matrix.shard }}" ]]; then
+            args+=(--shard=${{ matrix.shard }})
+          fi
+          pnpm exec playwright test "${args[@]}"
       - name: Verify no checkout residue
         if: always()
         shell: bash
@@ -141,7 +186,7 @@ jobs:
             esac
             rm -rf -- "$output_path" 2>/dev/null || true
           done
-          if (( $(git status --porcelain | wc -l) != 0 )); then git status --porcelain; throw 'browser audit left residue in the checkout'; fi
+          if (( $(git status --porcelain | wc -l) != 0 )); then git status --porcelain; echo 'browser audit left residue in the checkout' >&2; exit 1; fi
 
   site-build:
     name: landing site build and checks (development verification)
