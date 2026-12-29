@@ -7,7 +7,7 @@ import {
   cancelDesktopStockDownload,
   downloadDesktopStockAsset,
   hasDesktopStockBridge,
-  getDesktopAssetLibraryCatalog,
+  getDesktopAssetLibraryEntry,
   readDesktopLibraryOriginal,
   resolveDesktopAssetUrl,
   type DesktopStockDownloadResult,
@@ -50,14 +50,15 @@ async function verifyStockOriginal(
   fence: ReturnType<LibraryFolderPlacementController['captureFence']>,
   signal: AbortSignal,
 ): Promise<string> {
-  const catalog = await getDesktopAssetLibraryCatalog();
+  const lookedUp = await getDesktopAssetLibraryEntry(downloaded.assetId);
   signal.throwIfAborted();
-  const source = catalog.assets.find(
-    (item) => isPlaceableCatalogBrowserAsset(item) && item.id === downloaded.assetId,
-  );
+  const source =
+    isPlaceableCatalogBrowserAsset(lookedUp.entry) && lookedUp.entry.id === downloaded.assetId
+      ? lookedUp.entry
+      : undefined;
   if (
     !fence.isCurrent() ||
-    !catalog.libraryWitness ||
+    !lookedUp.libraryWitness ||
     !isPlaceableCatalogBrowserAsset(source) ||
     source.sha256 !== downloaded.sha256 ||
     source.bytes !== downloaded.bytes ||
@@ -67,7 +68,7 @@ async function verifyStockOriginal(
   // stock_import owns only a library download. Resolve a project original only
   // if the subsequent proposal references this ID and still owns the project.
   const { id, kind, displayName, sha256, bytes, descriptor } = source;
-  const witness = catalog.libraryWitness;
+  const witness = lookedUp.libraryWitness;
   placement.assets.set(id, {
     record: { id, kind, displayName, sha256, bytes, descriptor },
     resolve: async (proposalSignal) => {

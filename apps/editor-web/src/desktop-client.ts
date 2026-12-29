@@ -785,6 +785,33 @@ export interface DesktopAssetCatalog {
   readonly assets: readonly unknown[];
 }
 
+export interface DesktopAssetLibraryEntryResult {
+  readonly entry: unknown | null;
+  readonly libraryRoot?: string;
+  readonly libraryWitness?: string;
+  readonly libraryIdentityError?: string;
+}
+
+export type DesktopAssetLibraryQueryMode = 'full' | 'agent' | 'image-ref' | 'speech-ref';
+
+export interface DesktopAssetLibraryQueryOptions {
+  readonly directory?: string;
+  readonly query?: string;
+  readonly kind?: 'audio' | 'image' | 'video';
+  readonly cursor?: number;
+  readonly pageSize?: number;
+  readonly mode?: DesktopAssetLibraryQueryMode;
+}
+
+export interface DesktopAssetLibraryQueryResult {
+  readonly items: readonly unknown[];
+  readonly total: number;
+  readonly nextCursor?: number;
+  readonly libraryRoot?: string;
+  readonly libraryWitness?: string;
+  readonly libraryIdentityError?: string;
+}
+
 /**
  * Retrieves the currently configured local asset library folder settings and counts.
  */
@@ -962,6 +989,119 @@ export async function getDesktopAssetLibraryCatalog(
       ? bridge.invoke('desktop.asset-library.get-catalog')
       : bridge.invoke('desktop.asset-library.get-catalog', { directory });
   return (await result) as DesktopAssetCatalog;
+}
+
+/** True when the preload bridge advertises the main-process `desktop.asset-library.query` channel. */
+export function hasDesktopAssetLibraryQueryBridge(): boolean {
+  const bridge = typeof window !== 'undefined' ? window.joyDesktop : undefined;
+  return (
+    bridge !== undefined &&
+    Array.isArray(bridge.channels) &&
+    bridge.channels.includes('desktop.asset-library.query')
+  );
+}
+
+/**
+ * Fetches a single catalog entry by ID plus its root witness without cloning the full
+ * catalog across IPC. Falls back cleanly to `getDesktopAssetLibraryCatalog` when the
+ * preload bridge or test mock does not advertise `desktop.asset-library.get-entry`.
+ */
+export async function getDesktopAssetLibraryEntry(
+  assetId: string,
+  directory?: string,
+): Promise<DesktopAssetLibraryEntryResult> {
+  const bridge = requireBridge();
+  if (
+    Array.isArray(bridge.channels) &&
+    bridge.channels.includes('desktop.asset-library.get-entry')
+  ) {
+    const payload = directory === undefined ? { assetId } : { assetId, directory };
+    const result = await bridge.invoke('desktop.asset-library.get-entry', payload);
+    if (result && typeof result === 'object' && !Array.isArray(result) && 'entry' in result) {
+      return result as DesktopAssetLibraryEntryResult;
+    }
+  }
+  const catalog = await getDesktopAssetLibraryCatalog(directory);
+  const assets = Array.isArray(catalog.assets) ? catalog.assets : [];
+  const entry =
+    assets.find(
+      (candidate) =>
+        candidate !== null &&
+        typeof candidate === 'object' &&
+        !Array.isArray(candidate) &&
+        (candidate as Record<string, unknown>)['id'] === assetId,
+    ) ?? null;
+  return {
+    entry,
+    ...(catalog.libraryRoot !== undefined ? { libraryRoot: catalog.libraryRoot } : {}),
+    ...(catalog.libraryWitness !== undefined ? { libraryWitness: catalog.libraryWitness } : {}),
+    ...(catalog.libraryIdentityError !== undefined
+      ? { libraryIdentityError: catalog.libraryIdentityError }
+      : {}),
+  };
+}
+
+/**
+ * Queries bounded, filtered/scored entries from the main-process stat-cached search index
+ * without cloning the full 20+ MiB catalog over IPC. Falls back cleanly to
+ * `getDesktopAssetLibraryCatalog` when `desktop.asset-library.query` is unavailable.
+ */
+export async function queryDesktopAssetLibrary(
+  options: DesktopAssetLibraryQueryOptions = {},
+): Promise<DesktopAssetLibraryQueryResult> {
+  const bridge = requireBridge();
+  if (Array.isArray(bridge.channels) && bridge.channels.includes('desktop.asset-library.query')) {
+    const payload: Record<string, unknown> = {};
+    if (options.directory !== undefined) payload['directory'] = options.directory;
+    if (options.query !== undefined) payload['query'] = options.query;
+    if (options.kind !== undefined) payload['kind'] = options.kind;
+    if (options.cursor !== undefined) payload['cursor'] = options.cursor;
+    if (options.pageSize !== undefined) payload['pageSize'] = options.pageSize;
+    if (options.mode !== undefined) payload['mode'] = options.mode;
+    const result = await bridge.invoke('desktop.asset-library.query', payload);
+    if (
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      Array.isArray((result as Record<string, unknown>)['items'])
+    ) {
+      return result as DesktopAssetLibraryQueryResult;
+    }
+  }
+  const catalog = await getDesktopAssetLibraryCatalog(options.directory);
+  const rawAssets = Array.isArray(catalog.assets) ? catalog.assets : [];
+  const filtered =
+    options.kind === undefined
+      ? rawAssets
+      : rawAssets.filter(
+          (candidate) =>
+            candidate !== null &&
+            typeof candidate === 'object' &&
+            !Array.isArray(candidate) &&
+            (candidate as Record<string, unknown>)['kind'] === options.kind,
+        );
+  const cursor =
+    typeof options.cursor === 'number' && Number.isSafeInteger(options.cursor) && options.cursor > 0
+      ? options.cursor
+      : 0;
+  const end =
+    typeof options.pageSize === 'number' &&
+    Number.isSafeInteger(options.pageSize) &&
+    options.pageSize > 0
+      ? cursor + options.pageSize
+      : filtered.length;
+  const items = cursor === 0 && end >= filtered.length ? filtered : filtered.slice(cursor, end);
+  const nextCursor = cursor + items.length;
+  return {
+    items,
+    total: filtered.length,
+    ...(nextCursor < filtered.length ? { nextCursor } : {}),
+    ...(catalog.libraryRoot !== undefined ? { libraryRoot: catalog.libraryRoot } : {}),
+    ...(catalog.libraryWitness !== undefined ? { libraryWitness: catalog.libraryWitness } : {}),
+    ...(catalog.libraryIdentityError !== undefined
+      ? { libraryIdentityError: catalog.libraryIdentityError }
+      : {}),
+  };
 }
 
 export async function addDesktopAssetLibraryDirectory(): Promise<DesktopAssetLibrarySettings | null> {

@@ -633,7 +633,8 @@ import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import {
   isDesktopHost,
   hasDesktopStockBridge,
-  getDesktopAssetLibraryCatalog,
+  getDesktopAssetLibraryEntry,
+  queryDesktopAssetLibrary,
   stageDesktopPersonalGenerationFrame,
   storeDesktopSpeechReference,
   listDesktopAgentSlots,
@@ -3777,15 +3778,25 @@ function EditorWorkspace({
     if (!isDesktopHost() || createTool !== 'generate') return;
     let cancelled = false;
     const loadCatalogImages = () => {
-      void getDesktopAssetLibraryCatalog()
-        .then((catalog) => {
-          if (cancelled || !Array.isArray(catalog.assets)) return;
-          const next = catalog.assets
-            .filter(
-              (candidate): candidate is BrowserAsset =>
-                isPlaceableCatalogBrowserAsset(candidate) && candidate.kind === 'image',
-            )
-            .map((asset) => ({ refId: asset.id, label: asset.displayName }));
+      void queryDesktopAssetLibrary({ kind: 'image', mode: 'image-ref' })
+        .then((result) => {
+          if (cancelled || !Array.isArray(result.items)) return;
+          const next = result.items.flatMap((candidate) => {
+            if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
+              return [];
+            }
+            const record = candidate as Record<string, unknown>;
+            if ('descriptor' in record || 'sha256' in record) {
+              if (!isPlaceableCatalogBrowserAsset(candidate) || candidate.kind !== 'image') {
+                return [];
+              }
+              return [{ refId: candidate.id, label: candidate.displayName }];
+            }
+            if (typeof record['id'] === 'string' && typeof record['displayName'] === 'string') {
+              return [{ refId: record['id'], label: record['displayName'] }];
+            }
+            return [];
+          });
           setCatalogImageAssets(next);
         })
         .catch(() => undefined);
@@ -4302,7 +4313,8 @@ function EditorWorkspace({
   const isSpeechReferenceScopeActive = useSpeechReferenceScope(projectId, session);
   const loadSpeechLibraryReferences = useCallback(async () => {
     if (!isDesktopHost()) return [];
-    return listSpeechLibraryReferences(await getDesktopAssetLibraryCatalog());
+    const result = await queryDesktopAssetLibrary({ kind: 'audio', mode: 'speech-ref' });
+    return listSpeechLibraryReferences({ assets: result.items });
   }, []);
   const readProjectAudio = useCallback(
     () =>
@@ -8226,13 +8238,13 @@ function EditorWorkspace({
       const fence = libraryPlacementController.captureFence();
       if (!fence.isCurrent()) return;
       try {
-        const catalog = await getDesktopAssetLibraryCatalog();
+        const lookedUp = await getDesktopAssetLibraryEntry(assetId);
         if (!fence.isCurrent()) return;
-        const match = catalog.assets.find(
-          (candidate): candidate is BrowserAsset =>
-            isPlaceableCatalogBrowserAsset(candidate) && candidate.id === assetId,
-        );
-        if (match === undefined || !catalog.libraryWitness) {
+        const match =
+          isPlaceableCatalogBrowserAsset(lookedUp.entry) && lookedUp.entry.id === assetId
+            ? lookedUp.entry
+            : undefined;
+        if (match === undefined || !lookedUp.libraryWitness) {
           showToast(
             `Generated asset ${assetId} saved in Media Library (refresh Assets to place on timeline).`,
             'info',
@@ -8240,7 +8252,7 @@ function EditorWorkspace({
           return;
         }
         await libraryPlacementController.resolve(
-          { witness: catalog.libraryWitness, asset: match },
+          { witness: lookedUp.libraryWitness, asset: match },
           {
             toastOnError: true,
             fence,
@@ -16028,9 +16040,9 @@ function EditorWorkspace({
         await commitInQueue?.(reused);
         return reused;
       }
-      let catalog: Awaited<ReturnType<typeof getDesktopAssetLibraryCatalog>>;
+      let lookedUp: Awaited<ReturnType<typeof getDesktopAssetLibraryEntry>>;
       try {
-        catalog = await getDesktopAssetLibraryCatalog();
+        lookedUp = await getDesktopAssetLibraryEntry(assetId);
       } catch (error) {
         if (fence.isCurrent() && importOwnerIsCurrent()) {
           context.showToast(
@@ -16043,11 +16055,11 @@ function EditorWorkspace({
         return { kind: 'aborted' };
       }
       if (!fence.isCurrent()) return { kind: 'aborted' };
-      const match = catalog.assets.find(
-        (candidate): candidate is BrowserAsset =>
-          isPlaceableCatalogBrowserAsset(candidate) && candidate.id === assetId,
-      );
-      if (match === undefined || !catalog.libraryWitness) {
+      const match =
+        isPlaceableCatalogBrowserAsset(lookedUp.entry) && lookedUp.entry.id === assetId
+          ? lookedUp.entry
+          : undefined;
+      if (match === undefined || !lookedUp.libraryWitness) {
         if (isFolderProjectBound() || LIBRARY_CATALOG_ASSET_ID_PATTERN.test(assetId)) {
           if (importOwnerIsCurrent()) {
             context.showToast(
@@ -16076,7 +16088,7 @@ function EditorWorkspace({
         return passthrough;
       }
       return libraryPlacementController.resolve(
-        { witness: catalog.libraryWitness, asset: match },
+        { witness: lookedUp.libraryWitness, asset: match },
         {
           toastOnError: true,
           fence,

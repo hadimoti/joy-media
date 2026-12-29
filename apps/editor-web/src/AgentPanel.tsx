@@ -241,6 +241,8 @@ import { createWorkerObservationReviewTransfer } from './joy-agent/worker-observ
 import { MAX_PRIVATE_OBSERVATION_FIRST_RELEASE_BYTES } from './joy-agent/observation-transfer-port-protocol.js';
 import {
   getDesktopAssetLibraryCatalog,
+  hasDesktopAssetLibraryQueryBridge,
+  queryDesktopAssetLibrary,
   clearDesktopCodingWorkspace,
   getDesktopCodingWorkspace,
   isDesktopTelegramApprovedAcpRoute,
@@ -7175,6 +7177,20 @@ export function AgentPanel({
               setLivePlanSteps(steps);
             },
             localVisualAdapter,
+            hasDesktopAssetLibraryQueryBridge()
+              ? async (queryInput) => {
+                  const queried = await queryDesktopAssetLibrary({
+                    ...(queryInput.query === undefined ? {} : { query: queryInput.query }),
+                    cursor: queryInput.cursor,
+                    pageSize: queryInput.pageSize,
+                    mode: 'agent',
+                  });
+                  return {
+                    items: queried.items.map((asset) => asset as JoyAgentLibraryEntry),
+                    ...(queried.nextCursor === undefined ? {} : { nextCursor: queried.nextCursor }),
+                  };
+                }
+              : undefined,
           );
           const allowLocalVisualTools = localVisualAdapter !== undefined && !isReadOnlyRouted;
           const host =
