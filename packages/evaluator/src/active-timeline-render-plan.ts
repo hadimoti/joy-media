@@ -33,6 +33,242 @@ export interface ActiveTimelineRenderPlanOptions {
   readonly objectIdByClipId?: Readonly<Record<string, string>>;
 }
 
+interface IndexedRenderItem {
+  readonly item: ActiveTimelineRenderItem;
+  readonly startUs: number;
+  readonly endUs: number;
+}
+
+/**
+ * Immutable render-pass-scoped timeline index created once per immutable project snapshot.
+ * Holds sorted interval metadata and prefix max end times for O(log N + K) frame lookups
+ * without any global or cross-edit cache (preserving CAS undo safety).
+ */
+export interface ActiveTimelineRenderPlanIndex {
+  /** Exact project reference this index was built from (for caller identity checks). */
+  readonly project: SpikeProject | JoyProjectV1;
+  readonly compositionId: string;
+  readonly items: readonly IndexedRenderItem[];
+  readonly prefixMaxEndUs: Float64Array;
+  readonly staticDiagnostics: readonly string[];
+}
+
+/**
+ * Precomputes tracks, deck rows, normalized timeline items, and sorted interval bounds
+ * once for a single immutable render pass.
+ */
+export function createActiveTimelineRenderPlanIndex(
+  project: SpikeProject | JoyProjectV1,
+  options: ActiveTimelineRenderPlanOptions = {},
+): ActiveTimelineRenderPlanIndex {
+  const indexed: IndexedRenderItem[] = [];
+  let staticDiagnostics: readonly string[] = [];
+  let compositionId = project.rootCompositionId;
+
+  if (project.schemaVersion === 1) {
+    const composition = project.compositions[project.rootCompositionId];
+    if (composition === undefined) {
+      return {
+        project,
+        compositionId: project.rootCompositionId,
+        items: [],
+        prefixMaxEndUs: new Float64Array(0),
+        staticDiagnostics: [`Missing root composition ${project.rootCompositionId}`],
+      };
+    }
+    compositionId = composition.id;
+    const trackById = new Map(composition.tracks.map((track) => [track.id, track] as const));
+    const deckRowByTrackId = new Map<
+      string,
+      NonNullable<JoyProjectV1['timelineTrackDeck']>['rows'][number]
+    >();
+    const trackRows = project.timelineTrackDeck?.rows ?? [];
+    for (const row of trackRows) {
+      if (row.compositionId === composition.id && !deckRowByTrackId.has(row.trackId)) {
+        deckRowByTrackId.set(row.trackId, row);
+      }
+    }
+    const familyForTrack = (trackId: string) => {
+      const track = trackById.get(trackId);
+      const deckFamily = deckRowByTrackId.get(trackId)?.family;
+      return deckFamily ?? track?.family ?? (track?.kind === 'audio' ? 'audio' : 'visual');
+    };
+    const soloForTrack = (trackId: string) => {
+      const track = trackById.get(trackId);
+      const deckSolo = deckRowByTrackId.get(trackId)?.solo;
+      return deckSolo ?? track?.solo === true;
+    };
+    let hasVisualSolo = false;
+    for (const trackId of trackById.keys()) {
+      if (familyForTrack(trackId) === 'visual' && soloForTrack(trackId)) {
+        hasVisualSolo = true;
+        break;
+      }
+    }
+    if (!hasVisualSolo) {
+      for (const trackId of deckRowByTrackId.keys()) {
+        if (familyForTrack(trackId) === 'visual' && soloForTrack(trackId)) {
+          hasVisualSolo = true;
+          break;
+        }
+      }
+    }
+
+    const normalized = normalizeUniversalTimeline(project);
+    staticDiagnostics = normalized.diagnostics.map(
+      (diagnostic) => `${diagnostic.code}: ${diagnostic.message}`,
+    );
+    const orderSet = new Set<number>();
+    for (const item of normalized.items) orderSet.add(item.trackOrder);
+    const orders = [...orderSet].sort((a, b) => a - b);
+    const orderIndex = new Map(orders.map((order, index) => [order, index]));
+
+    for (const item of normalized.items) {
+      if (item.compositionId !== composition.id) continue;
+      const family = familyForTrack(item.trackId);
+      if (
+        !item.trackEnabled ||
+        family === 'audio' ||
+        (hasVisualSolo && !soloForTrack(item.trackId))
+      )
+        continue;
+      const elementKind = options.elementKindByClipId?.[item.id] ?? item.elementKind;
+      if (elementKind === 'audio') continue;
+      const zIndex = (orderIndex.get(item.trackOrder) ?? 0) + 1;
+      const renderItem: ActiveTimelineRenderItem = {
+        ...item,
+        elementKind,
+        zIndex,
+        ...(item.source.kind === 'object' ? { objectId: item.source.id } : {}),
+        ...(item.source.kind === 'asset' ? { assetId: item.source.id } : {}),
+        ...(options.objectIdByClipId?.[item.id] === undefined
+          ? {}
+          : { objectId: options.objectIdByClipId[item.id] }),
+      };
+      indexed.push({
+        item: renderItem,
+        startUs: item.startUs,
+        endUs: item.startUs + item.durationUs,
+      });
+    }
+  } else {
+    const composition = project.compositions[project.rootCompositionId];
+    if (composition === undefined) {
+      return {
+        project,
+        compositionId: project.rootCompositionId,
+        items: [],
+        prefixMaxEndUs: new Float64Array(0),
+        staticDiagnostics: [`Missing root composition ${project.rootCompositionId}`],
+      };
+    }
+    compositionId = composition.id;
+    const minOrder = composition.tracks.reduce((min, track) => Math.min(min, track.order), 0);
+    const hasVisualSolo = composition.tracks.some(
+      (track) => track.family !== 'audio' && track.solo === true,
+    );
+    const sortedTracks = [...composition.tracks].sort(
+      (a, b) => a.order - b.order || a.id.localeCompare(b.id),
+    );
+    for (const track of sortedTracks) {
+      if (!track.enabled || track.family === 'audio' || (hasVisualSolo && track.solo !== true))
+        continue;
+      const withinTrack = [...track.clips].sort(
+        (a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id),
+      );
+      for (let withinTrackOrder = 0; withinTrackOrder < withinTrack.length; withinTrackOrder++) {
+        const clip = withinTrack[withinTrackOrder]!;
+        const item = itemFromClip(
+          clip,
+          composition.id,
+          track.id,
+          track.order,
+          minOrder,
+          withinTrackOrder,
+          options,
+        );
+        if (item === undefined || item.elementKind === 'audio') continue;
+        indexed.push({
+          item,
+          startUs: clip.startUs,
+          endUs: clip.startUs + clip.durationUs,
+        });
+      }
+    }
+  }
+
+  indexed.sort(
+    (a, b) =>
+      a.startUs - b.startUs ||
+      a.item.zIndex - b.item.zIndex ||
+      a.item.withinTrackOrder - b.item.withinTrackOrder,
+  );
+  const prefixMaxEndUs = new Float64Array(indexed.length);
+  let runningMax = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < indexed.length; i += 1) {
+    const endUs = indexed[i]!.endUs;
+    if (endUs > runningMax) runningMax = endUs;
+    prefixMaxEndUs[i] = runningMax;
+  }
+
+  return {
+    project,
+    compositionId,
+    items: indexed,
+    prefixMaxEndUs,
+    staticDiagnostics,
+  };
+}
+
+/** O(log N + K) active-layer lookup against an immutable render-pass index. */
+export function queryActiveTimelineRenderPlan(
+  index: ActiveTimelineRenderPlanIndex,
+  timeUs: TimeUs,
+): ActiveTimelineRenderPlan {
+  const indexed = index.items;
+  const count = indexed.length;
+  if (count === 0) {
+    return {
+      compositionId: index.compositionId,
+      timeUs,
+      items: [],
+      diagnostics: index.staticDiagnostics,
+    };
+  }
+
+  // Binary search for first index with startUs > timeUs.
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (indexed[mid]!.startUs <= timeUs) lo = mid + 1;
+    else hi = mid;
+  }
+
+  const active: ActiveTimelineRenderItem[] = [];
+  const prefixMax = index.prefixMaxEndUs;
+  for (let i = lo - 1; i >= 0; i -= 1) {
+    if (prefixMax[i]! <= timeUs) break;
+    const entry = indexed[i]!;
+    if (entry.endUs > timeUs) {
+      active.push(entry.item);
+    }
+  }
+
+  if (active.length > 1) {
+    active.sort(
+      (left, right) => left.zIndex - right.zIndex || left.withinTrackOrder - right.withinTrackOrder,
+    );
+  }
+
+  return {
+    compositionId: index.compositionId,
+    timeUs,
+    items: active,
+    diagnostics: index.staticDiagnostics,
+  };
+}
+
 /**
  * Pure active-layer projection shared by monitor/export adapters. Legacy
  * schema-0 clips remain readable; element capabilities are supplied by the
@@ -109,35 +345,49 @@ function buildV1Plan(
       diagnostics: [`Missing root composition ${project.rootCompositionId}`],
     };
   }
+  const trackById = new Map(composition.tracks.map((track) => [track.id, track] as const));
+  const deckRowByTrackId = new Map<
+    string,
+    NonNullable<JoyProjectV1['timelineTrackDeck']>['rows'][number]
+  >();
   const trackRows = project.timelineTrackDeck?.rows ?? [];
+  for (const row of trackRows) {
+    if (row.compositionId === composition.id && !deckRowByTrackId.has(row.trackId)) {
+      deckRowByTrackId.set(row.trackId, row);
+    }
+  }
   const familyForTrack = (trackId: string) => {
-    const track = composition.tracks.find((candidate) => candidate.id === trackId);
-    const deckFamily = trackRows.find(
-      (row) => row.compositionId === composition.id && row.trackId === trackId,
-    )?.family;
+    const track = trackById.get(trackId);
+    const deckFamily = deckRowByTrackId.get(trackId)?.family;
     return deckFamily ?? track?.family ?? (track?.kind === 'audio' ? 'audio' : 'visual');
   };
   const soloForTrack = (trackId: string) => {
-    const track = composition.tracks.find((candidate) => candidate.id === trackId);
-    const deckSolo = trackRows.find(
-      (row) => row.compositionId === composition.id && row.trackId === trackId,
-    )?.solo;
+    const track = trackById.get(trackId);
+    const deckSolo = deckRowByTrackId.get(trackId)?.solo;
     return deckSolo ?? track?.solo === true;
   };
-  const authoritativeTrackIds = new Set([
-    ...composition.tracks.map((track) => track.id),
-    ...trackRows.filter((row) => row.compositionId === composition.id).map((row) => row.trackId),
-  ]);
-  const hasVisualSolo = [...authoritativeTrackIds].some(
-    (trackId) => familyForTrack(trackId) === 'visual' && soloForTrack(trackId),
-  );
+  let hasVisualSolo = false;
+  for (const trackId of trackById.keys()) {
+    if (familyForTrack(trackId) === 'visual' && soloForTrack(trackId)) {
+      hasVisualSolo = true;
+      break;
+    }
+  }
+  if (!hasVisualSolo) {
+    for (const trackId of deckRowByTrackId.keys()) {
+      if (familyForTrack(trackId) === 'visual' && soloForTrack(trackId)) {
+        hasVisualSolo = true;
+        break;
+      }
+    }
+  }
   const normalized = normalizeUniversalTimeline(project);
   const diagnostics = normalized.diagnostics.map(
     (diagnostic) => `${diagnostic.code}: ${diagnostic.message}`,
   );
-  const orders = [...new Set(normalized.items.map((item) => item.trackOrder))].sort(
-    (a, b) => a - b,
-  );
+  const orderSet = new Set<number>();
+  for (const item of normalized.items) orderSet.add(item.trackOrder);
+  const orders = [...orderSet].sort((a, b) => a - b);
   const orderIndex = new Map(orders.map((order, index) => [order, index]));
   const items: ActiveTimelineRenderItem[] = [];
   for (const item of normalized.items) {

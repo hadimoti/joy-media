@@ -23,7 +23,10 @@ import {
   evaluateAudioClipAtTime,
   evaluateUniversalCameraTransform,
   buildActiveTimelineRenderPlan,
+  createActiveTimelineRenderPlanIndex,
+  queryActiveTimelineRenderPlan,
   sampleLegacyCurve,
+  type ActiveTimelineRenderPlanIndex,
 } from '@joy-media/evaluator';
 import {
   applyHeadlessEffects,
@@ -106,6 +109,8 @@ export interface PredecodedAssets {
   readonly images: ReadonlyMap<string, DecodedMediaAsset>;
   readonly audioStereo: ReadonlyMap<string, readonly [Float32Array, Float32Array]>;
   readonly sceneTextures: ReadonlyMap<string, SceneTextureImage>;
+  /** Render-pass-scoped timeline index (never cached globally across edits). */
+  readonly timelinePlanIndex?: ActiveTimelineRenderPlanIndex;
 }
 
 export interface AssOpacitySegment {
@@ -809,6 +814,7 @@ export async function predecodeMediaAssetsAndAudio(
     audioStereo,
     sceneTextures,
     requiresFolderFrames: projectFolderRoot !== undefined,
+    timelinePlanIndex: createActiveTimelineRenderPlanIndex(bundle.visual),
   };
 }
 
@@ -1030,7 +1036,10 @@ function resolveActiveSceneOccurrencesForFrame(
   return active;
 }
 
-function compositeRgbaOver(
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+const OPAQUE_BLACK_U32 = IS_LITTLE_ENDIAN ? 0xff000000 : 0x000000ff;
+
+export function compositeRgbaOver(
   dest: Uint8Array,
   destW: number,
   destH: number,
@@ -1057,6 +1066,13 @@ function compositeRgbaOver(
     if (!hasVisibleAlpha) return;
   }
 
+  const useU32 =
+    IS_LITTLE_ENDIAN &&
+    (dest.byteOffset & 3) === 0 &&
+    (src.byteOffset & 3) === 0 &&
+    dest.byteLength >= destW * destH * 4 &&
+    src.byteLength >= srcW * srcH * 4;
+
   if (
     destX === 0 &&
     destY === 0 &&
@@ -1066,7 +1082,32 @@ function compositeRgbaOver(
     destH === srcH &&
     clampedOpacity === 1
   ) {
-    const len = destW * destH * 4;
+    const pixelCount = destW * destH;
+    if (useU32) {
+      const destU32 = new Uint32Array(dest.buffer, dest.byteOffset, pixelCount);
+      const srcU32 = new Uint32Array(src.buffer, src.byteOffset, pixelCount);
+      for (let i = 0; i < pixelCount; i += 1) {
+        const sp = srcU32[i]!;
+        const srcA = sp >>> 24;
+        if (srcA === 0) continue;
+        if (srcA === 255) {
+          destU32[i] = sp;
+          continue;
+        }
+        const off = i * 4;
+        const sa = srcA / 255;
+        const da = dest[off + 3]! / 255;
+        const daFactor = da * (1 - sa);
+        const outA = sa + daFactor;
+        if (outA <= 0) continue;
+        dest[off] = Math.round((src[off]! * sa + dest[off]! * daFactor) / outA);
+        dest[off + 1] = Math.round((src[off + 1]! * sa + dest[off + 1]! * daFactor) / outA);
+        dest[off + 2] = Math.round((src[off + 2]! * sa + dest[off + 2]! * daFactor) / outA);
+        dest[off + 3] = Math.round(outA * 255);
+      }
+      return;
+    }
+    const len = pixelCount * 4;
     for (let off = 0; off < len; off += 4) {
       const srcA = src[off + 3]!;
       if (srcA === 0) continue;
@@ -1079,9 +1120,9 @@ function compositeRgbaOver(
       }
       const sa = srcA / 255;
       const da = dest[off + 3]! / 255;
-      const outA = sa + da * (1 - sa);
-      if (outA <= 0) continue;
       const daFactor = da * (1 - sa);
+      const outA = sa + daFactor;
+      if (outA <= 0) continue;
       dest[off] = Math.round((src[off]! * sa + dest[off]! * daFactor) / outA);
       dest[off + 1] = Math.round((src[off + 1]! * sa + dest[off + 1]! * daFactor) / outA);
       dest[off + 2] = Math.round((src[off + 2]! * sa + dest[off + 2]! * daFactor) / outA);
@@ -1094,23 +1135,83 @@ function compositeRgbaOver(
   const y0 = Math.max(0, Math.floor(destY));
   const x1 = Math.min(destW, Math.ceil(destX + targetW));
   const y1 = Math.min(destH, Math.ceil(destY + targetH));
+  if (x0 >= x1 || y0 >= y1) return;
+
+  const denomW = Math.max(1, targetW);
+  const denomH = Math.max(1, targetH);
+  const maxSrcX = srcW - 1;
+  const maxSrcY = srcH - 1;
+  const spanW = x1 - x0;
+  const sxTable = new Int32Array(spanW);
+  for (let i = 0; i < spanW; i += 1) {
+    const u = (x0 + i - destX) / denomW;
+    const sx = Math.floor(u * srcW);
+    sxTable[i] = sx < 0 ? 0 : sx > maxSrcX ? maxSrcX : sx;
+  }
+
+  const isFullOpacity = clampedOpacity === 1;
+  if (useU32) {
+    const destU32 = new Uint32Array(dest.buffer, dest.byteOffset, destW * destH);
+    const srcU32 = new Uint32Array(src.buffer, src.byteOffset, srcW * srcH);
+    for (let y = y0; y < y1; y += 1) {
+      const v = (y - destY) / denomH;
+      let sy = Math.floor(v * srcH);
+      if (sy < 0) sy = 0;
+      else if (sy > maxSrcY) sy = maxSrcY;
+      const srcRowBase = sy * srcW;
+      const dstRowBase = y * destW + x0;
+      for (let i = 0; i < spanW; i += 1) {
+        const sIdx = srcRowBase + sxTable[i]!;
+        const sp = srcU32[sIdx]!;
+        const srcA = sp >>> 24;
+        if (srcA === 0) continue;
+        if (isFullOpacity && srcA === 255) {
+          destU32[dstRowBase + i] = sp;
+          continue;
+        }
+        const sa = (srcA / 255) * clampedOpacity;
+        const dOff = (dstRowBase + i) * 4;
+        const da = dest[dOff + 3]! / 255;
+        const daFactor = da * (1 - sa);
+        const outA = sa + daFactor;
+        if (outA <= 0) continue;
+        const sOff = sIdx * 4;
+        dest[dOff] = Math.round((src[sOff]! * sa + dest[dOff]! * daFactor) / outA);
+        dest[dOff + 1] = Math.round((src[sOff + 1]! * sa + dest[dOff + 1]! * daFactor) / outA);
+        dest[dOff + 2] = Math.round((src[sOff + 2]! * sa + dest[dOff + 2]! * daFactor) / outA);
+        dest[dOff + 3] = Math.round(outA * 255);
+      }
+    }
+    return;
+  }
 
   for (let y = y0; y < y1; y += 1) {
-    const v = (y - destY) / Math.max(1, targetH);
-    const sy = Math.min(srcH - 1, Math.max(0, Math.floor(v * srcH)));
-    for (let x = x0; x < x1; x += 1) {
-      const u = (x - destX) / Math.max(1, targetW);
-      const sx = Math.min(srcW - 1, Math.max(0, Math.floor(u * srcW)));
-      const sOff = (sy * srcW + sx) * 4;
-      const sa = (src[sOff + 3]! / 255) * clampedOpacity;
-      if (sa <= 0) continue;
-      const dOff = (y * destW + x) * 4;
+    const v = (y - destY) / denomH;
+    let sy = Math.floor(v * srcH);
+    if (sy < 0) sy = 0;
+    else if (sy > maxSrcY) sy = maxSrcY;
+    const srcRowBase = sy * srcW;
+    const dstRowBase = y * destW + x0;
+    for (let i = 0; i < spanW; i += 1) {
+      const sOff = (srcRowBase + sxTable[i]!) * 4;
+      const srcA = src[sOff + 3]!;
+      if (srcA === 0) continue;
+      const dOff = (dstRowBase + i) * 4;
+      if (isFullOpacity && srcA === 255) {
+        dest[dOff] = src[sOff]!;
+        dest[dOff + 1] = src[sOff + 1]!;
+        dest[dOff + 2] = src[sOff + 2]!;
+        dest[dOff + 3] = 255;
+        continue;
+      }
+      const sa = (srcA / 255) * clampedOpacity;
       const da = dest[dOff + 3]! / 255;
-      const outA = sa + da * (1 - sa);
+      const daFactor = da * (1 - sa);
+      const outA = sa + daFactor;
       if (outA <= 0) continue;
-      dest[dOff] = Math.round((src[sOff]! * sa + dest[dOff]! * da * (1 - sa)) / outA);
-      dest[dOff + 1] = Math.round((src[sOff + 1]! * sa + dest[dOff + 1]! * da * (1 - sa)) / outA);
-      dest[dOff + 2] = Math.round((src[sOff + 2]! * sa + dest[dOff + 2]! * da * (1 - sa)) / outA);
+      dest[dOff] = Math.round((src[sOff]! * sa + dest[dOff]! * daFactor) / outA);
+      dest[dOff + 1] = Math.round((src[sOff + 1]! * sa + dest[dOff + 1]! * daFactor) / outA);
+      dest[dOff + 2] = Math.round((src[sOff + 2]! * sa + dest[dOff + 2]! * daFactor) / outA);
       dest[dOff + 3] = Math.round(outA * 255);
     }
   }
@@ -1956,11 +2057,9 @@ export function composeFilmFrameAtIndex(
   const scaleY = targetH / plan.sourceDimensions.height;
   const frameTimeUs = plan.rangeStartUs + frameStartUs(frameIndex, plan.frameRate);
 
-  // Start with opaque canvas (#000000).
+  // Start with opaque canvas (#000000) using endian-safe 32-bit fill.
   const pixels = new Uint8Array(targetW * targetH * 4);
-  for (let p = 0; p < targetW * targetH; p += 1) {
-    pixels[p * 4 + 3] = 255;
-  }
+  new Uint32Array(pixels.buffer, pixels.byteOffset, targetW * targetH).fill(OPAQUE_BLACK_U32);
 
   // 1. Evaluate RenderFrameIR visual objects & active timeline items.
   const rootComp = visual.compositions[visual.rootCompositionId];
@@ -1971,7 +2070,10 @@ export function composeFilmFrameAtIndex(
     const objects = { ...visual.visualObjects };
     const imageSizesByObjectId: Record<string, { width: number; height: number }> =
       Object.create(null);
-    const activePlan = buildActiveTimelineRenderPlan(visual, frameTimeUs);
+    const activePlan =
+      predecoded.timelinePlanIndex !== undefined && predecoded.timelinePlanIndex.project === visual
+        ? queryActiveTimelineRenderPlan(predecoded.timelinePlanIndex, frameTimeUs)
+        : buildActiveTimelineRenderPlan(visual, frameTimeUs);
     const order = new Map<string, readonly number[]>();
     const nodeTrackOrder = new Map<string, number>();
     const bindings = visual.pluginData['joy.clipObjects'];
@@ -2190,36 +2292,54 @@ export function composeFilmFrameAtIndex(
         const dx = node.transform.translateX * scaleX;
         const dy = node.transform.translateY * scaleY;
         if (decoded !== undefined) {
-          const layer = new Uint8Array(targetW * targetH * 4);
-          compositeRgbaOver(
-            layer,
-            targetW,
-            targetH,
-            decoded.rgba,
-            decoded.width,
-            decoded.height,
-            dx,
-            dy,
-            w,
-            h,
-            node.opacity,
-          );
-          if ('effects' in node && node.effects && node.effects.length > 0) {
+          const hasEnabledEffects =
+            'effects' in node &&
+            Array.isArray(node.effects) &&
+            node.effects.some((effect) => effect.enabled);
+          if (hasEnabledEffects) {
+            const layer = new Uint8Array(targetW * targetH * 4);
+            compositeRgbaOver(
+              layer,
+              targetW,
+              targetH,
+              decoded.rgba,
+              decoded.width,
+              decoded.height,
+              dx,
+              dy,
+              w,
+              h,
+              node.opacity,
+            );
             applyHeadlessEffects(layer, targetW, targetH, node.effects);
+            compositeRgbaOver(
+              pixels,
+              targetW,
+              targetH,
+              layer,
+              targetW,
+              targetH,
+              0,
+              0,
+              targetW,
+              targetH,
+              1,
+            );
+          } else {
+            compositeRgbaOver(
+              pixels,
+              targetW,
+              targetH,
+              decoded.rgba,
+              decoded.width,
+              decoded.height,
+              dx,
+              dy,
+              w,
+              h,
+              node.opacity,
+            );
           }
-          compositeRgbaOver(
-            pixels,
-            targetW,
-            targetH,
-            layer,
-            targetW,
-            targetH,
-            0,
-            0,
-            targetW,
-            targetH,
-            1,
-          );
         } else if (node.kind === 'sprite') {
           drawFilledRect(pixels, targetW, targetH, dx, dy, w, h, {
             ...node.color,
@@ -2398,7 +2518,8 @@ export function composeFilmFrameAtIndex(
   }
 
   return {
-    rgba: Buffer.from(pixels),
+    // Zero-copy view: `pixels` is freshly allocated per call and never mutated after return.
+    rgba: Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength),
     activeTextBoxes,
     smallestTextFontPx,
   };
