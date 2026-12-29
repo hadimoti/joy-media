@@ -633,6 +633,7 @@ import type { AgentReasoningEffort } from '@joy-media/provider-sdk';
 import {
   isDesktopHost,
   hasDesktopStockBridge,
+  hasDesktopAssetLibraryQueryBridge,
   getDesktopAssetLibraryEntry,
   queryDesktopAssetLibrary,
   stageDesktopPersonalGenerationFrame,
@@ -3778,6 +3779,7 @@ function EditorWorkspace({
     if (!isDesktopHost() || createTool !== 'generate') return;
     let cancelled = false;
     const loadCatalogImages = () => {
+      const useCompactImageRefs = hasDesktopAssetLibraryQueryBridge();
       void queryDesktopAssetLibrary({ kind: 'image', mode: 'image-ref' })
         .then((result) => {
           if (cancelled || !Array.isArray(result.items)) return;
@@ -3785,17 +3787,22 @@ function EditorWorkspace({
             if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
               return [];
             }
-            const record = candidate as Record<string, unknown>;
-            if ('descriptor' in record || 'sha256' in record) {
-              if (!isPlaceableCatalogBrowserAsset(candidate) || candidate.kind !== 'image') {
-                return [];
+            if (useCompactImageRefs) {
+              const record = candidate as Record<string, unknown>;
+              const keys = Object.keys(record);
+              if (
+                keys.length === 2 &&
+                typeof record['id'] === 'string' &&
+                LIBRARY_CATALOG_ASSET_ID_PATTERN.test(record['id']) &&
+                typeof record['displayName'] === 'string'
+              ) {
+                return [{ refId: record['id'], label: record['displayName'] }];
               }
-              return [{ refId: candidate.id, label: candidate.displayName }];
             }
-            if (typeof record['id'] === 'string' && typeof record['displayName'] === 'string') {
-              return [{ refId: record['id'], label: record['displayName'] }];
+            if (!isPlaceableCatalogBrowserAsset(candidate) || candidate.kind !== 'image') {
+              return [];
             }
-            return [];
+            return [{ refId: candidate.id, label: candidate.displayName }];
           });
           setCatalogImageAssets(next);
         })

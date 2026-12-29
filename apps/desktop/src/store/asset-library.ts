@@ -187,6 +187,8 @@ interface CachedModels3dCount {
 interface IndexedCatalogSearchEntry {
   readonly raw: Record<string, unknown>;
   readonly agentRecord: Record<string, unknown>;
+  readonly imageRefRecord?: { readonly id: string; readonly displayName: string };
+  readonly speechRefRecord?: Record<string, unknown>;
   readonly kind: string;
   readonly nameLower: string;
   readonly kindLower: string;
@@ -204,7 +206,9 @@ interface CachedCatalogSearchIndex {
   readonly ctimeNs: bigint;
   readonly all: readonly IndexedCatalogSearchEntry[];
   readonly byKind: ReadonlyMap<string, readonly IndexedCatalogSearchEntry[]>;
+  readonly imageRefEntries: readonly IndexedCatalogSearchEntry[];
   readonly imageRefs: readonly { readonly id: string; readonly displayName: string }[];
+  readonly speechRefEntries: readonly IndexedCatalogSearchEntry[];
   readonly speechRefs: readonly Record<string, unknown>[];
 }
 
@@ -1483,7 +1487,9 @@ async function readCachedCatalogSearchIndex(directory: string): Promise<CachedCa
   }
   const all: IndexedCatalogSearchEntry[] = [];
   const byKind = new Map<string, IndexedCatalogSearchEntry[]>();
+  const imageRefEntries: IndexedCatalogSearchEntry[] = [];
   const imageRefs: { readonly id: string; readonly displayName: string }[] = [];
+  const speechRefEntries: IndexedCatalogSearchEntry[] = [];
   const speechRefs: Record<string, unknown>[] = [];
   for (const rawEntry of parsed['assets']) {
     if (!isRecord(rawEntry) || !isVisibleLibraryAsset(rawEntry)) continue;
@@ -1513,6 +1519,10 @@ async function readCachedCatalogSearchIndex(directory: string): Promise<CachedCa
         ? { durationUs: descriptor['durationUs'] }
         : {}),
     };
+    const imageRefRecord = isPlaceableImageRecord(rawEntry)
+      ? { id: rawEntry['id'] as string, displayName }
+      : undefined;
+    const speechRefRecord = toSpeechReferenceRecord(rawEntry, idCounts);
     const nameLower = displayName.normalize('NFC').toLowerCase();
     const kindLower = kind.toLowerCase();
     const mimeLower = (mimeType ?? '').toLowerCase();
@@ -1522,6 +1532,8 @@ async function readCachedCatalogSearchIndex(directory: string): Promise<CachedCa
     const indexed: IndexedCatalogSearchEntry = {
       raw: rawEntry,
       agentRecord,
+      ...(imageRefRecord === undefined ? {} : { imageRefRecord }),
+      ...(speechRefRecord === undefined ? {} : { speechRefRecord }),
       kind,
       nameLower,
       kindLower,
@@ -1539,12 +1551,13 @@ async function readCachedCatalogSearchIndex(directory: string): Promise<CachedCa
       }
       bucket.push(indexed);
     }
-    if (isPlaceableImageRecord(rawEntry)) {
-      imageRefs.push({ id: rawEntry['id'] as string, displayName });
+    if (imageRefRecord !== undefined) {
+      imageRefEntries.push(indexed);
+      imageRefs.push(imageRefRecord);
     }
-    const speechRef = toSpeechReferenceRecord(rawEntry, idCounts);
-    if (speechRef !== undefined) {
-      speechRefs.push(speechRef);
+    if (speechRefRecord !== undefined) {
+      speechRefEntries.push(indexed);
+      speechRefs.push(speechRefRecord);
     }
   }
   const built: CachedCatalogSearchIndex = {
@@ -1555,7 +1568,9 @@ async function readCachedCatalogSearchIndex(directory: string): Promise<CachedCa
     ctimeNs: afterStat.ctimeNs,
     all,
     byKind,
+    imageRefEntries,
     imageRefs,
+    speechRefEntries,
     speechRefs,
   };
   catalogSearchIndexCache.delete(key);
@@ -1613,13 +1628,23 @@ export async function queryAssetLibraryCatalog(
   }
 
   const pageSize = hasExplicitPageSize ? options.pageSize! : 32;
-  const pool = options.kind !== undefined ? (index.byKind.get(options.kind) ?? []) : index.all;
+  const pool: readonly IndexedCatalogSearchEntry[] =
+    mode === 'speech-ref'
+      ? options.kind !== undefined && options.kind !== 'audio'
+        ? []
+        : index.speechRefEntries
+      : mode === 'image-ref'
+        ? options.kind !== undefined && options.kind !== 'image'
+          ? []
+          : index.imageRefEntries
+        : options.kind !== undefined
+          ? (index.byKind.get(options.kind) ?? [])
+          : index.all;
 
   const project = (entry: IndexedCatalogSearchEntry): unknown => {
     if (mode === 'agent') return entry.agentRecord;
-    if (mode === 'image-ref') {
-      return { id: entry.raw['id'], displayName: entry.raw['displayName'] };
-    }
+    if (mode === 'image-ref') return entry.imageRefRecord;
+    if (mode === 'speech-ref') return entry.speechRefRecord;
     return entry.raw;
   };
 
@@ -1721,6 +1746,15 @@ function extract3dIndexCount(index: unknown): number {
   return 0;
 }
 
+function setCachedModels3dCount(cacheKey: string, entry: CachedModels3dCount): void {
+  models3dCountCache.delete(cacheKey);
+  if (models3dCountCache.size >= MAX_CATALOG_INDEX_CACHE_ENTRIES) {
+    const oldest = models3dCountCache.keys().next().value;
+    if (oldest !== undefined) models3dCountCache.delete(oldest);
+  }
+  models3dCountCache.set(cacheKey, entry);
+}
+
 /**
  * Stat-cached 3D model count for `get-catalog` metadata.
  * Reads `3d-index.json` without pinning the full 13+ MiB parsed object tree in
@@ -1761,7 +1795,7 @@ export async function readAssetLibrary3dIndexCount(directory: string): Promise<n
   );
   if (parsedCached !== undefined && sameCatalogStat(parsedCached, beforeStat)) {
     const count = extract3dIndexCount(parsedCached.value);
-    models3dCountCache.set(cacheKey, {
+    setCachedModels3dCount(cacheKey, {
       dev: beforeStat.dev,
       ino: beforeStat.ino,
       size: beforeStat.size,
@@ -1790,12 +1824,7 @@ export async function readAssetLibrary3dIndexCount(directory: string): Promise<n
       !afterStat.isSymbolicLink() &&
       sameCatalogStat(beforeStat, afterStat)
     ) {
-      models3dCountCache.delete(cacheKey);
-      if (models3dCountCache.size >= MAX_CATALOG_INDEX_CACHE_ENTRIES) {
-        const oldest = models3dCountCache.keys().next().value;
-        if (oldest !== undefined) models3dCountCache.delete(oldest);
-      }
-      models3dCountCache.set(cacheKey, {
+      setCachedModels3dCount(cacheKey, {
         dev: afterStat.dev,
         ino: afterStat.ino,
         size: afterStat.size,
@@ -1835,7 +1864,7 @@ export async function readAssetLibrary3dIndex(directory: string): Promise<unknow
     const canonicalRoot = await realpath(directory);
     const currentStat = await lstat(indexPath, { bigint: true });
     if (currentStat.isFile() && !currentStat.isSymbolicLink()) {
-      models3dCountCache.set(normalizeRootKey(canonicalRoot), {
+      setCachedModels3dCount(normalizeRootKey(canonicalRoot), {
         dev: currentStat.dev,
         ino: currentStat.ino,
         size: currentStat.size,

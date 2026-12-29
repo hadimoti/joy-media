@@ -1070,7 +1070,7 @@ export async function queryDesktopAssetLibrary(
   }
   const catalog = await getDesktopAssetLibraryCatalog(options.directory);
   const rawAssets = Array.isArray(catalog.assets) ? catalog.assets : [];
-  const filtered =
+  const kindFiltered =
     options.kind === undefined
       ? rawAssets
       : rawAssets.filter(
@@ -1080,6 +1080,67 @@ export async function queryDesktopAssetLibrary(
             !Array.isArray(candidate) &&
             (candidate as Record<string, unknown>)['kind'] === options.kind,
         );
+  const rawQuery = options.query?.trim();
+  const queryTokens =
+    rawQuery === undefined || rawQuery.length === 0
+      ? []
+      : rawQuery
+          .normalize('NFC')
+          .toLowerCase()
+          .replace(/[^a-z0-9\u0600-\u06ff-]+/gi, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter((token) => token.length > 0);
+  let filtered = kindFiltered;
+  if (queryTokens.length > 0) {
+    const scored = kindFiltered
+      .map((candidate, index) => {
+        const rec =
+          candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)
+            ? (candidate as Record<string, unknown>)
+            : undefined;
+        const displayName =
+          typeof rec?.['displayName'] === 'string'
+            ? rec['displayName'].normalize('NFC').toLowerCase()
+            : '';
+        const kind = typeof rec?.['kind'] === 'string' ? rec['kind'].toLowerCase() : '';
+        const descriptor =
+          rec?.['descriptor'] !== null &&
+          typeof rec?.['descriptor'] === 'object' &&
+          !Array.isArray(rec?.['descriptor'])
+            ? (rec['descriptor'] as Record<string, unknown>)
+            : undefined;
+        const mime =
+          typeof descriptor?.['mimeType'] === 'string' ? descriptor['mimeType'].toLowerCase() : '';
+        const tags = Array.isArray(rec?.['tags'])
+          ? rec['tags']
+              .filter((tag): tag is string => typeof tag === 'string')
+              .map((tag) => tag.normalize('NFC').toLowerCase())
+          : [];
+        const tagsJoined = tags.join(' ');
+        const haystack = `${displayName} ${kind} ${tagsJoined} ${mime}`;
+        let matchedTokens = 0;
+        let score = 0;
+        for (const token of queryTokens) {
+          if (!haystack.includes(token)) continue;
+          matchedTokens += 1;
+          if (tags.some((tag) => tag === token || tag === `category-${token}`)) score += 45;
+          else if (tagsJoined.includes(token)) score += 25;
+          if (displayName.startsWith(token)) score += 35;
+          else if (displayName.includes(token)) score += 22;
+          if (kind === token) score += 20;
+          if (mime.includes(token)) score += 6;
+        }
+        return { candidate, index, matchedTokens, score };
+      })
+      .filter((entry) => entry.matchedTokens > 0);
+    const strict = scored.filter((entry) => entry.matchedTokens === queryTokens.length);
+    const pool = strict.length > 0 ? strict : scored;
+    pool.sort(
+      (a, b) => b.matchedTokens - a.matchedTokens || b.score - a.score || a.index - b.index,
+    );
+    filtered = pool.map((entry) => entry.candidate);
+  }
   const cursor =
     typeof options.cursor === 'number' && Number.isSafeInteger(options.cursor) && options.cursor > 0
       ? options.cursor

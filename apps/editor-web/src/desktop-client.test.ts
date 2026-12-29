@@ -443,10 +443,11 @@ describe('asset library helpers', () => {
     const invokeFallback = vi.fn().mockResolvedValue({
       version: 1,
       libraryWitness: 'w-fb',
-      counts: { total: 2, audio: 1, image: 1 },
+      counts: { total: 3, audio: 2, image: 1 },
       assets: [
         { id: 'img-1', kind: 'image', displayName: 'Pic.png' },
-        { id: 'aud-1', kind: 'audio', displayName: 'Clip.wav' },
+        { id: 'aud-1', kind: 'audio', displayName: 'Clip.wav', tags: ['speech'] },
+        { id: 'aud-2', kind: 'audio', displayName: 'Laser Whoosh.wav', tags: ['sfx', 'whoosh'] },
       ],
     });
     window.joyDesktop = {
@@ -455,7 +456,19 @@ describe('asset library helpers', () => {
     };
     expect(hasDesktopAssetLibraryQueryBridge()).toBe(false);
     await expect(queryDesktopAssetLibrary({ kind: 'audio', mode: 'speech-ref' })).resolves.toEqual({
-      items: [{ id: 'aud-1', kind: 'audio', displayName: 'Clip.wav' }],
+      items: [
+        { id: 'aud-1', kind: 'audio', displayName: 'Clip.wav', tags: ['speech'] },
+        { id: 'aud-2', kind: 'audio', displayName: 'Laser Whoosh.wav', tags: ['sfx', 'whoosh'] },
+      ],
+      total: 2,
+      libraryWitness: 'w-fb',
+    });
+    await expect(
+      queryDesktopAssetLibrary({ kind: 'audio', query: 'whoosh sfx', pageSize: 8 }),
+    ).resolves.toEqual({
+      items: [
+        { id: 'aud-2', kind: 'audio', displayName: 'Laser Whoosh.wav', tags: ['sfx', 'whoosh'] },
+      ],
       total: 1,
       libraryWitness: 'w-fb',
     });

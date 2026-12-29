@@ -152,6 +152,17 @@ describe('asset-library single-entry & query IPC + caches (H-D2, H-D3, H-D4)', (
           tags: ['category-sfx', 'whoosh'],
           descriptor: { mimeType: 'audio/mpeg', durationUs: 2_000_000 },
         },
+        // Non-placeable image (missing sha256 match) must be excluded from image-ref even with query.
+        {
+          id: `joylib-${'9'.repeat(64)}`,
+          kind: 'image',
+          displayName: 'Hero Broken Image.png',
+          sha256: 'mismatch',
+          bytes: 2048,
+          createdAt: 410,
+          relativePath: `images/joylib-${'9'.repeat(64)}`,
+          descriptor: { mimeType: 'image/png' },
+        },
       ],
     };
   }
@@ -257,7 +268,8 @@ describe('asset-library single-entry & query IPC + caches (H-D2, H-D3, H-D4)', (
         expect(items.map((item) => item['id'])).toEqual([persianId]);
       }
 
-      // Speech-ref mode: returns only unique-ID WAV <= 32 MiB (excludes dupId and mp3).
+      // Speech-ref mode: returns only unique-ID WAV <= 32 MiB (excludes dupId and mp3),
+      // both with and without non-empty query.
       const speechRes = await handlers['desktop.asset-library.query']({
         kind: 'audio',
         mode: 'speech-ref',
@@ -268,7 +280,40 @@ describe('asset-library single-entry & query IPC + caches (H-D2, H-D3, H-D4)', (
         expect(items.map((item) => item['id'])).toEqual([wavId]);
       }
 
-      // Image-ref mode: returns only placeable visible images with { id, displayName }.
+      const speechQueried = await handlers['desktop.asset-library.query']({
+        kind: 'audio',
+        mode: 'speech-ref',
+        query: 'whoosh',
+      });
+      expect(speechQueried.ok).toBe(true);
+      if (speechQueried.ok) {
+        const items = (speechQueried.data as { items: Array<Record<string, unknown>> }).items;
+        // Must exclude persianId (mp3) and project validated speech-ref shape (no tags/createdAt).
+        expect(items).toEqual([
+          {
+            id: wavId,
+            kind: 'audio',
+            displayName: 'Cyberpunk Whoosh Hit.wav',
+            sha256: wavSha,
+            bytes: 8192,
+            relativePath: `audio/${wavId}`,
+            descriptor: { mimeType: 'audio/wav' },
+          },
+        ]);
+      }
+
+      const speechDupQueried = await handlers['desktop.asset-library.query']({
+        kind: 'audio',
+        mode: 'speech-ref',
+        query: 'duplicate',
+      });
+      expect(speechDupQueried.ok).toBe(true);
+      if (speechDupQueried.ok) {
+        expect((speechDupQueried.data as { items: unknown[] }).items).toEqual([]);
+      }
+
+      // Image-ref mode: returns only placeable visible images with { id, displayName },
+      // both with and without non-empty query (rejecting broken sha256 image).
       const imageRes = await handlers['desktop.asset-library.query']({
         kind: 'image',
         mode: 'image-ref',
@@ -276,6 +321,17 @@ describe('asset-library single-entry & query IPC + caches (H-D2, H-D3, H-D4)', (
       expect(imageRes.ok).toBe(true);
       if (imageRes.ok) {
         const items = (imageRes.data as { items: Array<Record<string, unknown>> }).items;
+        expect(items).toEqual([{ id: imgId, displayName: 'Hero Poster.png' }]);
+      }
+
+      const imageQueried = await handlers['desktop.asset-library.query']({
+        kind: 'image',
+        mode: 'image-ref',
+        query: 'hero',
+      });
+      expect(imageQueried.ok).toBe(true);
+      if (imageQueried.ok) {
+        const items = (imageQueried.data as { items: Array<Record<string, unknown>> }).items;
         expect(items).toEqual([{ id: imgId, displayName: 'Hero Poster.png' }]);
       }
 
