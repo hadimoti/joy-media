@@ -8,7 +8,10 @@
   },
   "scripts": {
     "build": "pnpm -r --if-present build",
+    "build:affected": "node tooling/fast-build/affected-build.mjs build",
+    "build:fast": "node tooling/fast-build/affected-build.mjs build --all",
     "typecheck": "tsc -b",
+    "typecheck:affected": "node tooling/fast-build/affected-build.mjs typecheck",
     "test": "vitest run",
     "test:qa-live": "node --test tooling/qa/live/*.test.mjs",
     "test:monitor": "vitest run apps/editor-web/src/monitor apps/editor-web/src/preview-quality.test.ts",
