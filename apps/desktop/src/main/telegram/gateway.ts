@@ -809,7 +809,8 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
   function getVerifiedExportsForBinding(bindingId?: string): readonly VerifiedExportPathRef[] {
     pruneRecentVerifiedExports();
     const live = recovery.getLiveBinding();
-    const effectiveBinding = bindingId !== undefined && live?.bindingId === bindingId ? live : live;
+    const effectiveBinding =
+      bindingId !== undefined && live?.bindingId !== bindingId ? undefined : live;
     if (effectiveBinding === undefined) return [];
     const grant = options.stateStore.getActiveGrantForCurrentPairing(
       options.profileId,

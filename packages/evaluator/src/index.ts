@@ -10,11 +10,17 @@ export { evaluateFrame } from './evaluate.js';
 export type {
   ActiveTimelineRenderItem,
   ActiveTimelineRenderPlan,
+  ActiveTimelineRenderPlanIndex,
   ActiveTimelineRenderPlanOptions,
   TimelineElementKind,
   UniversalTimelineItem,
 } from './active-timeline-render-plan.js';
-export { buildActiveTimelineRenderPlan, isVideoRenderItem } from './active-timeline-render-plan.js';
+export {
+  buildActiveTimelineRenderPlan,
+  createActiveTimelineRenderPlanIndex,
+  isVideoRenderItem,
+  queryActiveTimelineRenderPlan,
+} from './active-timeline-render-plan.js';
 export type {
   AnimationLocalTimeRange,
   PropertyAnimationTimeContext,

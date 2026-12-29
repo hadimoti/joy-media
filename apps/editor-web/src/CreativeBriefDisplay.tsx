@@ -69,7 +69,7 @@ function formatEvidence(
       parts.push(`elements: ${e.elementIds.join(', ')}`);
     }
     if (e.startUs !== undefined && e.endUs !== undefined) {
-      parts.push(`range: ${formatDuration(e.startUs)}–${formatDuration(e.startUs + e.endUs)}`);
+      parts.push(`range: ${formatDuration(e.startUs)}–${formatDuration(e.endUs)}`);
     }
     if (e.detail) {
       parts.push(e.detail);
@@ -88,7 +88,7 @@ function formatDuration(us: number): string {
   if (minutes > 0) {
     return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
   }
-  return `${seconds}" Event: ${remainingSeconds}"`;
+  return `${remainingSeconds}s`;
 }
 
 /**

@@ -235,44 +235,159 @@ export function decodePngBufferToRgba(png: Buffer): {
             : 0;
   if (channels === 0) throw new Error(`Unsupported PNG colorType=${colorType}`);
 
-  const raw = inflateSync(Buffer.concat(idatChunks));
+  const idatPayload = idatChunks.length === 1 ? idatChunks[0]! : Buffer.concat(idatChunks);
+  const raw = inflateSync(idatPayload);
   const bpp = channels;
   const stride = width * bpp;
   const recon = new Uint8Array(height * stride);
-
-  const paeth = (a: number, b: number, c: number): number => {
-    const p = a + b - c;
-    const pa = Math.abs(p - a);
-    const pb = Math.abs(p - b);
-    const pc = Math.abs(p - c);
-    if (pa <= pb && pa <= pc) return a;
-    return pb <= pc ? b : c;
-  };
+  const rawLen = raw.length;
 
   for (let y = 0; y < height; y++) {
     const srcRowStart = y * (stride + 1);
-    const filter = raw[srcRowStart] ?? 0;
+    const filter = srcRowStart < rawLen ? raw[srcRowStart]! : 0;
+    const srcDataStart = srcRowStart + 1;
     const dstRowStart = y * stride;
-    for (let x = 0; x < stride; x++) {
-      const byte = raw[srcRowStart + 1 + x] ?? 0;
-      const a = x >= bpp ? (recon[dstRowStart + x - bpp] ?? 0) : 0;
-      const b = y > 0 ? (recon[dstRowStart - stride + x] ?? 0) : 0;
-      const c = x >= bpp && y > 0 ? (recon[dstRowStart - stride + x - bpp] ?? 0) : 0;
-      let val: number;
-      if (filter === 0) val = byte;
-      else if (filter === 1) val = (byte + a) & 0xff;
-      else if (filter === 2) val = (byte + b) & 0xff;
-      else if (filter === 3) val = (byte + ((a + b) >> 1)) & 0xff;
-      else if (filter === 4) val = (byte + paeth(a, b, c)) & 0xff;
-      else throw new Error(`Unsupported PNG filter type ${filter}`);
-      recon[dstRowStart + x] = val;
+    const prevRowStart = dstRowStart - stride;
+    const rowLimit = srcDataStart + stride <= rawLen ? stride : Math.max(0, rawLen - srcDataStart);
+
+    switch (filter) {
+      case 0: {
+        // Filter None: direct scanline copy.
+        if (rowLimit > 0) {
+          recon.set(raw.subarray(srcDataStart, srcDataStart + rowLimit), dstRowStart);
+        }
+        break;
+      }
+      case 1: {
+        // Filter Sub: recon[x] = raw[x] + recon[x - bpp]
+        const firstEnd = bpp < rowLimit ? bpp : rowLimit;
+        for (let x = 0; x < firstEnd; x++) {
+          recon[dstRowStart + x] = raw[srcDataStart + x]!;
+        }
+        for (let x = bpp; x < rowLimit; x++) {
+          recon[dstRowStart + x] = (raw[srcDataStart + x]! + recon[dstRowStart + x - bpp]!) & 0xff;
+        }
+        for (let x = Math.max(bpp, rowLimit); x < stride; x++) {
+          recon[dstRowStart + x] = recon[dstRowStart + x - bpp]!;
+        }
+        break;
+      }
+      case 2: {
+        // Filter Up: recon[x] = raw[x] + prev[x] (row 0 has prev = 0)
+        if (y === 0) {
+          if (rowLimit > 0) {
+            recon.set(raw.subarray(srcDataStart, srcDataStart + rowLimit), dstRowStart);
+          }
+        } else {
+          for (let x = 0; x < rowLimit; x++) {
+            recon[dstRowStart + x] = (raw[srcDataStart + x]! + recon[prevRowStart + x]!) & 0xff;
+          }
+          for (let x = rowLimit; x < stride; x++) {
+            recon[dstRowStart + x] = recon[prevRowStart + x]!;
+          }
+        }
+        break;
+      }
+      case 3: {
+        // Filter Average: recon[x] = raw[x] + ((a + b) >> 1)
+        const firstEnd = bpp < rowLimit ? bpp : rowLimit;
+        if (y === 0) {
+          for (let x = 0; x < firstEnd; x++) {
+            recon[dstRowStart + x] = raw[srcDataStart + x]!;
+          }
+          for (let x = bpp; x < rowLimit; x++) {
+            recon[dstRowStart + x] =
+              (raw[srcDataStart + x]! + (recon[dstRowStart + x - bpp]! >> 1)) & 0xff;
+          }
+          for (let x = Math.max(bpp, rowLimit); x < stride; x++) {
+            recon[dstRowStart + x] = recon[dstRowStart + x - bpp]! >> 1;
+          }
+        } else {
+          for (let x = 0; x < firstEnd; x++) {
+            recon[dstRowStart + x] =
+              (raw[srcDataStart + x]! + (recon[prevRowStart + x]! >> 1)) & 0xff;
+          }
+          for (let x = firstEnd; x < bpp; x++) {
+            recon[dstRowStart + x] = recon[prevRowStart + x]! >> 1;
+          }
+          for (let x = bpp; x < rowLimit; x++) {
+            recon[dstRowStart + x] =
+              (raw[srcDataStart + x]! +
+                ((recon[dstRowStart + x - bpp]! + recon[prevRowStart + x]!) >> 1)) &
+              0xff;
+          }
+          for (let x = Math.max(bpp, rowLimit); x < stride; x++) {
+            recon[dstRowStart + x] =
+              ((recon[dstRowStart + x - bpp]! + recon[prevRowStart + x]!) >> 1) & 0xff;
+          }
+        }
+        break;
+      }
+      case 4: {
+        // Filter Paeth: inline predictor without per-byte helper calls or Math.abs.
+        const firstEnd = bpp < rowLimit ? bpp : rowLimit;
+        if (y === 0) {
+          // For y === 0, b = 0 and c = 0, so Paeth(a, 0, 0) === a.
+          for (let x = 0; x < firstEnd; x++) {
+            recon[dstRowStart + x] = raw[srcDataStart + x]!;
+          }
+          for (let x = bpp; x < rowLimit; x++) {
+            recon[dstRowStart + x] =
+              (raw[srcDataStart + x]! + recon[dstRowStart + x - bpp]!) & 0xff;
+          }
+          for (let x = Math.max(bpp, rowLimit); x < stride; x++) {
+            recon[dstRowStart + x] = recon[dstRowStart + x - bpp]!;
+          }
+        } else {
+          // For x < bpp, a = 0 and c = 0, so Paeth(0, b, 0) === b.
+          for (let x = 0; x < firstEnd; x++) {
+            recon[dstRowStart + x] = (raw[srcDataStart + x]! + recon[prevRowStart + x]!) & 0xff;
+          }
+          for (let x = firstEnd; x < bpp; x++) {
+            recon[dstRowStart + x] = recon[prevRowStart + x]!;
+          }
+          for (let x = bpp; x < rowLimit; x++) {
+            const a = recon[dstRowStart + x - bpp]!;
+            const b = recon[prevRowStart + x]!;
+            const c = recon[prevRowStart + x - bpp]!;
+            const p = a + b - c;
+            let pa = p - a;
+            if (pa < 0) pa = -pa;
+            let pb = p - b;
+            if (pb < 0) pb = -pb;
+            let pc = p - c;
+            if (pc < 0) pc = -pc;
+            const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            recon[dstRowStart + x] = (raw[srcDataStart + x]! + pr) & 0xff;
+          }
+          for (let x = Math.max(bpp, rowLimit); x < stride; x++) {
+            const a = recon[dstRowStart + x - bpp]!;
+            const b = recon[prevRowStart + x]!;
+            const c = recon[prevRowStart + x - bpp]!;
+            const p = a + b - c;
+            let pa = p - a;
+            if (pa < 0) pa = -pa;
+            let pb = p - b;
+            if (pb < 0) pb = -pb;
+            let pc = p - c;
+            if (pc < 0) pc = -pc;
+            recon[dstRowStart + x] = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+          }
+        }
+        break;
+      }
+      default:
+        throw new Error(`Unsupported PNG filter type ${filter}`);
     }
   }
 
-  const rgba = new Uint8Array(width * height * 4);
+  // Zero-copy fast path for 8-bit RGBA (colorType 6): recon is already the exact output buffer.
   if (colorType === 6) {
-    rgba.set(recon);
-  } else if (colorType === 2) {
+    return { width, height, rgba: recon };
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  if (colorType === 2) {
     for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
       rgba[j] = recon[i]!;
       rgba[j + 1] = recon[i + 1]!;
@@ -459,15 +574,18 @@ export class ParallelChromiumSceneDriver implements AsyncHeadlessSceneDriver {
 
   async #enforceWebGlBudget(): Promise<void> {
     let totalGl = 0;
-    const idle: PooledWorkerPage[] = [];
-    for (const entry of this.#pool) {
+    for (const entry of [...this.#pool]) {
       totalGl += await entry.filmPage.glContextCount();
-      if (!entry.busy) idle.push(entry);
     }
     if (totalGl < MAX_ACTIVE_WEBGL_CONTEXTS) return;
-    idle.sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    // Re-filter synchronously after awaiting glContextCount so a concurrent
+    // #acquirePage cannot lose a page it just marked busy.
+    const idle = this.#pool
+      .filter((entry) => !entry.busy)
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
     const victim = idle[0];
     if (victim) {
+      victim.busy = true;
       const idx = this.#pool.indexOf(victim);
       if (idx >= 0) this.#pool.splice(idx, 1);
       await victim.filmPage.close().catch(() => {});

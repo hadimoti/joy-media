@@ -93,7 +93,7 @@ export class PlaybackDiagnosticsSession {
     const mediaTimeUs = Math.round(metadata.mediaTime * 1_000_000);
     this.#driftsUs.push(Math.abs(mediaTimeUs - audioTimeUs));
     const callbackLatenessUs = Math.round(
-      observedAtMs * 1_000 - metadata.expectedDisplayTime * 1_000_000,
+      observedAtMs * 1_000 - metadata.expectedDisplayTime * 1_000,
     );
     this.#callbackLatenessUs = Math.max(this.#callbackLatenessUs, Math.max(0, callbackLatenessUs));
   }

@@ -256,6 +256,7 @@ export function TimelineClipAudioOverlay({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onPointerCancel}
         onKeyDown={onGainKeyDown}
         onBlur={() => {
           if (dragRef.current === null) commitPreview(previewRef.current);
@@ -276,6 +277,7 @@ export function TimelineClipAudioOverlay({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onPointerCancel}
         onKeyDown={onFadeKeyDown('fadeIn')}
         onBlur={() => {
           if (dragRef.current === null) commitPreview(previewRef.current);
@@ -294,6 +296,7 @@ export function TimelineClipAudioOverlay({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onPointerCancel}
         onKeyDown={onFadeKeyDown('fadeOut')}
         onBlur={() => {
           if (dragRef.current === null) commitPreview(previewRef.current);

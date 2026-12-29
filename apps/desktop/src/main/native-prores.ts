@@ -10,7 +10,7 @@ export const PRORES_FILE_LIMIT_BYTES = 32 * 1024 ** 3;
 export const PRORES_CLEANUP_UNCONFIRMED =
   'The native ProRes process cleanup could not be confirmed.';
 const PRORES_DISK_RESERVE_BYTES = 1024n ** 3n;
-const ALPHA_PRORES_PIX_FMTS = new Set(['yuva444p12le', 'yuva444p10le', 'ayuv64le']);
+export const ALPHA_PRORES_PIX_FMTS = new Set(['yuva444p12le', 'yuva444p10le', 'ayuv64le']);
 
 /** This is a free-space check, not a reservation against concurrent writers. */
 export function assertProresDiskHeadroom(directory: string, pendingBytes = 0): void {

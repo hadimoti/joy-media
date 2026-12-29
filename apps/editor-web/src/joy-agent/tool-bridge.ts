@@ -606,6 +606,18 @@ export interface JoyAgentHostToolBridgeOptions {
   /** Read-only catalog supplied by the trusted desktop host. */
   readonly readLibraryCatalog?: () => Promise<readonly JoyAgentLibraryEntry[]>;
   /**
+   * Optional bounded main-process query adapter so library discovery never clones
+   * the entire catalog across IPC when `desktop.asset-library.query` is available.
+   */
+  readonly queryLibraryCatalog?: (input: {
+    readonly query?: string;
+    readonly cursor: number;
+    readonly pageSize: number;
+  }) => Promise<{
+    readonly items: readonly JoyAgentLibraryEntry[];
+    readonly nextCursor?: number;
+  }>;
+  /**
    * The caller must use the canonical compiler and the session-owned prepared
    * change store. It returns display-safe opaque identities only.
    */
@@ -652,6 +664,10 @@ export interface JoyAgentLibraryEntry {
   readonly bytes: number;
   readonly createdAt: number;
   readonly tags?: readonly string[];
+  readonly mimeType?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly durationUs?: number;
   readonly descriptor?: {
     readonly mimeType?: string;
     readonly width?: number;
@@ -1897,54 +1913,105 @@ function scoreLibraryEntry(
   return { matchedTokens, score };
 }
 
+function projectSafeLibraryEntry(entry: JoyAgentLibraryEntry): {
+  readonly record: HostRpcJson;
+  readonly kind: string;
+  readonly displayName: string;
+  readonly mimeType?: string;
+  readonly tags: readonly string[];
+} {
+  const tags = sanitizeLibraryTags(entry.tags);
+  const mimeType =
+    typeof entry.mimeType === 'string'
+      ? entry.mimeType
+      : typeof entry.descriptor?.mimeType === 'string'
+        ? entry.descriptor.mimeType
+        : undefined;
+  const width =
+    typeof entry.width === 'number' && Number.isFinite(entry.width)
+      ? entry.width
+      : typeof entry.descriptor?.width === 'number' && Number.isFinite(entry.descriptor.width)
+        ? entry.descriptor.width
+        : undefined;
+  const height =
+    typeof entry.height === 'number' && Number.isFinite(entry.height)
+      ? entry.height
+      : typeof entry.descriptor?.height === 'number' && Number.isFinite(entry.descriptor.height)
+        ? entry.descriptor.height
+        : undefined;
+  const durationUs =
+    typeof entry.durationUs === 'number' && Number.isFinite(entry.durationUs)
+      ? entry.durationUs
+      : typeof entry.descriptor?.durationUs === 'number' &&
+          Number.isFinite(entry.descriptor.durationUs)
+        ? entry.descriptor.durationUs
+        : undefined;
+  return {
+    record: {
+      id: entry.id,
+      kind: entry.kind,
+      displayName: entry.displayName,
+      bytes: entry.bytes,
+      createdAt: entry.createdAt,
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(mimeType !== undefined ? { mimeType } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(durationUs !== undefined ? { durationUs } : {}),
+    },
+    kind: entry.kind,
+    displayName: entry.displayName,
+    ...(mimeType === undefined ? {} : { mimeType }),
+    tags,
+  };
+}
+
 async function pageForLibrary(
   context: JoyAgentPagedContext,
   input: ReturnType<typeof parseContextReadArgs>,
   readLibraryCatalog: JoyAgentHostToolBridgeOptions['readLibraryCatalog'],
+  queryLibraryCatalog?: JoyAgentHostToolBridgeOptions['queryLibraryCatalog'],
 ): Promise<HostRpcJson> {
   const projectId = context.snapshot.projectId;
   const revision = context.snapshot.revision;
+  if (queryLibraryCatalog !== undefined) {
+    try {
+      const queried = await queryLibraryCatalog({
+        ...(input.query === undefined ? {} : { query: input.query }),
+        cursor: input.cursor,
+        pageSize: input.pageSize,
+      });
+      const items = queried.items
+        .slice(0, input.pageSize)
+        .map(
+          (entry) =>
+            JSON.parse(JSON.stringify(projectSafeLibraryEntry(entry).record)) as HostRpcJson,
+        );
+      return {
+        projectId,
+        revision,
+        domain: 'library',
+        items,
+        ...(typeof queried.nextCursor === 'number' ? { nextCursor: queried.nextCursor } : {}),
+      };
+    } catch {
+      if (readLibraryCatalog === undefined) {
+        return { projectId, revision, domain: 'library', items: [], unavailable: true };
+      }
+    }
+  }
   if (readLibraryCatalog === undefined)
     return { projectId, revision, domain: 'library', items: [], unavailable: true };
   try {
     const entries = await readLibraryCatalog();
-    const mapped = entries.map((entry) => {
-      const tags = sanitizeLibraryTags(entry.tags);
-      const mimeType =
-        typeof entry.descriptor?.mimeType === 'string' ? entry.descriptor.mimeType : undefined;
-      return {
-        record: {
-          id: entry.id,
-          kind: entry.kind,
-          displayName: entry.displayName,
-          bytes: entry.bytes,
-          createdAt: entry.createdAt,
-          ...(tags.length > 0 ? { tags } : {}),
-          ...(mimeType !== undefined ? { mimeType } : {}),
-          ...(typeof entry.descriptor?.width === 'number' && Number.isFinite(entry.descriptor.width)
-            ? { width: entry.descriptor.width }
-            : {}),
-          ...(typeof entry.descriptor?.height === 'number' &&
-          Number.isFinite(entry.descriptor.height)
-            ? { height: entry.descriptor.height }
-            : {}),
-          ...(typeof entry.descriptor?.durationUs === 'number' &&
-          Number.isFinite(entry.descriptor.durationUs)
-            ? { durationUs: entry.descriptor.durationUs }
-            : {}),
-        },
-        kind: entry.kind,
-        displayName: entry.displayName,
-        ...(mimeType === undefined ? {} : { mimeType }),
-        tags,
-      };
-    });
+    const mapped = entries.map(projectSafeLibraryEntry);
 
     let records: readonly HostRpcJson[];
     const tokens =
       input.query === undefined
         ? []
         : input.query
+            .normalize('NFC')
             .toLowerCase()
             .replace(/[^a-z0-9\u0600-\u06ff-]+/gi, ' ')
             .trim()
@@ -2499,7 +2566,12 @@ export function createJoyAgentHostRpcMethods(
     execute: async (input, context) => {
       context.signal.throwIfAborted();
       if (input.domain === 'library')
-        return pageForLibrary(options.context, input, options.readLibraryCatalog);
+        return pageForLibrary(
+          options.context,
+          input,
+          options.readLibraryCatalog,
+          options.queryLibraryCatalog,
+        );
       return pageForContext(options.context, input, options.prepareProposal !== undefined);
     },
     parseResult: parseContextPageResult,
@@ -2834,6 +2906,7 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
   stock?: JoyAgentHostToolBridgeOptions['stock'],
   onPlanSteps?: JoyAgentHostToolBridgeOptions['onPlanSteps'],
   localVisual?: JoyAgentHostToolBridgeOptions['localVisual'],
+  queryLibraryCatalog?: JoyAgentHostToolBridgeOptions['queryLibraryCatalog'],
 ): HostRpcMethods {
   return createJoyAgentHostRpcMethods({
     context: createJoyAgentPagedContext(input),
@@ -2841,6 +2914,7 @@ export function createJoyAgentHostRpcMethodsForSnapshot(
     ...(observation === undefined ? {} : { observation }),
     ...(onObservationCompleted === undefined ? {} : { onObservationCompleted }),
     ...(readLibraryCatalog === undefined ? {} : { readLibraryCatalog }),
+    ...(queryLibraryCatalog === undefined ? {} : { queryLibraryCatalog }),
     ...(qc === undefined ? {} : { qc }),
     ...(generation === undefined ? {} : { generation }),
     ...(stock === undefined ? {} : { stock }),

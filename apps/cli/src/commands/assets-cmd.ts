@@ -1,5 +1,13 @@
 /* global console, process */
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -18,7 +26,31 @@ interface AssetEntry {
 }
 
 interface AssetCatalog {
-  assets: AssetEntry[];
+  assets: unknown[];
+}
+
+interface CatalogStatIdentity {
+  readonly dev: string;
+  readonly ino: string;
+  readonly size: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+}
+
+interface ReadCatalogResult {
+  readonly catalog: AssetCatalog | undefined;
+  readonly stat: CatalogStatIdentity | null;
+}
+
+function hasNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeSearchText(value: string): string {
+  return (hasNonAscii(value) ? value.normalize('NFC') : value).toLowerCase();
 }
 
 export function resolveAssetLibraryDirectory(override?: string, homeDirectory = homedir()): string {
@@ -35,18 +67,21 @@ export function createAssetLibraryFileCheck(
   libraryDirectory: string,
 ): (assetId: string) => boolean {
   let entries: ReadonlyMap<string, AssetEntry> | undefined;
+  const verifyPath = createLibraryPathVerifier(libraryDirectory);
   const loadEntries = (): ReadonlyMap<string, AssetEntry> => {
-    const catalog = readCatalog(libraryDirectory);
-    return new Map(
-      (catalog?.assets ?? []).filter(isAssetEntry).map((entry) => [entry.id, entry] as const),
-    );
+    const { catalog } = readCatalogWithStat(libraryDirectory);
+    const map = new Map<string, AssetEntry>();
+    for (const candidate of catalog?.assets ?? []) {
+      if (isAssetEntry(candidate)) map.set(candidate.id, candidate);
+    }
+    return map;
   };
   return (assetId) => {
     entries ??= loadEntries();
     const entry = entries.get(assetId);
     if (entry === undefined) return false;
     try {
-      return existsSync(getAbsoluteAssetPath(libraryDirectory, entry));
+      return existsSync(verifyPath(entry));
     } catch {
       return false;
     }
@@ -60,16 +95,37 @@ function reportError(code: string, message: string, json: boolean): void {
   } else console.error(message);
 }
 
-function readCatalog(libraryDirectory: string): AssetCatalog | undefined {
+function readCatalogWithStat(libraryDirectory: string): ReadCatalogResult {
   const catalogPath = join(libraryDirectory, 'catalog.json');
+  let statIdentity: CatalogStatIdentity;
   let contents: string;
+  let fd: number | undefined;
   try {
-    contents = readFileSync(catalogPath, 'utf8');
+    fd = openSync(catalogPath, 'r');
+    const st = fstatSync(fd, { bigint: true });
+    statIdentity = {
+      dev: st.dev.toString(),
+      ino: st.ino.toString(),
+      size: st.size.toString(),
+      mtimeNs: st.mtimeNs.toString(),
+      ctimeNs: st.ctimeNs.toString(),
+    };
+    contents = readFileSync(fd, 'utf8');
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return { catalog: undefined, stat: null };
+    }
     throw new Error(
       `Cannot read asset catalog: ${error instanceof Error ? error.message : String(error)}`,
     );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore close error */
+      }
+    }
   }
 
   let catalog: unknown;
@@ -86,7 +142,7 @@ function readCatalog(libraryDirectory: string): AssetCatalog | undefined {
   ) {
     throw new Error('Asset catalog must contain an assets array.');
   }
-  return catalog as AssetCatalog;
+  return { catalog: catalog as AssetCatalog, stat: statIdentity };
 }
 
 function lexists(path: string): boolean {
@@ -105,73 +161,172 @@ function lexists(path: string): boolean {
   }
 }
 
-function getAbsoluteAssetPath(libraryDirectory: string, entry: AssetEntry): string {
+type CachedParentDirCheck =
+  { readonly ok: true; readonly inside: boolean } | { readonly ok: false; readonly error: unknown };
+
+/**
+ * Creates a per-command path-confinement verifier that hoists `realpathSync(libraryDirectory)`
+ * and caches canonical parent-directory containment checks across entries while preserving
+ * strict symlink, dangling-link, and traversal rejection on every checked asset.
+ */
+function createLibraryPathVerifier(libraryDirectory: string): {
+  (entry: AssetEntry): string;
+  readonly getRealLibraryPath: () => string | undefined;
+} {
   const libraryPath = resolve(libraryDirectory);
-  const absolutePath = resolve(libraryPath, entry.relativePath);
-  const fromLibrary = relative(libraryPath, absolutePath);
-  if (
-    !entry.relativePath ||
-    isAbsolute(entry.relativePath) ||
-    fromLibrary === '..' ||
-    fromLibrary.startsWith(`..${sep}`) ||
-    isAbsolute(fromLibrary)
-  ) {
-    throw new Error(`Asset ${entry.id} has a relativePath that escapes the asset library.`);
-  }
-  const escapeMessage = `Asset ${entry.id} has a relativePath that escapes the asset library.`;
-  let realLibraryPath: string;
-  try {
-    realLibraryPath = realpathSync(libraryDirectory);
-  } catch (error) {
-    throw new Error(
-      `Cannot verify the path of asset ${entry.id}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  let realLibraryResolved = false;
+  let realLibraryPath: string | undefined;
+  let realLibraryError: unknown;
+  const parentDirCache = new Map<string, CachedParentDirCheck>();
 
-  let existingPath = absolutePath;
-  while (true) {
-    let pathExists: boolean;
-    try {
-      pathExists = lexists(existingPath);
-    } catch (error) {
-      throw new Error(
-        `Cannot verify the path of asset ${entry.id}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    if (pathExists) break;
-    const parentPath = dirname(existingPath);
-    if (parentPath === existingPath) throw new Error(escapeMessage);
-    existingPath = parentPath;
-  }
-
-  let realExistingPath: string;
-  try {
-    realExistingPath = realpathSync(existingPath);
-  } catch (error) {
-    let isDanglingLink = false;
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+  const ensureRealLibraryPath = ():
+    | { readonly ok: true; readonly value: string }
+    | { readonly ok: false; readonly error: unknown } => {
+    if (!realLibraryResolved) {
+      realLibraryResolved = true;
       try {
-        isDanglingLink = lstatSync(existingPath).isSymbolicLink();
-      } catch {
-        // The path changed while it was being checked.
+        realLibraryPath = realpathSync(libraryDirectory);
+      } catch (error) {
+        realLibraryError = error;
       }
     }
-    if (isDanglingLink) throw new Error(escapeMessage);
-    throw new Error(
-      `Cannot verify the path of asset ${entry.id}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+    if (realLibraryPath !== undefined) return { ok: true, value: realLibraryPath };
+    return { ok: false, error: realLibraryError };
+  };
 
-  const fromRealLibrary = relative(realLibraryPath, realExistingPath);
-  if (
-    fromRealLibrary === '..' ||
-    fromRealLibrary.startsWith(`..${sep}`) ||
-    isAbsolute(fromRealLibrary)
-  ) {
-    // Resolve links before containment checks so outside targets are refused.
-    throw new Error(`Asset ${entry.id} has a relativePath that escapes the asset library.`);
-  }
-  return absolutePath;
+  const verify = (entry: AssetEntry): string => {
+    const absolutePath = resolve(libraryPath, entry.relativePath);
+    const fromLibrary = relative(libraryPath, absolutePath);
+    const escapeMessage = `Asset ${entry.id} has a relativePath that escapes the asset library.`;
+    if (
+      !entry.relativePath ||
+      isAbsolute(entry.relativePath) ||
+      fromLibrary === '..' ||
+      fromLibrary.startsWith(`..${sep}`) ||
+      isAbsolute(fromLibrary)
+    ) {
+      throw new Error(escapeMessage);
+    }
+
+    const rootReal = ensureRealLibraryPath();
+    if (!rootReal.ok) {
+      throw new Error(
+        `Cannot verify the path of asset ${entry.id}: ${
+          rootReal.error instanceof Error ? rootReal.error.message : String(rootReal.error)
+        }`,
+      );
+    }
+    const verifiedRootReal = rootReal.value;
+
+    // Fast path for existing non-symlink files: verify parent directory realpath once per directory.
+    let leafStat: ReturnType<typeof lstatSync> | undefined;
+    let leafMissing = false;
+    try {
+      leafStat = lstatSync(absolutePath);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        ['ENOENT', 'ENOTDIR'].includes(String(error.code))
+      ) {
+        leafMissing = true;
+      } else {
+        throw new Error(
+          `Cannot verify the path of asset ${entry.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+
+    if (!leafMissing && leafStat !== undefined && !leafStat.isSymbolicLink()) {
+      const parentDir = dirname(absolutePath);
+      let cachedParent = parentDirCache.get(parentDir);
+      if (cachedParent === undefined) {
+        try {
+          const realParent = realpathSync(parentDir);
+          const fromRealLibrary = relative(verifiedRootReal, realParent);
+          const inside =
+            fromRealLibrary !== '..' &&
+            !fromRealLibrary.startsWith(`..${sep}`) &&
+            !isAbsolute(fromRealLibrary);
+          cachedParent = { ok: true, inside };
+        } catch (error) {
+          cachedParent = { ok: false, error };
+        }
+        parentDirCache.set(parentDir, cachedParent);
+      }
+      if (!cachedParent.ok) {
+        throw new Error(
+          `Cannot verify the path of asset ${entry.id}: ${
+            cachedParent.error instanceof Error
+              ? cachedParent.error.message
+              : String(cachedParent.error)
+          }`,
+        );
+      }
+      if (!cachedParent.inside) throw new Error(escapeMessage);
+      return absolutePath;
+    }
+
+    let existingPath = leafMissing ? dirname(absolutePath) : absolutePath;
+    if (leafMissing) {
+      while (true) {
+        let pathExists: boolean;
+        try {
+          pathExists = lexists(existingPath);
+        } catch (error) {
+          throw new Error(
+            `Cannot verify the path of asset ${entry.id}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        if (pathExists) break;
+        const parentPath = dirname(existingPath);
+        if (parentPath === existingPath) throw new Error(escapeMessage);
+        existingPath = parentPath;
+      }
+    }
+
+    let realExistingPath: string;
+    try {
+      realExistingPath = realpathSync(existingPath);
+    } catch (error) {
+      let isDanglingLink = false;
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        try {
+          isDanglingLink = lstatSync(existingPath).isSymbolicLink();
+        } catch {
+          // The path changed while it was being checked.
+        }
+      }
+      if (isDanglingLink) throw new Error(escapeMessage);
+      throw new Error(
+        `Cannot verify the path of asset ${entry.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    const fromRealLibrary = relative(verifiedRootReal, realExistingPath);
+    if (
+      fromRealLibrary === '..' ||
+      fromRealLibrary.startsWith(`..${sep}`) ||
+      isAbsolute(fromRealLibrary)
+    ) {
+      // Resolve links before containment checks so outside targets are refused.
+      throw new Error(escapeMessage);
+    }
+    return absolutePath;
+  };
+
+  return Object.assign(verify, {
+    getRealLibraryPath: () => {
+      const resolved = ensureRealLibraryPath();
+      return resolved.ok ? resolved.value : undefined;
+    },
+  });
 }
 
 function isAssetEntry(value: unknown): value is AssetEntry {
@@ -243,33 +398,19 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
     return 2;
   }
 
-  let catalog: AssetCatalog | undefined;
+  let catalogResult: ReadCatalogResult;
   try {
-    catalog = readCatalog(libraryDirectory);
+    catalogResult = readCatalogWithStat(libraryDirectory);
   } catch (error) {
     reportError('invalid_catalog', error instanceof Error ? error.message : String(error), json);
     return 1;
   }
 
-  const entries = (catalog?.assets ?? []).filter(isAssetEntry);
+  const rawAssets = catalogResult.catalog?.assets ?? [];
+  const verifyAssetPath = createLibraryPathVerifier(libraryDirectory);
+
   if (action === 'list') {
     const search = flags.search?.trim().normalize('NFC').toLowerCase();
-    const matches = entries.filter(
-      (entry) =>
-        (flags.kind === undefined || entry.kind === flags.kind) &&
-        (search === undefined ||
-          entry.id.normalize('NFC').toLowerCase().includes(search) ||
-          entry.displayName.normalize('NFC').toLowerCase().includes(search)),
-    );
-    const safeEntries: Array<{ entry: AssetEntry; absolutePath: string }> = [];
-    for (const entry of matches) {
-      try {
-        safeEntries.push({ entry, absolutePath: getAbsoluteAssetPath(libraryDirectory, entry) });
-      } catch (error) {
-        if (cliDiagnosticsEnabled())
-          console.error(error instanceof Error ? error.message : String(error));
-      }
-    }
     let start = 0;
     let pageSize = flags.limit ?? 100;
     const paged = flags.limit !== undefined || flags.cursor !== undefined;
@@ -278,13 +419,15 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
           .update(
             JSON.stringify({
               root: resolve(libraryDirectory),
-              kind: flags.kind,
-              search,
-              entries: safeEntries,
+              realRoot: verifyAssetPath.getRealLibraryPath() ?? null,
+              kind: flags.kind ?? null,
+              search: search ?? null,
+              catalogStat: catalogResult.stat,
             }),
           )
           .digest('hex')
       : '';
+
     if (flags.cursor !== undefined) {
       let cursor: unknown;
       try {
@@ -316,8 +459,7 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
       }
       if (
         cursor.fingerprint !== fingerprint ||
-        (flags.limit !== undefined && cursor.limit !== flags.limit) ||
-        cursor.offset >= safeEntries.length
+        (flags.limit !== undefined && cursor.limit !== flags.limit)
       ) {
         reportError('stale_cursor', 'The asset list changed. Start the listing again.', json);
         return 1;
@@ -325,10 +467,38 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
       start = cursor.offset;
       pageSize = cursor.limit;
     }
+
+    const neededValidEntries = paged ? start + pageSize + 1 : Number.POSITIVE_INFINITY;
+    const safeEntries: Array<{ entry: AssetEntry; absolutePath: string }> = [];
+    for (let i = 0; i < rawAssets.length; i += 1) {
+      const candidate = rawAssets[i];
+      if (!isAssetEntry(candidate)) continue;
+      if (flags.kind !== undefined && candidate.kind !== flags.kind) continue;
+      if (
+        search !== undefined &&
+        !normalizeSearchText(candidate.id).includes(search) &&
+        !normalizeSearchText(candidate.displayName).includes(search)
+      ) {
+        continue;
+      }
+      try {
+        safeEntries.push({ entry: candidate, absolutePath: verifyAssetPath(candidate) });
+        if (safeEntries.length >= neededValidEntries) break;
+      } catch (error) {
+        if (cliDiagnosticsEnabled())
+          console.error(error instanceof Error ? error.message : String(error));
+      }
+    }
+
+    if (flags.cursor !== undefined && start >= safeEntries.length) {
+      reportError('stale_cursor', 'The asset list changed. Start the listing again.', json);
+      return 1;
+    }
+
     const selected = paged ? safeEntries.slice(start, start + pageSize) : safeEntries;
     const nextOffset = start + selected.length;
     const nextCursor =
-      paged && nextOffset < safeEntries.length
+      paged && safeEntries.length > nextOffset
         ? Buffer.from(
             JSON.stringify({ version: 1, fingerprint, offset: nextOffset, limit: pageSize }),
           ).toString('base64url')
@@ -350,12 +520,19 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
     return 0;
   }
 
-  const entry = entries.find((candidate) => candidate.id === id);
+  let entry: AssetEntry | undefined;
+  for (let i = 0; i < rawAssets.length; i += 1) {
+    const candidate = rawAssets[i];
+    if (isAssetEntry(candidate) && candidate.id === id) {
+      entry = candidate;
+      break;
+    }
+  }
   if (!entry) return printUnknownId(id!, json);
 
   let absolutePath: string;
   try {
-    absolutePath = getAbsoluteAssetPath(libraryDirectory, entry);
+    absolutePath = verifyAssetPath(entry);
   } catch (error) {
     reportError('invalid_asset_path', error instanceof Error ? error.message : String(error), json);
     return 1;

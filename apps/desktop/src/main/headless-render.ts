@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
 import {
+  ALPHA_PRORES_PIX_FMTS,
   assertProresDiskHeadroom,
   encodeNativeProres,
   PRORES_CLEANUP_UNCONFIRMED,
@@ -26,7 +27,7 @@ import {
   readSync,
   statSync,
 } from 'node:fs';
-import { appendFile, open, readFile, writeFile } from 'node:fs/promises';
+import { open, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -45,6 +46,7 @@ import { absoluteAudioFrames, normalizeRational, rational } from '@joy-media/pro
 import { PACKAGED_RENDERER_ORIGIN, PACKAGED_RENDERER_SCHEME } from './window.js';
 import { localMediaResponse } from './local-media-response.js';
 import { assertHeadlessRenderOwner } from './headless-render-owner.js';
+import { HeadlessChunkFileWriter } from './headless-render-chunk-writer.js';
 import { connectWindowsRenderLifeline } from './windows-render-lifeline.js';
 import { printStoryboardHtmlToPdf } from './storyboard-print.js';
 import type { Socket } from 'node:net';
@@ -602,14 +604,16 @@ function checkedExistingVerification(value: unknown): Record<string, unknown> {
   return report;
 }
 
-function checkedExistingMovVerification(value: unknown): Record<string, unknown> {
+export function checkedExistingMovVerification(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object')
     throw new Error('The decoded ProRes MOV verification report is missing.');
   const report = value as Record<string, unknown>;
   const videoTracks = report.videoTracks;
   const audioTracks = report.audioTracks;
   const video = Array.isArray(videoTracks) ? videoTracks[0] : undefined;
-  const audio = Array.isArray(audioTracks) ? audioTracks[0] : undefined;
+  const audioTrackCount = report.audioTrackCount;
+  const hasAudio = audioTrackCount === 1;
+  const audio = hasAudio && Array.isArray(audioTracks) ? audioTracks[0] : undefined;
   if (
     report.container !== 'mov' ||
     !Number.isSafeInteger(report.durationUs) ||
@@ -619,16 +623,21 @@ function checkedExistingMovVerification(value: unknown): Record<string, unknown>
     (report.decodedVideoFrames as number) < 1 ||
     !Array.isArray(videoTracks) ||
     videoTracks.length !== 1 ||
-    report.audioTrackCount !== 1 ||
+    (audioTrackCount !== 0 && audioTrackCount !== 1) ||
     !Number.isSafeInteger(report.decodedAudioFrames) ||
-    (report.decodedAudioFrames as number) < 1 ||
-    !Array.isArray(audioTracks) ||
-    audioTracks.length !== 1 ||
+    (hasAudio
+      ? (report.decodedAudioFrames as number) < 1 ||
+        !Array.isArray(audioTracks) ||
+        audioTracks.length !== 1
+      : report.decodedAudioFrames !== 0 ||
+        !Array.isArray(audioTracks) ||
+        audioTracks.length !== 0) ||
     video === null ||
     typeof video !== 'object' ||
     video.codec !== 'prores' ||
     video.codecTag !== 'ap4h' ||
-    video.pixelFormat !== 'yuva444p12le' ||
+    typeof video.pixelFormat !== 'string' ||
+    !ALPHA_PRORES_PIX_FMTS.has(video.pixelFormat) ||
     video.alphaDecoded !== true ||
     video.decodedFrames !== report.decodedVideoFrames ||
     !Number.isSafeInteger(video.width) ||
@@ -638,12 +647,13 @@ function checkedExistingMovVerification(value: unknown): Record<string, unknown>
     typeof video.frameRate !== 'number' ||
     !Number.isFinite(video.frameRate) ||
     video.frameRate <= 0 ||
-    audio === null ||
-    typeof audio !== 'object' ||
-    audio.codec !== 'pcm_s24le' ||
-    audio.sampleRate !== 48000 ||
-    audio.channels !== 2 ||
-    audio.decodedFrames !== report.decodedAudioFrames
+    (hasAudio &&
+      (audio === null ||
+        typeof audio !== 'object' ||
+        audio.codec !== 'pcm_s24le' ||
+        audio.sampleRate !== 48000 ||
+        audio.channels !== 2 ||
+        audio.decodedFrames !== report.decodedAudioFrames))
   )
     throw new Error('The decoded ProRes MOV verification report is invalid.');
   return report;
@@ -725,6 +735,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     directory,
     request.kind === 'render' && request.preset === 'audio-bus' ? 'audio-bus.f32' : 'encoded.mp4',
   );
+  const outputWriter = new HeadlessChunkFileWriter();
+  const audioWriter = new HeadlessChunkFileWriter();
   const receiptPath = join(directory, 'result.json');
   let head: ReturnType<typeof readSavedProjectHead>;
   let renderFolder: ProjectFolderHandle | undefined;
@@ -767,6 +779,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       );
     if (folderOpening !== undefined) await folderOpening.catch(() => undefined);
     await Promise.allSettled(assetResponses.values());
+    const chunkCloseResults = await Promise.allSettled([outputWriter.close(), audioWriter.close()]);
+    if (chunkCloseResults.some((result) => result.status === 'rejected')) {
+      folderCleanupFailed = true;
+    }
     try {
       await renderFolder?.close();
     } catch {
@@ -1313,13 +1329,20 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         appending = true;
         try {
           const buffer = Buffer.from(bytes);
-          await appendFile(outputPath, buffer, { flag: outputBytes === 0 ? 'wx' : 'a' });
+          await outputWriter.append(outputPath, buffer, {
+            maxTotalBytes: proresPlan === undefined ? MAX_OUTPUT_BYTES : PRORES_FILE_LIMIT_BYTES,
+            maxChunkBytes: MAX_CHUNK_BYTES,
+            maxTotalBytesMessage:
+              proresPlan !== undefined
+                ? 'The ProRes PNG staging stream exceeded its 32 GiB limit.'
+                : 'The offscreen renderer returned an invalid output chunk.',
+            invalidChunkMessage: 'The offscreen renderer returned an invalid output chunk.',
+            ...(proresPlan !== undefined
+              ? { enospcMessage: 'The ProRes staging volume ran out of disk space.' }
+              : {}),
+          });
           hash.update(buffer);
           outputBytes += buffer.byteLength;
-        } catch (error) {
-          if (proresPlan !== undefined && (error as NodeJS.ErrnoException).code === 'ENOSPC')
-            throw new Error('The ProRes staging volume ran out of disk space.', { cause: error });
-          throw error;
         } finally {
           appending = false;
         }
@@ -1452,7 +1475,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         };
         outputPath = join(directory, 'frames.pngstream');
       });
-      ipcMain.handle('joy.headless-render.native-png-sequence.finish', (event) => {
+      ipcMain.handle('joy.headless-render.native-png-sequence.finish', async (event) => {
         trusted(event);
         if (
           request.kind !== 'render' ||
@@ -1463,6 +1486,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           outputBytes < 1
         )
           throw new Error('The native PNG sequence is incomplete.');
+        await outputWriter.close();
+        trusted(event);
         nativePngSequenceReady = true;
         return {
           container: 'png-sequence',
@@ -1493,14 +1518,15 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         checkProresSpace(bytes.byteLength);
         audioAppending = true;
         try {
-          await appendFile(join(directory, 'audio.f32'), Buffer.from(bytes), {
-            flag: nativeAudioBytes === 0 ? 'wx' : 'a',
+          await audioWriter.append(join(directory, 'audio.f32'), Buffer.from(bytes), {
+            maxTotalBytes: nativeInfo.frames * 8,
+            maxChunkBytes: MAX_CHUNK_BYTES,
+            invalidChunkMessage: 'Invalid native AAC audio chunk.',
+            ...(proresPlan !== undefined
+              ? { enospcMessage: 'The ProRes staging volume ran out of disk space.' }
+              : {}),
           });
           nativeAudioBytes += bytes.byteLength;
-        } catch (error) {
-          if (proresPlan !== undefined && (error as NodeJS.ErrnoException).code === 'ENOSPC')
-            throw new Error('The ProRes staging volume ran out of disk space.', { cause: error });
-          throw error;
         } finally {
           audioAppending = false;
         }
@@ -1519,6 +1545,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         )
           throw new Error('Native AAC inputs are incomplete.');
         nativeFinishing = true;
+        await Promise.all([outputWriter.close(), audioWriter.close()]);
+        if (completed) throw new Error('The render request is no longer active.');
         const video = outputPath;
         const final = join(directory, 'encoded.mp4');
         nativeController = new AbortController();
@@ -1625,6 +1653,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             appending
           )
             throw new Error('The Look audio PCM receipt is invalid.');
+          await outputWriter.close();
           void settle(
             {
               version: 1,
@@ -1652,6 +1681,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           return;
         }
         if (request.kind === 'sample-frame') {
+          await outputWriter.close();
+          trusted(event);
           const frame = checkedSampledFrame(verification, outputBytes, outputPath);
           if (head === undefined) throw new Error('The saved project disappeared during capture.');
           const root = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
@@ -1709,6 +1740,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           );
           const outputHash = hash.digest('hex');
           renderFinishing = true;
+          await Promise.all([outputWriter.close(), audioWriter.close()]);
           let current: ReturnType<typeof readSavedProjectHead>;
           if (renderFolder !== undefined) {
             const lifecycle = await withProjectFolderOperation(
@@ -1793,6 +1825,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             throw new Error('The decoded export frame rate differs from the saved composition.');
         }
         renderFinishing = true;
+        await Promise.all([outputWriter.close(), audioWriter.close()]);
         let current: ReturnType<typeof readSavedProjectHead>;
         if (renderFolder !== undefined) {
           const lifecycle = await withProjectFolderOperation(

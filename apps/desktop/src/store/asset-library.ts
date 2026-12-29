@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, lstatSync, readFileSync } from 'node:fs';
 import {
   copyFile,
   lstat,
@@ -20,6 +20,7 @@ import {
   createAssetCatalogLockToken,
 } from '@joy-media/project-persistence/desktop';
 import type { LocalAsset } from './local-assets.js';
+import { isVisibleLibraryAsset } from './asset-library-counts.js';
 
 export const ASSET_LIBRARY_ROOT_CHANGED =
   'The asset library folder changed. Refresh and try again.';
@@ -160,10 +161,86 @@ interface CachedParsedLibraryFile {
   readonly value: unknown;
 }
 
+export interface CatalogImageLookupEntry {
+  readonly relativePath: string;
+  readonly displayName?: string;
+}
+
+interface CachedCatalogImageLookup {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly imagesById: ReadonlyMap<string, CatalogImageLookupEntry>;
+}
+
+interface CachedModels3dCount {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly count: number;
+}
+
+interface IndexedCatalogSearchEntry {
+  readonly raw: Record<string, unknown>;
+  readonly agentRecord: Record<string, unknown>;
+  readonly imageRefRecord?: { readonly id: string; readonly displayName: string };
+  readonly speechRefRecord?: Record<string, unknown>;
+  readonly kind: string;
+  readonly nameLower: string;
+  readonly kindLower: string;
+  readonly mimeLower: string;
+  readonly tagsLower: readonly string[];
+  readonly tagsJoined: string;
+  readonly haystack: string;
+}
+
+interface CachedCatalogSearchIndex {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly all: readonly IndexedCatalogSearchEntry[];
+  readonly byKind: ReadonlyMap<string, readonly IndexedCatalogSearchEntry[]>;
+  readonly imageRefEntries: readonly IndexedCatalogSearchEntry[];
+  readonly imageRefs: readonly { readonly id: string; readonly displayName: string }[];
+  readonly speechRefEntries: readonly IndexedCatalogSearchEntry[];
+  readonly speechRefs: readonly Record<string, unknown>[];
+}
+
+export type AssetLibraryQueryMode = 'full' | 'agent' | 'image-ref' | 'speech-ref';
+
+export interface AssetLibraryQueryOptions {
+  readonly query?: string;
+  readonly kind?: 'audio' | 'image' | 'video';
+  readonly cursor?: number;
+  readonly pageSize?: number;
+  readonly mode?: AssetLibraryQueryMode;
+}
+
+export interface AssetLibraryQueryResult {
+  readonly items: readonly unknown[];
+  readonly total: number;
+  readonly nextCursor?: number;
+}
+
 const catalogIndexCache = new Map<string, CachedCatalogIndex>();
 const parsedLibraryFileCache = new Map<string, CachedParsedLibraryFile>();
+const catalogImageLookupCache = new Map<string, CachedCatalogImageLookup>();
+const catalogSearchIndexCache = new Map<string, CachedCatalogSearchIndex>();
+const models3dCountCache = new Map<string, CachedModels3dCount>();
 const MAX_CATALOG_INDEX_CACHE_ENTRIES = 16;
 const MAX_PARSED_LIBRARY_FILE_CACHE_ENTRIES = 8;
+const MAX_CATALOG_SEARCH_INDEX_CACHE_ENTRIES = 8;
+const MAX_CATALOG_FILE_BYTES = 64 * 1024 * 1024;
+const SAFE_LIBRARY_TAG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,47}$/;
+const MAX_LIBRARY_TAGS_PER_ENTRY = 24;
+const MAX_SPEECH_LIBRARY_REFERENCE_BYTES = 32 * 1024 * 1024;
+const SPEECH_WAV_MIME_PATTERN = /^audio\/(?:wav|x-wav|wave)$/iu;
 
 function parsedFileCacheKey(canonicalRoot: string, fileName: string): string {
   return `${normalizeRootKey(canonicalRoot)}\0${fileName}`;
@@ -173,10 +250,16 @@ function invalidateCatalogIndexCache(directory?: string): void {
   if (directory === undefined) {
     catalogIndexCache.clear();
     parsedLibraryFileCache.clear();
+    catalogImageLookupCache.clear();
+    catalogSearchIndexCache.clear();
+    models3dCountCache.clear();
     return;
   }
   const key = normalizeRootKey(directory);
   catalogIndexCache.delete(key);
+  catalogImageLookupCache.delete(key);
+  catalogSearchIndexCache.delete(key);
+  models3dCountCache.delete(key);
   const prefix = `${key}\0`;
   for (const cacheKey of parsedLibraryFileCache.keys()) {
     if (cacheKey.startsWith(prefix)) parsedLibraryFileCache.delete(cacheKey);
@@ -1191,6 +1274,571 @@ export async function readAssetLibraryCatalog(directory: string): Promise<unknow
   return readCachedLibraryJsonFile(directory, 'catalog.json', 'Invalid asset library catalog.');
 }
 
+/**
+ * Stat-validated synchronous lookup for a single non-internal image entry in `catalog.json`.
+ * Keeps a compact `Map<lowercasedId, { relativePath, displayName }>` per root so main-process
+ * opaque ref resolution never blocks the event loop re-reading and re-parsing 20+ MiB catalogs.
+ */
+export function lookupCatalogImageAssetSync(
+  directory: string,
+  assetId: string,
+): CatalogImageLookupEntry | undefined {
+  const normalizedId = assetId.trim().toLowerCase();
+  if (!LIBRARY_ENTRY_ID_PATTERN.test(normalizedId)) return undefined;
+  const catalogPath = path.join(directory, 'catalog.json');
+  const key = normalizeRootKey(directory);
+  let beforeStat: ReturnType<typeof lstatSync> & {
+    dev: bigint;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+  };
+  try {
+    beforeStat = lstatSync(catalogPath, { bigint: true });
+  } catch {
+    catalogImageLookupCache.delete(key);
+    return undefined;
+  }
+  if (
+    !beforeStat.isFile() ||
+    beforeStat.isSymbolicLink() ||
+    beforeStat.size > BigInt(MAX_CATALOG_FILE_BYTES)
+  ) {
+    catalogImageLookupCache.delete(key);
+    return undefined;
+  }
+  const cached = catalogImageLookupCache.get(key);
+  if (cached !== undefined && sameCatalogStat(cached, beforeStat)) {
+    return cached.imagesById.get(normalizedId);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(catalogPath, 'utf8')) as unknown;
+  } catch {
+    catalogImageLookupCache.delete(key);
+    return undefined;
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed['assets'])) {
+    catalogImageLookupCache.delete(key);
+    return undefined;
+  }
+  const imagesById = new Map<string, CatalogImageLookupEntry>();
+  for (const entry of parsed['assets']) {
+    if (!isRecord(entry) || entry['kind'] !== 'image' || entry['internal'] === true) continue;
+    const rawId = entry['id'];
+    if (typeof rawId !== 'string') continue;
+    const entryId = rawId.toLowerCase();
+    if (imagesById.has(entryId)) continue;
+    const relativePath =
+      typeof entry['relativePath'] === 'string' && entry['relativePath'].trim().length > 0
+        ? entry['relativePath'].trim()
+        : `images/${entryId}`;
+    const displayName =
+      typeof entry['displayName'] === 'string' && entry['displayName'].trim().length > 0
+        ? entry['displayName'].trim()
+        : undefined;
+    imagesById.set(
+      entryId,
+      displayName === undefined ? { relativePath } : { relativePath, displayName },
+    );
+  }
+  try {
+    const afterStat = lstatSync(catalogPath, { bigint: true });
+    if (
+      afterStat.isFile() &&
+      !afterStat.isSymbolicLink() &&
+      sameCatalogStat(beforeStat, afterStat)
+    ) {
+      catalogImageLookupCache.delete(key);
+      if (catalogImageLookupCache.size >= MAX_CATALOG_INDEX_CACHE_ENTRIES) {
+        const oldest = catalogImageLookupCache.keys().next().value;
+        if (oldest !== undefined) catalogImageLookupCache.delete(oldest);
+      }
+      catalogImageLookupCache.set(key, {
+        dev: afterStat.dev,
+        ino: afterStat.ino,
+        size: afterStat.size,
+        mtimeNs: afterStat.mtimeNs,
+        ctimeNs: afterStat.ctimeNs,
+        imagesById,
+      });
+    }
+  } catch {
+    /* skip caching if stat changed */
+  }
+  return imagesById.get(normalizedId);
+}
+
+/** O(1) stat-validated single-entry lookup backed by `readCachedCatalogIndex`. */
+export async function readAssetLibraryCatalogEntry(
+  directory: string,
+  assetId: string,
+): Promise<Record<string, unknown> | null> {
+  const index = await readCachedCatalogIndex(directory);
+  const matches = index.byId.get(assetId);
+  if (matches === undefined) return null;
+  for (const entry of matches) {
+    if (isVisibleLibraryAsset(entry)) return entry;
+  }
+  return null;
+}
+
+function sanitizeLibraryTagsForQuery(tags: unknown): readonly string[] {
+  if (!Array.isArray(tags)) return [];
+  const cleaned: string[] = [];
+  for (const tag of tags) {
+    if (typeof tag !== 'string') continue;
+    const trimmed = tag.trim();
+    if (!SAFE_LIBRARY_TAG_PATTERN.test(trimmed)) continue;
+    cleaned.push(trimmed);
+    if (cleaned.length >= MAX_LIBRARY_TAGS_PER_ENTRY) break;
+  }
+  return cleaned;
+}
+
+function isPlaceableImageRecord(entry: Record<string, unknown>): boolean {
+  const descriptor = entry['descriptor'];
+  if (!isRecord(descriptor)) return false;
+  const id = entry['id'];
+  const mimeType = descriptor['mimeType'];
+  return (
+    typeof id === 'string' &&
+    LIBRARY_ENTRY_ID_PATTERN.test(id) &&
+    entry['sha256'] === id.slice('joylib-'.length) &&
+    entry['kind'] === 'image' &&
+    typeof entry['displayName'] === 'string' &&
+    Number.isSafeInteger(entry['bytes']) &&
+    Number(entry['bytes']) > 0 &&
+    typeof mimeType === 'string' &&
+    mimeType.startsWith('image/')
+  );
+}
+
+function toSpeechReferenceRecord(
+  entry: Record<string, unknown>,
+  idCounts: ReadonlyMap<string, number>,
+): Record<string, unknown> | undefined {
+  const id = entry['id'];
+  const match = typeof id === 'string' ? /^joylib-([a-f0-9]{64})$/u.exec(id) : null;
+  const descriptor = isRecord(entry['descriptor']) ? entry['descriptor'] : undefined;
+  const mimeType = descriptor?.['mimeType'];
+  if (
+    match === null ||
+    idCounts.get(id as string) !== 1 ||
+    entry['internal'] === true ||
+    entry['kind'] !== 'audio' ||
+    typeof entry['displayName'] !== 'string' ||
+    entry['displayName'].length < 1 ||
+    entry['displayName'].length > 255 ||
+    /[/\\\p{C}]/u.test(entry['displayName']) ||
+    typeof entry['sha256'] !== 'string' ||
+    !SHA256_PATTERN.test(entry['sha256']) ||
+    entry['sha256'] !== match[1] ||
+    !Number.isSafeInteger(entry['bytes']) ||
+    typeof entry['bytes'] !== 'number' ||
+    entry['bytes'] < 1 ||
+    entry['bytes'] > MAX_SPEECH_LIBRARY_REFERENCE_BYTES ||
+    entry['relativePath'] !== `audio/${id}` ||
+    typeof mimeType !== 'string' ||
+    !SPEECH_WAV_MIME_PATTERN.test(mimeType)
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    kind: 'audio',
+    displayName: entry['displayName'],
+    sha256: entry['sha256'],
+    bytes: entry['bytes'],
+    relativePath: entry['relativePath'],
+    descriptor: { mimeType },
+  };
+}
+
+async function readCachedCatalogSearchIndex(directory: string): Promise<CachedCatalogSearchIndex> {
+  const catalogPath = path.join(directory, 'catalog.json');
+  const key = normalizeRootKey(directory);
+  const currentStat = await lstat(catalogPath, { bigint: true });
+  if (!currentStat.isFile() || currentStat.isSymbolicLink()) {
+    catalogSearchIndexCache.delete(key);
+    throw new Error('Invalid asset library catalog.');
+  }
+  const cached = catalogSearchIndexCache.get(key);
+  if (cached !== undefined && sameCatalogStat(cached, currentStat)) {
+    // Refresh insertion order for LRU.
+    catalogSearchIndexCache.delete(key);
+    catalogSearchIndexCache.set(key, cached);
+    return cached;
+  }
+  const parsed = (await readAssetLibraryCatalog(directory)) as { assets?: unknown };
+  if (!isRecord(parsed) || !Array.isArray(parsed['assets'])) {
+    throw new Error('Invalid library catalog.');
+  }
+  const afterStat = await lstat(catalogPath, { bigint: true });
+  if (!sameCatalogStat(currentStat, afterStat)) {
+    throw new Error('Invalid asset library catalog.');
+  }
+  const idCounts = new Map<string, number>();
+  for (const rawEntry of parsed['assets']) {
+    if (isRecord(rawEntry) && typeof rawEntry['id'] === 'string') {
+      idCounts.set(rawEntry['id'], (idCounts.get(rawEntry['id']) ?? 0) + 1);
+    }
+  }
+  const all: IndexedCatalogSearchEntry[] = [];
+  const byKind = new Map<string, IndexedCatalogSearchEntry[]>();
+  const imageRefEntries: IndexedCatalogSearchEntry[] = [];
+  const imageRefs: { readonly id: string; readonly displayName: string }[] = [];
+  const speechRefEntries: IndexedCatalogSearchEntry[] = [];
+  const speechRefs: Record<string, unknown>[] = [];
+  for (const rawEntry of parsed['assets']) {
+    if (!isRecord(rawEntry) || !isVisibleLibraryAsset(rawEntry)) continue;
+    const id = typeof rawEntry['id'] === 'string' ? rawEntry['id'] : '';
+    const kind = typeof rawEntry['kind'] === 'string' ? rawEntry['kind'] : '';
+    const displayName = typeof rawEntry['displayName'] === 'string' ? rawEntry['displayName'] : '';
+    const descriptor = isRecord(rawEntry['descriptor']) ? rawEntry['descriptor'] : undefined;
+    const mimeType =
+      typeof descriptor?.['mimeType'] === 'string' ? descriptor['mimeType'] : undefined;
+    const tags = sanitizeLibraryTagsForQuery(rawEntry['tags']);
+    const agentRecord: Record<string, unknown> = {
+      id,
+      kind,
+      displayName,
+      bytes: rawEntry['bytes'],
+      createdAt: rawEntry['createdAt'],
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(mimeType !== undefined ? { mimeType } : {}),
+      ...(typeof descriptor?.['width'] === 'number' && Number.isFinite(descriptor['width'])
+        ? { width: descriptor['width'] }
+        : {}),
+      ...(typeof descriptor?.['height'] === 'number' && Number.isFinite(descriptor['height'])
+        ? { height: descriptor['height'] }
+        : {}),
+      ...(typeof descriptor?.['durationUs'] === 'number' &&
+      Number.isFinite(descriptor['durationUs'])
+        ? { durationUs: descriptor['durationUs'] }
+        : {}),
+    };
+    const imageRefRecord = isPlaceableImageRecord(rawEntry)
+      ? { id: rawEntry['id'] as string, displayName }
+      : undefined;
+    const speechRefRecord = toSpeechReferenceRecord(rawEntry, idCounts);
+    const nameLower = displayName.normalize('NFC').toLowerCase();
+    const kindLower = kind.toLowerCase();
+    const mimeLower = (mimeType ?? '').toLowerCase();
+    const tagsLower = tags.map((tag) => tag.normalize('NFC').toLowerCase());
+    const tagsJoined = tagsLower.join(' ');
+    const haystack = `${nameLower} ${kindLower} ${tagsJoined} ${mimeLower}`;
+    const indexed: IndexedCatalogSearchEntry = {
+      raw: rawEntry,
+      agentRecord,
+      ...(imageRefRecord === undefined ? {} : { imageRefRecord }),
+      ...(speechRefRecord === undefined ? {} : { speechRefRecord }),
+      kind,
+      nameLower,
+      kindLower,
+      mimeLower,
+      tagsLower,
+      tagsJoined,
+      haystack,
+    };
+    all.push(indexed);
+    if (kind.length > 0) {
+      let bucket = byKind.get(kind);
+      if (bucket === undefined) {
+        bucket = [];
+        byKind.set(kind, bucket);
+      }
+      bucket.push(indexed);
+    }
+    if (imageRefRecord !== undefined) {
+      imageRefEntries.push(indexed);
+      imageRefs.push(imageRefRecord);
+    }
+    if (speechRefRecord !== undefined) {
+      speechRefEntries.push(indexed);
+      speechRefs.push(speechRefRecord);
+    }
+  }
+  const built: CachedCatalogSearchIndex = {
+    dev: afterStat.dev,
+    ino: afterStat.ino,
+    size: afterStat.size,
+    mtimeNs: afterStat.mtimeNs,
+    ctimeNs: afterStat.ctimeNs,
+    all,
+    byKind,
+    imageRefEntries,
+    imageRefs,
+    speechRefEntries,
+    speechRefs,
+  };
+  catalogSearchIndexCache.delete(key);
+  if (catalogSearchIndexCache.size >= MAX_CATALOG_SEARCH_INDEX_CACHE_ENTRIES) {
+    const oldest = catalogSearchIndexCache.keys().next().value;
+    if (oldest !== undefined) catalogSearchIndexCache.delete(oldest);
+  }
+  catalogSearchIndexCache.set(key, built);
+  return built;
+}
+
+/** Query and score catalog entries inside the main process using a stat-validated pre-normalized index. */
+export async function queryAssetLibraryCatalog(
+  directory: string,
+  options: AssetLibraryQueryOptions = {},
+): Promise<AssetLibraryQueryResult> {
+  const index = await readCachedCatalogSearchIndex(directory);
+  const mode: AssetLibraryQueryMode = options.mode ?? 'full';
+  const cursor =
+    typeof options.cursor === 'number' && Number.isSafeInteger(options.cursor) && options.cursor > 0
+      ? options.cursor
+      : 0;
+  const hasExplicitPageSize =
+    typeof options.pageSize === 'number' &&
+    Number.isSafeInteger(options.pageSize) &&
+    options.pageSize > 0;
+  const rawQuery = options.query?.trim();
+  const tokens =
+    rawQuery === undefined || rawQuery.length === 0
+      ? []
+      : rawQuery
+          .normalize('NFC')
+          .toLowerCase()
+          .replace(/[^a-z0-9\u0600-\u06ff-]+/gi, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter((token) => token.length > 0);
+
+  if (mode === 'speech-ref' && tokens.length === 0) {
+    const total = index.speechRefs.length;
+    const end = hasExplicitPageSize ? cursor + options.pageSize! : total;
+    const items =
+      cursor === 0 && end >= total ? index.speechRefs : index.speechRefs.slice(cursor, end);
+    const nextCursor = cursor + items.length;
+    return { items, total, ...(nextCursor < total ? { nextCursor } : {}) };
+  }
+
+  if (mode === 'image-ref' && tokens.length === 0) {
+    const total = index.imageRefs.length;
+    const end = hasExplicitPageSize ? cursor + options.pageSize! : total;
+    const items =
+      cursor === 0 && end >= total ? index.imageRefs : index.imageRefs.slice(cursor, end);
+    const nextCursor = cursor + items.length;
+    return { items, total, ...(nextCursor < total ? { nextCursor } : {}) };
+  }
+
+  const pageSize = hasExplicitPageSize ? options.pageSize! : 32;
+  const pool: readonly IndexedCatalogSearchEntry[] =
+    mode === 'speech-ref'
+      ? options.kind !== undefined && options.kind !== 'audio'
+        ? []
+        : index.speechRefEntries
+      : mode === 'image-ref'
+        ? options.kind !== undefined && options.kind !== 'image'
+          ? []
+          : index.imageRefEntries
+        : options.kind !== undefined
+          ? (index.byKind.get(options.kind) ?? [])
+          : index.all;
+
+  const project = (entry: IndexedCatalogSearchEntry): unknown => {
+    if (mode === 'agent') return entry.agentRecord;
+    if (mode === 'image-ref') return entry.imageRefRecord;
+    if (mode === 'speech-ref') return entry.speechRefRecord;
+    return entry.raw;
+  };
+
+  if (tokens.length === 0) {
+    const total = pool.length;
+    const sliced = pool.slice(cursor, cursor + pageSize).map(project);
+    const nextCursor = cursor + sliced.length;
+    return {
+      items: sliced,
+      total,
+      ...(nextCursor < total ? { nextCursor } : {}),
+    };
+  }
+
+  const scoreEntryForTokens = (
+    item: IndexedCatalogSearchEntry,
+    queryTokens: readonly string[],
+  ): { readonly matchedTokens: number; readonly score: number } => {
+    let matchedTokens = 0;
+    let score = 0;
+    for (let t = 0; t < queryTokens.length; t += 1) {
+      const token = queryTokens[t]!;
+      if (!item.haystack.includes(token)) continue;
+      matchedTokens += 1;
+      let exactTag = false;
+      for (let k = 0; k < item.tagsLower.length; k += 1) {
+        const tag = item.tagsLower[k]!;
+        if (tag === token || tag === `category-${token}`) {
+          exactTag = true;
+          break;
+        }
+      }
+      if (exactTag) score += 45;
+      else if (item.tagsJoined.includes(token)) score += 25;
+      if (item.nameLower.startsWith(token)) score += 35;
+      else if (item.nameLower.includes(token)) score += 22;
+      if (item.kindLower === token) score += 20;
+      if (item.mimeLower.includes(token)) score += 6;
+    }
+    return { matchedTokens, score };
+  };
+
+  // Fast strict-AND pass first: avoid scoring thousands of partial-match entries
+  // when at least one entry matches all query tokens.
+  const ranked: Array<{
+    readonly entry: IndexedCatalogSearchEntry;
+    readonly index: number;
+    readonly matchedTokens: number;
+    readonly score: number;
+  }> = [];
+  const tokenCount = tokens.length;
+  const firstToken = tokens[0]!;
+  for (let i = 0; i < pool.length; i += 1) {
+    const item = pool[i]!;
+    if (!item.haystack.includes(firstToken)) continue;
+    let allPresent = true;
+    for (let t = 1; t < tokenCount; t += 1) {
+      if (!item.haystack.includes(tokens[t]!)) {
+        allPresent = false;
+        break;
+      }
+    }
+    if (!allPresent) continue;
+    const { matchedTokens, score } = scoreEntryForTokens(item, tokens);
+    ranked.push({ entry: item, index: i, matchedTokens, score });
+  }
+
+  if (ranked.length === 0 && tokenCount > 1) {
+    // Relaxed OR fallback when strict AND has zero matches.
+    for (let i = 0; i < pool.length; i += 1) {
+      const item = pool[i]!;
+      const { matchedTokens, score } = scoreEntryForTokens(item, tokens);
+      if (matchedTokens > 0) {
+        ranked.push({ entry: item, index: i, matchedTokens, score });
+      }
+    }
+  }
+
+  ranked.sort(
+    (a, b) => b.matchedTokens - a.matchedTokens || b.score - a.score || a.index - b.index,
+  );
+  const total = ranked.length;
+  const items = ranked.slice(cursor, cursor + pageSize).map((item) => project(item.entry));
+  const nextCursor = cursor + items.length;
+  return {
+    items,
+    total,
+    ...(nextCursor < total ? { nextCursor } : {}),
+  };
+}
+
+function extract3dIndexCount(index: unknown): number {
+  if (isRecord(index)) {
+    if (Array.isArray(index['models'])) return index['models'].length;
+    if (typeof index['total'] === 'number' && Number.isFinite(index['total'])) {
+      return Math.max(0, Math.floor(index['total']));
+    }
+  }
+  return 0;
+}
+
+function setCachedModels3dCount(cacheKey: string, entry: CachedModels3dCount): void {
+  models3dCountCache.delete(cacheKey);
+  if (models3dCountCache.size >= MAX_CATALOG_INDEX_CACHE_ENTRIES) {
+    const oldest = models3dCountCache.keys().next().value;
+    if (oldest !== undefined) models3dCountCache.delete(oldest);
+  }
+  models3dCountCache.set(cacheKey, entry);
+}
+
+/**
+ * Stat-cached 3D model count for `get-catalog` metadata.
+ * Reads `3d-index.json` without pinning the full 13+ MiB parsed object tree in
+ * `parsedLibraryFileCache` until the user explicitly opens the 3D index.
+ */
+export async function readAssetLibrary3dIndexCount(directory: string): Promise<number> {
+  const indexPath = path.join(directory, '3d-index.json');
+  let canonicalRoot = directory;
+  try {
+    canonicalRoot = await realpath(directory);
+  } catch {
+    canonicalRoot = directory;
+  }
+  const cacheKey = normalizeRootKey(canonicalRoot);
+  let beforeStat: Awaited<ReturnType<typeof lstat>> & {
+    dev: bigint;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+  };
+  try {
+    beforeStat = await lstat(indexPath, { bigint: true });
+  } catch {
+    models3dCountCache.delete(cacheKey);
+    return 0;
+  }
+  if (!beforeStat.isFile() || beforeStat.isSymbolicLink()) {
+    models3dCountCache.delete(cacheKey);
+    return 0;
+  }
+  const cachedCount = models3dCountCache.get(cacheKey);
+  if (cachedCount !== undefined && sameCatalogStat(cachedCount, beforeStat)) {
+    return cachedCount.count;
+  }
+  const parsedCached = parsedLibraryFileCache.get(
+    parsedFileCacheKey(canonicalRoot, '3d-index.json'),
+  );
+  if (parsedCached !== undefined && sameCatalogStat(parsedCached, beforeStat)) {
+    const count = extract3dIndexCount(parsedCached.value);
+    setCachedModels3dCount(cacheKey, {
+      dev: beforeStat.dev,
+      ino: beforeStat.ino,
+      size: beforeStat.size,
+      mtimeNs: beforeStat.mtimeNs,
+      ctimeNs: beforeStat.ctimeNs,
+      count,
+    });
+    return count;
+  }
+  const bytes = await readBoundedLibraryFile(
+    indexPath,
+    MAX_CATALOG_FILE_BYTES,
+    'Invalid 3D asset library index.',
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown;
+  } catch {
+    throw new Error('Invalid 3D asset library index.');
+  }
+  const count = extract3dIndexCount(parsed);
+  try {
+    const afterStat = await lstat(indexPath, { bigint: true });
+    if (
+      afterStat.isFile() &&
+      !afterStat.isSymbolicLink() &&
+      sameCatalogStat(beforeStat, afterStat)
+    ) {
+      setCachedModels3dCount(cacheKey, {
+        dev: afterStat.dev,
+        ino: afterStat.ino,
+        size: afterStat.size,
+        mtimeNs: afterStat.mtimeNs,
+        ctimeNs: afterStat.ctimeNs,
+        count,
+      });
+    }
+  } catch {
+    /* skip caching if stat changed */
+  }
+  return count;
+}
+
 /** Read and parse 3d-index.json from a configured asset library root (returns empty index if absent). */
 export async function readAssetLibrary3dIndex(directory: string): Promise<unknown> {
   const indexPath = path.join(directory, '3d-index.json');
@@ -1200,12 +1848,35 @@ export async function readAssetLibrary3dIndex(directory: string): Promise<unknow
     try {
       const canonicalRoot = await realpath(directory);
       parsedLibraryFileCache.delete(parsedFileCacheKey(canonicalRoot, '3d-index.json'));
+      models3dCountCache.delete(normalizeRootKey(canonicalRoot));
     } catch {
       parsedLibraryFileCache.delete(parsedFileCacheKey(directory, '3d-index.json'));
+      models3dCountCache.delete(normalizeRootKey(directory));
     }
     return { version: 2, total: 0, models: [] };
   }
-  return readCachedLibraryJsonFile(directory, '3d-index.json', 'Invalid 3D asset library index.');
+  const parsed = await readCachedLibraryJsonFile(
+    directory,
+    '3d-index.json',
+    'Invalid 3D asset library index.',
+  );
+  try {
+    const canonicalRoot = await realpath(directory);
+    const currentStat = await lstat(indexPath, { bigint: true });
+    if (currentStat.isFile() && !currentStat.isSymbolicLink()) {
+      setCachedModels3dCount(normalizeRootKey(canonicalRoot), {
+        dev: currentStat.dev,
+        ino: currentStat.ino,
+        size: currentStat.size,
+        mtimeNs: currentStat.mtimeNs,
+        ctimeNs: currentStat.ctimeNs,
+        count: extract3dIndexCount(parsed),
+      });
+    }
+  } catch {
+    /* best-effort count cache sync */
+  }
+  return parsed;
 }
 
 /** Read a confined .glb/.gltf model under `3d/` inside a configured asset library root. */

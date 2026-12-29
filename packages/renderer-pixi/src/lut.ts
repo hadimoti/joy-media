@@ -78,51 +78,77 @@ function triple(parts: string[], label: string): [number, number, number] {
   return [finite(parts[0], label), finite(parts[1], label), finite(parts[2], label)];
 }
 
+/** Zero-allocation trilinear 3D LUT lookup writing `[r, g, b]` into `out`. */
+export function sampleCubeLutInto(
+  lut: ParsedCubeLut,
+  r: number,
+  g: number,
+  b: number,
+  out: Float64Array | [number, number, number],
+): void {
+  const minR = lut.domainMin[0]!;
+  const minG = lut.domainMin[1]!;
+  const minB = lut.domainMin[2]!;
+  let cr = (r - minR) / (lut.domainMax[0]! - minR);
+  let cg = (g - minG) / (lut.domainMax[1]! - minG);
+  let cb = (b - minB) / (lut.domainMax[2]! - minB);
+  cr = cr < 0 ? 0 : cr > 1 ? 1 : cr;
+  cg = cg < 0 ? 0 : cg > 1 ? 1 : cg;
+  cb = cb < 0 ? 0 : cb > 1 ? 1 : cb;
+
+  const size = lut.size;
+  const scale = size - 1;
+  const x = cr * scale;
+  const y = cg * scale;
+  const z = cb * scale;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const z0 = Math.floor(z);
+  const x1 = x0 + 1 < scale ? x0 + 1 : scale;
+  const y1 = y0 + 1 < scale ? y0 + 1 : scale;
+  const z1 = z0 + 1 < scale ? z0 + 1 : scale;
+  const tx = x - x0;
+  const ty = y - y0;
+  const tz = z - z0;
+
+  const data = lut.data;
+  const strideY = size * 3;
+  const strideX = size * strideY;
+  const base000 = x0 * strideX + y0 * strideY + z0 * 3;
+  const base100 = x1 * strideX + y0 * strideY + z0 * 3;
+  const base010 = x0 * strideX + y1 * strideY + z0 * 3;
+  const base110 = x1 * strideX + y1 * strideY + z0 * 3;
+  const base001 = x0 * strideX + y0 * strideY + z1 * 3;
+  const base101 = x1 * strideX + y0 * strideY + z1 * 3;
+  const base011 = x0 * strideX + y1 * strideY + z1 * 3;
+  const base111 = x1 * strideX + y1 * strideY + z1 * 3;
+
+  for (let channel = 0; channel < 3; channel++) {
+    const c000 = data[base000 + channel]!;
+    const c100 = data[base100 + channel]!;
+    const c010 = data[base010 + channel]!;
+    const c110 = data[base110 + channel]!;
+    const c001 = data[base001 + channel]!;
+    const c101 = data[base101 + channel]!;
+    const c011 = data[base011 + channel]!;
+    const c111 = data[base111 + channel]!;
+    const c00 = c000 + (c100 - c000) * tx;
+    const c10 = c010 + (c110 - c010) * tx;
+    const c01 = c001 + (c101 - c001) * tx;
+    const c11 = c011 + (c111 - c011) * tx;
+    const c0 = c00 + (c10 - c00) * ty;
+    const c1 = c01 + (c11 - c01) * ty;
+    out[channel] = c0 + (c1 - c0) * tz;
+  }
+}
+
 export function sampleCubeLut(
   lut: ParsedCubeLut,
   r: number,
   g: number,
   b: number,
 ): [number, number, number] {
-  const coords = [r, g, b].map((value, index) =>
-    Math.max(
-      0,
-      Math.min(
-        1,
-        (value - lut.domainMin[index]!) / (lut.domainMax[index]! - lut.domainMin[index]!),
-      ),
-    ),
-  );
-  const scale = lut.size - 1;
-  const x = coords[0]! * scale;
-  const y = coords[1]! * scale;
-  const z = coords[2]! * scale;
-  const x0 = Math.floor(x),
-    y0 = Math.floor(y),
-    z0 = Math.floor(z);
-  const x1 = Math.min(scale, x0 + 1),
-    y1 = Math.min(scale, y0 + 1),
-    z1 = Math.min(scale, z0 + 1);
-  const tx = x - x0,
-    ty = y - y0,
-    tz = z - z0;
-  const at = (ix: number, iy: number, iz: number, channel: number) =>
-    lut.data[(ix * lut.size * lut.size + iy * lut.size + iz) * 3 + channel]!;
-  const result: number[] = [];
-  for (let channel = 0; channel < 3; channel++) {
-    const c000 = at(x0, y0, z0, channel),
-      c100 = at(x1, y0, z0, channel);
-    const c010 = at(x0, y1, z0, channel),
-      c110 = at(x1, y1, z0, channel);
-    const c001 = at(x0, y0, z1, channel),
-      c101 = at(x1, y0, z1, channel);
-    const c011 = at(x0, y1, z1, channel),
-      c111 = at(x1, y1, z1, channel);
-    const c00 = c000 + (c100 - c000) * tx,
-      c10 = c010 + (c110 - c010) * tx;
-    const c01 = c001 + (c101 - c001) * tx,
-      c11 = c011 + (c111 - c011) * tx;
-    result.push(c00 + (c10 - c00) * ty + (c01 + (c11 - c01) * ty - (c00 + (c10 - c00) * ty)) * tz);
-  }
-  return [result[0]!, result[1]!, result[2]!];
+  const out: [number, number, number] = [0, 0, 0];
+  sampleCubeLutInto(lut, r, g, b, out);
+  return out;
 }

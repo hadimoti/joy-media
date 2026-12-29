@@ -1978,7 +1978,15 @@ export function createJoyCodeTelegramChannelBridge(
 
       if (intent.action === 'set-goal') {
         const goalText = (intent.value ?? '').trim();
-        if (goalText.length > 0) activeGoalBySessionId.set(binding.sessionId, goalText);
+        if (goalText.length === 0) {
+          activeGoalBySessionId.delete(binding.sessionId);
+          await sendControlResult({
+            text: 'Goal cleared.',
+            activeGoal: null,
+          });
+          return;
+        }
+        activeGoalBySessionId.set(binding.sessionId, goalText);
         await sendControlResult({
           text: `Goal saved: ${goalText}`,
           activeGoal: goalText,
@@ -2382,7 +2390,7 @@ export function createJoyCodeTelegramChannelBridge(
         const estTokens = Math.ceil(chars / 4);
         const compacted = compactedContextBySessionId.get(binding.sessionId);
         const editorSnap = options.getEditorSession().timelineProject;
-        const activeComp = editorSnap.compositions[0];
+        const activeComp = editorSnap.compositions[editorSnap.rootCompositionId];
         const clipCount = activeComp
           ? activeComp.tracks.reduce((sum: number, t) => sum + t.clips.length, 0)
           : 0;

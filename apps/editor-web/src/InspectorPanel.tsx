@@ -56,6 +56,7 @@ import {
 import { evaluateUniversalObjectTransform } from '@joy-media/evaluator';
 import {
   hasKeyframeAtCurve,
+  parentChain,
   removeKeyframe,
   resolveObjectTransformWithExpressions,
   sampleCurve,
@@ -2078,7 +2079,9 @@ export function InspectorPanel({
             (entry) => entry.effectInstanceId !== undefined,
           );
           const parentCandidates = Object.values(allObjects).filter(
-            (candidate) => candidate.id !== target.id,
+            (candidate) =>
+              candidate.id !== target.id &&
+              !parentChain(candidate.id, allObjects).some((ancestor) => ancestor.id === target.id),
           );
           if (
             animatedProperties.length === 0 &&

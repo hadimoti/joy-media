@@ -193,7 +193,7 @@ function renderBasicMotionFilter(
       `${indent}      <valuemax>10000</valuemax>`,
       `${indent}      <value>${scalePercent}</value>`,
       `${indent}    </parameter>`,
-      ...(transform.scaleX !== transform.scaleY
+      ...(transform.scaleX !== transform.scaleY && Math.abs(transform.scaleY) > 1e-9
         ? [
             `${indent}    <parameter>`,
             `${indent}      <parameterid>aspect</parameterid>`,

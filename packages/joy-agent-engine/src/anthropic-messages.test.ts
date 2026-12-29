@@ -261,4 +261,53 @@ describe('Anthropic Messages provider in the JOY Agent engine', () => {
       API_KEY,
     );
   });
+
+  it('releases trailing partial key prefixes unchanged on stream finish (R12-BUG-03)', async () => {
+    const fetchImpl = captureFetch(
+      sseResponse([
+        { type: 'message_start', message: { id: 'msg_2', usage: { input_tokens: 2 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'Found 3 clips and checked task' },
+        },
+        { type: 'content_block_stop', index: 0 },
+        {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { output_tokens: 5 },
+        },
+        { type: 'message_stop' },
+      ]),
+      () => undefined,
+    );
+    const { model } = createJoyAgentProvider(CONFIG, fetchImpl);
+    const text = await streamText({ model, prompt: 'Count clips.' }).text;
+    expect(text).toBe('Found 3 clips and checked task');
+  });
+
+  it('maps mid-stream rate_limit_error SSE events to JOY_AGENT_RATE_LIMITED (R12-BUG-02)', async () => {
+    const fetchImpl = captureFetch(
+      sseResponse([
+        { type: 'message_start', message: { id: 'msg_3', usage: { input_tokens: 2 } } },
+        {
+          type: 'error',
+          error: { type: 'rate_limit_error', message: 'Rate limited' },
+        },
+      ]),
+      () => undefined,
+    );
+    const { model } = createJoyAgentProvider(CONFIG, fetchImpl);
+    const result = streamText({ model, prompt: 'Trigger rate limit.', onError: () => undefined });
+    let caught: unknown;
+    for await (const part of result.fullStream) {
+      if (part.type === 'error') caught = part.error;
+    }
+    expect(caught).toBeDefined();
+    expect(toSafeJoyAgentError(caught)).toEqual({
+      code: 'JOY_AGENT_RATE_LIMITED',
+      retryable: true,
+    });
+  });
 });

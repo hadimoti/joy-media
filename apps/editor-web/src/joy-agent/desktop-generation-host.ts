@@ -390,9 +390,17 @@ export function createDesktopGenerationHost(
       if (job?.id === undefined) throw new Error('The generation job could not be started.');
       return job.id;
     },
-    awaitJob: async (jobId) => {
+    awaitJob: async (jobId, context) => {
+      const signal = context?.signal;
+      const pollMs = options.pollIntervalMs ?? 750;
+      const abortError = (): Error =>
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException('Generation polling aborted', 'AbortError');
       for (;;) {
+        if (signal?.aborted) throw abortError();
         const job = await status(jobId);
+        if (signal?.aborted) throw abortError();
         if (job === undefined) throw new Error('The generation job is unavailable.');
         if (isTerminal(job.state))
           return {
@@ -405,7 +413,17 @@ export function createDesktopGenerationHost(
                   ? 'cancelled'
                   : 'failed',
           };
-        await new Promise((resolve) => window.setTimeout(resolve, options.pollIntervalMs ?? 750));
+        await new Promise<void>((resolve, reject) => {
+          const timer = window.setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, pollMs);
+          const onAbort = () => {
+            window.clearTimeout(timer);
+            reject(abortError());
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
       }
     },
     canAttachCompletedJob: async (jobId) => (await status(jobId))?.state === 'completed',

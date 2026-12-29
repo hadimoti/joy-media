@@ -1344,12 +1344,20 @@ export function createLibraryFolderPlacementController(
           };
 
           const readLiveMatchingPrimaryAsset = async (): Promise<BrowserAsset | undefined> => {
+            const useSingleEntryChannel =
+              host.readPrimaryLibraryCatalog === undefined &&
+              Array.isArray(bridgeCandidate?.channels) &&
+              bridgeCandidate.channels.includes('desktop.asset-library.get-entry');
             let rawCatalog: unknown;
             try {
               rawCatalog =
                 host.readPrimaryLibraryCatalog !== undefined
                   ? await host.readPrimaryLibraryCatalog()
-                  : await bridgeCandidate!.invoke!('desktop.asset-library.get-catalog');
+                  : useSingleEntryChannel
+                    ? await bridgeCandidate!.invoke!('desktop.asset-library.get-entry', {
+                        assetId: source.asset.id,
+                      })
+                    : await bridgeCandidate!.invoke!('desktop.asset-library.get-catalog');
             } catch {
               return undefined;
             }
@@ -1373,13 +1381,25 @@ export function createLibraryFolderPlacementController(
                 ? (unwrappedCatalog as Record<string, unknown>)
                 : undefined;
             const liveWitness = catalogRecord?.['libraryWitness'];
-            const liveAssets = catalogRecord?.['assets'];
             if (
               typeof liveWitness !== 'string' ||
               liveWitness.length === 0 ||
-              liveWitness !== source.witness ||
-              !Array.isArray(liveAssets)
+              liveWitness !== source.witness
             ) {
+              return undefined;
+            }
+            if (useSingleEntryChannel && 'entry' in (catalogRecord ?? {})) {
+              const candidate = catalogRecord?.['entry'];
+              return isPlaceableCatalogBrowserAsset(candidate) &&
+                candidate.id === source.asset.id &&
+                candidate.kind === source.asset.kind &&
+                candidate.sha256 === source.asset.sha256 &&
+                candidate.bytes === source.asset.bytes
+                ? candidate
+                : undefined;
+            }
+            const liveAssets = catalogRecord?.['assets'];
+            if (!Array.isArray(liveAssets)) {
               return undefined;
             }
             return liveAssets.find(

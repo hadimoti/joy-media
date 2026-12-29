@@ -549,4 +549,77 @@ describe('Joy Code plan contract', () => {
     expect(result.valid).toBe(false);
     expect(result.errors.some((e) => e.code === 'invalid-operation-kind')).toBe(true);
   });
+
+  it('preserves all 18 allowlisted typography/styling fields on text.insertTemplate (R11-BUG-14)', () => {
+    const shadow = { color: '#000000', offsetX: 2, offsetY: 4, blurPx: 8, opacity: 0.6 };
+    const fill = {
+      kind: 'linear-gradient' as const,
+      angleDeg: 90,
+      stops: [
+        { offset: 0, color: '#ffffff' },
+        { offset: 1, color: '#f6c453' },
+      ],
+    };
+    const highlightSpans = [
+      { word: 'bold', color: '#f6c453', fontFamily: 'Inter', italic: true, fontWeight: 800 },
+    ];
+    const result = validateJoyCodeModelPlan(
+      validPlan({
+        operations: [
+          {
+            id: 'op-title-styled',
+            dependsOn: [],
+            kind: 'text.insertTemplate',
+            templateId: 'hero-title',
+            content: 'Make this bold title',
+            startUs: 0,
+            durationUs: 2_000_000,
+            placementPreset: 'center',
+            fontFamily: 'Vazirmatn Variable',
+            fontWeight: 700,
+            fontSizePx: 84,
+            italic: false,
+            color: '#ffffff',
+            fill,
+            maxWidthPx: 920,
+            shadow,
+            textShadow: shadow,
+            accentWord: 'bold',
+            accentColor: '#f6c453',
+            accentFontFamily: 'Cormorant Garamond',
+            accentItalic: true,
+            accentFontWeight: 600,
+            accentFontSizePx: 96,
+            accentFill: { kind: 'solid', color: '#f6c453' },
+            highlightSpans,
+            anchorY: 'center',
+          },
+        ],
+      }),
+      CATALOGS,
+    );
+    expect(result.valid).toBe(true);
+    if (!result.valid) return;
+    expect(result.value.operations[0]).toMatchObject({
+      kind: 'text.insertTemplate',
+      fontFamily: 'Vazirmatn Variable',
+      fontWeight: 700,
+      fontSizePx: 84,
+      italic: false,
+      color: '#ffffff',
+      fill,
+      maxWidthPx: 920,
+      shadow,
+      textShadow: shadow,
+      accentWord: 'bold',
+      accentColor: '#f6c453',
+      accentFontFamily: 'Cormorant Garamond',
+      accentItalic: true,
+      accentFontWeight: 600,
+      accentFontSizePx: 96,
+      accentFill: { kind: 'solid', color: '#f6c453' },
+      highlightSpans,
+      anchorY: 'center',
+    });
+  });
 });

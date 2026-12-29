@@ -64,11 +64,16 @@ import {
   ASSET_LIBRARY_IDENTITY_UNAVAILABLE,
   ASSET_LIBRARY_IDENTITY_UNSUPPORTED,
   ASSET_LIBRARY_ROOT_CHANGED,
+  queryAssetLibraryCatalog,
   readAssetLibrary3dIndex,
+  readAssetLibrary3dIndexCount,
   readAssetLibraryCatalog,
+  readAssetLibraryCatalogEntry,
   readVerifiedAssetLibrary3dModel,
   readVerifiedAssetLibraryOriginal,
   type AssetLibraryCatalogWitnesses,
+  type AssetLibraryQueryMode,
+  type AssetLibraryQueryOptions,
 } from '../store/asset-library.js';
 import { LEGACY_PROVIDER_IDS } from '../store/migrations.js';
 import {
@@ -1099,6 +1104,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       );
       deps.localDatabase.deleteProviderProfile(id);
       clearAgentSlotsForProfile(deps.localDatabase, id);
+      agentRequests.retireAccount(id);
       return { ok: true };
     },
     'desktop.provider.test': async (payload): Promise<IpcResult> => {
@@ -2729,14 +2735,7 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         }
         const readModels3dTotal = async (): Promise<number> => {
           try {
-            const index = await readAssetLibrary3dIndex(dir);
-            if (typeof index === 'object' && index !== null && !Array.isArray(index)) {
-              const rec = index as Record<string, unknown>;
-              if (Array.isArray(rec['models'])) return rec['models'].length;
-              if (typeof rec['total'] === 'number' && Number.isFinite(rec['total'])) {
-                return Math.max(0, Math.floor(rec['total']));
-              }
-            }
+            return await readAssetLibrary3dIndexCount(dir);
           } catch {
             /* 3D index count is best-effort metadata alongside catalog read */
           }
@@ -2800,6 +2799,178 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         };
       }
     },
+    'desktop.asset-library.get-entry': async (payload) => {
+      if (!isRecord(payload)) return { ok: false, error: 'Invalid library entry request.' };
+      const keys = Object.keys(payload);
+      if (
+        keys.some((key) => key !== 'assetId' && key !== 'directory') ||
+        typeof payload['assetId'] !== 'string' ||
+        payload['assetId'].length < 1 ||
+        payload['assetId'].length > 256 ||
+        (payload['directory'] !== undefined && typeof payload['directory'] !== 'string')
+      ) {
+        return { ok: false, error: 'Invalid library entry request.' };
+      }
+      const assetId = payload['assetId'];
+      const dir =
+        typeof payload['directory'] === 'string'
+          ? payload['directory']
+          : deps.localDatabase.getAssetLibraryDirectory();
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir)) {
+        return { ok: false, error: 'Library root is not configured.' };
+      }
+      const catalogPath = path.join(dir, 'catalog.json');
+      try {
+        let read: Awaited<ReturnType<AssetLibraryCatalogWitnesses['beginRead']>> | undefined;
+        let identityError: string | undefined;
+        if (deps.assetLibraryWitnesses !== undefined) {
+          try {
+            read = await deps.assetLibraryWitnesses.beginRead(dir);
+          } catch (error) {
+            if (error instanceof Error && error.message === ASSET_LIBRARY_ROOT_CHANGED) throw error;
+            identityError =
+              error instanceof Error && error.message === ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+                ? ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+                : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
+          }
+        }
+        const entry = fs.existsSync(catalogPath)
+          ? await readAssetLibraryCatalogEntry(dir, assetId)
+          : null;
+        const data: Record<string, unknown> = {
+          entry,
+          libraryRoot: dir,
+        };
+        if (read !== undefined) {
+          data['libraryWitness'] = await deps.assetLibraryWitnesses!.finishRead(read);
+        } else if (identityError !== undefined) {
+          data['libraryIdentityError'] = identityError;
+        }
+        return { ok: true, data };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to read asset catalog entry',
+        };
+      }
+    },
+    'desktop.asset-library.query': async (payload) => {
+      if (payload !== undefined && !isRecord(payload)) {
+        return { ok: false, error: 'Invalid library query request.' };
+      }
+      const req = (payload ?? {}) as Record<string, unknown>;
+      const allowedKeys = new Set(['directory', 'query', 'kind', 'cursor', 'pageSize', 'mode']);
+      if (Object.keys(req).some((key) => !allowedKeys.has(key))) {
+        return { ok: false, error: 'Invalid library query request.' };
+      }
+      if (req['directory'] !== undefined && typeof req['directory'] !== 'string') {
+        return { ok: false, error: 'Invalid library root.' };
+      }
+      if (
+        req['query'] !== undefined &&
+        (typeof req['query'] !== 'string' || req['query'].length > 512)
+      ) {
+        return { ok: false, error: 'Invalid library query.' };
+      }
+      if (
+        req['kind'] !== undefined &&
+        req['kind'] !== 'audio' &&
+        req['kind'] !== 'image' &&
+        req['kind'] !== 'video'
+      ) {
+        return { ok: false, error: 'Invalid library query kind.' };
+      }
+      if (
+        req['mode'] !== undefined &&
+        req['mode'] !== 'full' &&
+        req['mode'] !== 'agent' &&
+        req['mode'] !== 'image-ref' &&
+        req['mode'] !== 'speech-ref'
+      ) {
+        return { ok: false, error: 'Invalid library query mode.' };
+      }
+      const mode = (req['mode'] ?? 'full') as AssetLibraryQueryMode;
+      const maxPageSize = mode === 'image-ref' || mode === 'speech-ref' ? 50000 : 500;
+      if (
+        req['cursor'] !== undefined &&
+        (typeof req['cursor'] !== 'number' ||
+          !Number.isSafeInteger(req['cursor']) ||
+          req['cursor'] < 0)
+      ) {
+        return { ok: false, error: 'Invalid library query cursor.' };
+      }
+      if (
+        req['pageSize'] !== undefined &&
+        (typeof req['pageSize'] !== 'number' ||
+          !Number.isSafeInteger(req['pageSize']) ||
+          req['pageSize'] < 1 ||
+          req['pageSize'] > maxPageSize)
+      ) {
+        return { ok: false, error: 'Invalid library query pageSize.' };
+      }
+      const dir =
+        typeof req['directory'] === 'string'
+          ? req['directory']
+          : deps.localDatabase.getAssetLibraryDirectory();
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir)) {
+        return { ok: false, error: 'Library root is not configured.' };
+      }
+      const catalogPath = path.join(dir, 'catalog.json');
+      try {
+        let read: Awaited<ReturnType<AssetLibraryCatalogWitnesses['beginRead']>> | undefined;
+        let identityError: string | undefined;
+        if (deps.assetLibraryWitnesses !== undefined) {
+          try {
+            read = await deps.assetLibraryWitnesses.beginRead(dir);
+          } catch (error) {
+            if (error instanceof Error && error.message === ASSET_LIBRARY_ROOT_CHANGED) throw error;
+            identityError =
+              error instanceof Error && error.message === ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+                ? ASSET_LIBRARY_IDENTITY_UNSUPPORTED
+                : ASSET_LIBRARY_IDENTITY_UNAVAILABLE;
+          }
+        }
+        const queryOptions: AssetLibraryQueryOptions = {
+          mode,
+          ...(typeof req['query'] === 'string' ? { query: req['query'] } : {}),
+          ...(req['kind'] !== undefined
+            ? { kind: req['kind'] as 'audio' | 'image' | 'video' }
+            : {}),
+          ...(typeof req['cursor'] === 'number' ? { cursor: req['cursor'] } : {}),
+          ...(typeof req['pageSize'] === 'number' ? { pageSize: req['pageSize'] } : {}),
+        };
+        const result = fs.existsSync(catalogPath)
+          ? await queryAssetLibraryCatalog(dir, queryOptions)
+          : { items: [], total: 0 };
+        const data: Record<string, unknown> = {
+          ...result,
+          libraryRoot: dir,
+        };
+        if (read !== undefined) {
+          data['libraryWitness'] = await deps.assetLibraryWitnesses!.finishRead(read);
+        } else if (identityError !== undefined) {
+          data['libraryIdentityError'] = identityError;
+        }
+        return { ok: true, data };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to query asset catalog',
+        };
+      }
+    },
     'desktop.asset-library.get-3d-index': async (payload) => {
       if (
         payload !== undefined &&
@@ -2815,7 +2986,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         payload === undefined
           ? deps.localDatabase.getAssetLibraryDirectory()
           : (payload as { directory: string }).directory;
-      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir)) {
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir)) {
         return { ok: false, error: 'Library root is not configured.' };
       }
       try {
@@ -2845,7 +3022,13 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
         typeof req.directory === 'string'
           ? req.directory
           : deps.localDatabase.getAssetLibraryDirectory();
-      if (!deps.localDatabase.getAssetLibraryDirectories().includes(dir)) {
+      const normalizeLibDir = (value: string): string => {
+        const resolved = path.resolve(value);
+        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      };
+      const configuredDirs = deps.localDatabase.getAssetLibraryDirectories();
+      const normalizedDir = normalizeLibDir(dir);
+      if (!configuredDirs.some((entry) => normalizeLibDir(entry) === normalizedDir)) {
         return { ok: false, error: 'Library root is not configured.' };
       }
       try {
