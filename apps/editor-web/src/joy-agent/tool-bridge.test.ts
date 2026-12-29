@@ -8,6 +8,7 @@ import type {
 import {
   createJoyAgentHostRpcMethods,
   createJoyAgentHostRpcMethodsForSnapshot,
+  type JoyAgentLibraryEntry,
   type JoyAgentObservationToolAdapter,
   type JoyAgentPreparedHostResult,
 } from './tool-bridge.js';
@@ -678,6 +679,76 @@ describe('JOY Agent trusted host tool bridge', () => {
       items: [],
       unavailable: true,
     });
+  });
+
+  it('uses queryLibraryCatalog when provided while preserving tag sanitization and path stripping, and falls back to readLibraryCatalog on failure', async () => {
+    const readLibraryCatalog = vi.fn(async () => [
+      {
+        id: 'fallback-1',
+        kind: 'audio',
+        displayName: 'Fallback Whoosh',
+        bytes: 1024,
+        createdAt: 10,
+        tags: ['whoosh'],
+      },
+    ]);
+    const queryLibraryCatalog = vi.fn(async () => ({
+      items: [
+        {
+          id: 'fast-1',
+          kind: 'audio',
+          displayName: 'Fast Whoosh',
+          bytes: 2048,
+          createdAt: 20,
+          tags: ['category-sfx', 'whoosh', 'https://bad.example/leak'],
+          mimeType: 'audio/wav',
+          durationUs: 500_000,
+          relativePath: 'audio/secret.wav',
+          sha256: 'deadbeef',
+        } as unknown as JoyAgentLibraryEntry,
+      ],
+      nextCursor: 1,
+    }));
+    const methods = createJoyAgentHostRpcMethods({
+      context: createJoyAgentPagedContext({ projectId: 'project-1', revision: 'revision-1' }),
+      prepareProposal: () => preparedResult(),
+      readLibraryCatalog,
+      queryLibraryCatalog,
+    });
+
+    const page = (await invoke(methods, 'read_project_context', {
+      domain: 'library',
+      query: 'whoosh',
+      cursor: 0,
+      pageSize: 1,
+    })) as { items: Array<Record<string, unknown>>; nextCursor?: number };
+    expect(queryLibraryCatalog).toHaveBeenCalledWith({ query: 'whoosh', cursor: 0, pageSize: 1 });
+    expect(readLibraryCatalog).not.toHaveBeenCalled();
+    expect(page.nextCursor).toBe(1);
+    expect(page.items).toEqual([
+      {
+        id: 'fast-1',
+        kind: 'audio',
+        displayName: 'Fast Whoosh',
+        bytes: 2048,
+        createdAt: 20,
+        tags: ['category-sfx', 'whoosh'],
+        mimeType: 'audio/wav',
+        durationUs: 500_000,
+      },
+    ]);
+    expect(JSON.stringify(page)).not.toContain('relativePath');
+    expect(JSON.stringify(page)).not.toContain('deadbeef');
+
+    queryLibraryCatalog.mockRejectedValueOnce(new Error('ipc unavailable'));
+    const fallbackPage = (await invoke(methods, 'read_project_context', {
+      domain: 'library',
+      query: 'whoosh',
+      cursor: 0,
+      pageSize: 8,
+    })) as { items: Array<Record<string, unknown>> };
+    expect(readLibraryCatalog).toHaveBeenCalledTimes(1);
+    expect(fallbackPage.items.map((item) => item.id)).toEqual(['fallback-1']);
   });
 
   it('returns an unavailable library page when the catalog reader rejects', async () => {

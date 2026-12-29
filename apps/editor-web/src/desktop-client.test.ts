@@ -16,6 +16,9 @@ import {
   resetDesktopAssetLibraryDirectory,
   openDesktopAssetLibraryDirectory,
   getDesktopAssetLibraryCatalog,
+  getDesktopAssetLibraryEntry,
+  hasDesktopAssetLibraryQueryBridge,
+  queryDesktopAssetLibrary,
   readDesktopLibraryOriginal,
   resolveDesktopAssetUrl,
   prepareDesktopDroppedFiles,
@@ -367,6 +370,109 @@ describe('asset library helpers', () => {
 
     await expect(getDesktopAssetLibraryCatalog()).resolves.toEqual(catalog);
     expect(invoke).toHaveBeenCalledWith('desktop.asset-library.get-catalog');
+  });
+
+  it('getDesktopAssetLibraryEntry uses desktop.asset-library.get-entry when advertised and falls back otherwise', async () => {
+    const invokeFast = vi.fn().mockResolvedValue({
+      entry: { id: 'joylib-1', kind: 'image', displayName: 'One.png' },
+      libraryRoot: 'C:\\lib',
+      libraryWitness: 'w-1',
+    });
+    window.joyDesktop = {
+      channels: ['desktop.asset-library.get-catalog', 'desktop.asset-library.get-entry'],
+      invoke: invokeFast,
+    };
+
+    await expect(getDesktopAssetLibraryEntry('joylib-1')).resolves.toEqual({
+      entry: { id: 'joylib-1', kind: 'image', displayName: 'One.png' },
+      libraryRoot: 'C:\\lib',
+      libraryWitness: 'w-1',
+    });
+    expect(invokeFast).toHaveBeenCalledWith('desktop.asset-library.get-entry', {
+      assetId: 'joylib-1',
+    });
+
+    const invokeFallback = vi.fn().mockResolvedValue({
+      version: 1,
+      libraryRoot: 'C:\\lib',
+      libraryWitness: 'w-2',
+      counts: { total: 2, audio: 0, image: 2 },
+      assets: [
+        { id: 'joylib-1', kind: 'image', displayName: 'One.png' },
+        { id: 'joylib-2', kind: 'image', displayName: 'Two.png' },
+      ],
+    });
+    window.joyDesktop = {
+      channels: ['desktop.asset-library.get-catalog'],
+      invoke: invokeFallback,
+    };
+
+    await expect(getDesktopAssetLibraryEntry('joylib-2')).resolves.toEqual({
+      entry: { id: 'joylib-2', kind: 'image', displayName: 'Two.png' },
+      libraryRoot: 'C:\\lib',
+      libraryWitness: 'w-2',
+    });
+    expect(invokeFallback).toHaveBeenCalledWith('desktop.asset-library.get-catalog');
+  });
+
+  it('queryDesktopAssetLibrary uses desktop.asset-library.query when advertised and falls back cleanly otherwise', async () => {
+    const invokeFast = vi.fn().mockResolvedValue({
+      items: [{ id: 'joylib-wav', kind: 'audio', displayName: 'Whoosh.wav' }],
+      total: 1,
+      libraryWitness: 'w-q',
+    });
+    window.joyDesktop = {
+      channels: ['desktop.asset-library.get-catalog', 'desktop.asset-library.query'],
+      invoke: invokeFast,
+    };
+    expect(hasDesktopAssetLibraryQueryBridge()).toBe(true);
+    await expect(
+      queryDesktopAssetLibrary({ query: 'whoosh', kind: 'audio', pageSize: 16, mode: 'agent' }),
+    ).resolves.toEqual({
+      items: [{ id: 'joylib-wav', kind: 'audio', displayName: 'Whoosh.wav' }],
+      total: 1,
+      libraryWitness: 'w-q',
+    });
+    expect(invokeFast).toHaveBeenCalledWith('desktop.asset-library.query', {
+      query: 'whoosh',
+      kind: 'audio',
+      pageSize: 16,
+      mode: 'agent',
+    });
+
+    const invokeFallback = vi.fn().mockResolvedValue({
+      version: 1,
+      libraryWitness: 'w-fb',
+      counts: { total: 3, audio: 2, image: 1 },
+      assets: [
+        { id: 'img-1', kind: 'image', displayName: 'Pic.png' },
+        { id: 'aud-1', kind: 'audio', displayName: 'Clip.wav', tags: ['speech'] },
+        { id: 'aud-2', kind: 'audio', displayName: 'Laser Whoosh.wav', tags: ['sfx', 'whoosh'] },
+      ],
+    });
+    window.joyDesktop = {
+      channels: ['desktop.asset-library.get-catalog'],
+      invoke: invokeFallback,
+    };
+    expect(hasDesktopAssetLibraryQueryBridge()).toBe(false);
+    await expect(queryDesktopAssetLibrary({ kind: 'audio', mode: 'speech-ref' })).resolves.toEqual({
+      items: [
+        { id: 'aud-1', kind: 'audio', displayName: 'Clip.wav', tags: ['speech'] },
+        { id: 'aud-2', kind: 'audio', displayName: 'Laser Whoosh.wav', tags: ['sfx', 'whoosh'] },
+      ],
+      total: 2,
+      libraryWitness: 'w-fb',
+    });
+    await expect(
+      queryDesktopAssetLibrary({ kind: 'audio', query: 'whoosh sfx', pageSize: 8 }),
+    ).resolves.toEqual({
+      items: [
+        { id: 'aud-2', kind: 'audio', displayName: 'Laser Whoosh.wav', tags: ['sfx', 'whoosh'] },
+      ],
+      total: 1,
+      libraryWitness: 'w-fb',
+    });
+    expect(invokeFallback).toHaveBeenCalledWith('desktop.asset-library.get-catalog');
   });
 
   it('resolveDesktopAssetUrl formats joy-asset:// protocol URLs cleanly', () => {

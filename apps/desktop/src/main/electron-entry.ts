@@ -156,7 +156,11 @@ import { createNativeFolderPackageImport } from './native-folder-package-import.
 import { createDroppedMediaImportService } from './dropped-media-import.js';
 import { readFileHead, resolveLibraryAssetPath } from './library-asset-path.js';
 import { sniffMediaMime } from './media-mime-sniff.js';
-import { createAssetLibrary, createAssetLibraryCatalogWitnesses } from '../store/asset-library.js';
+import {
+  createAssetLibrary,
+  createAssetLibraryCatalogWitnesses,
+  lookupCatalogImageAssetSync,
+} from '../store/asset-library.js';
 import { checksumFile, classifyMediaKind } from './media-checksum.js';
 import { classifyDriveOfDirectory } from './drive-type-probe.js';
 import { createElectronSecretStore } from './secrets/electron-secret-store.js';
@@ -931,43 +935,18 @@ if (invalidManagedProfile) {
     const roots = localDatabase.getAssetLibraryDirectories();
     for (const rootDir of roots) {
       if (!rootDir || !isSafeLocalPathSyntax(rootDir)) continue;
-      const catalogPath = path.join(rootDir, 'catalog.json');
-      try {
-        if (existsSync(catalogPath) && !lstatSync(catalogPath).isSymbolicLink()) {
-          const parsed = JSON.parse(readFileSync(catalogPath, 'utf8')) as {
-            readonly assets?: readonly Record<string, unknown>[];
+      const match = lookupCatalogImageAssetSync(rootDir, normalizedId);
+      if (match) {
+        const rel = match.relativePath || `images/${normalizedId}`;
+        const guarded = guardProjectAssetCandidate(rootDir, rel, {
+          requireAssetsPrefix: false,
+        });
+        if (guarded) {
+          return {
+            path: guarded,
+            displayName: match.displayName ?? path.basename(guarded),
           };
-          if (Array.isArray(parsed.assets)) {
-            const match = parsed.assets.find(
-              (entry) =>
-                typeof entry['id'] === 'string' &&
-                entry['id'].toLowerCase() === normalizedId &&
-                entry['kind'] === 'image' &&
-                entry['internal'] !== true,
-            );
-            if (match) {
-              const rel =
-                typeof match['relativePath'] === 'string' && match['relativePath'].trim().length > 0
-                  ? match['relativePath'].trim()
-                  : `images/${normalizedId}`;
-              const guarded = guardProjectAssetCandidate(rootDir, rel, {
-                requireAssetsPrefix: false,
-              });
-              if (guarded) {
-                return {
-                  path: guarded,
-                  displayName:
-                    typeof match['displayName'] === 'string' &&
-                    match['displayName'].trim().length > 0
-                      ? match['displayName'].trim()
-                      : path.basename(guarded),
-                };
-              }
-            }
-          }
         }
-      } catch {
-        /* ignore unreadable catalog.json */
       }
       const fallbackGuarded = guardProjectAssetCandidate(rootDir, `images/${normalizedId}`, {
         requireAssetsPrefix: false,
