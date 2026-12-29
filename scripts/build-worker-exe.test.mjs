@@ -36,6 +36,12 @@ test('strictly parses explicit fresh-build arguments', () => {
     ]),
     { output: 'C:/out.exe', node: 'C:/node.exe', buildMarker: 'v1.1.3', scratchRoot: 'C:/tmp' },
   );
+  assert.deepEqual(parseArgs(['--if-needed', '--build-marker', 'dev-1']), {
+    incremental: true,
+    buildMarker: 'dev-1',
+  });
+  assert.deepEqual(parseArgs(['--incremental']), { incremental: true });
+  assert.throws(() => parseArgs(['--if-needed', '--incremental']));
   assert.throws(() => parseArgs(['--build-marker', 'not safe!']));
   assert.throws(() => parseArgs(['--output', 'a', '--output', 'b']));
   assert.throws(() => parseArgs(['--unknown', 'x']));
@@ -133,4 +139,89 @@ test('does not replace an output created concurrently before publication', () =>
     /EEXIST/i,
   );
   assert.equal(readFileSync(f.output, 'utf8'), 'concurrent owner');
+});
+
+test('incremental mode short-circuits SEA prep and postject on warm cache hit and rebuilds atomically on input change', () => {
+  const f = fixture();
+  const calls = [];
+  let activeMarker = 'dev-v1';
+  const run = (program, args) => {
+    calls.push({ program, args });
+    if (args[0] === '--experimental-sea-config') {
+      const config = JSON.parse(readFileSync(args[1], 'utf8'));
+      writeFileSync(config.output, `blob:${activeMarker}`);
+      return { status: 0, stdout: '' };
+    }
+    if (args[0] === '--joy-worker-self-test') {
+      return { status: 0, stdout: `{"ok":true,"buildMarker":${JSON.stringify(activeMarker)}}\n` };
+    }
+    return { status: 0, stdout: '' };
+  };
+
+  // 1. Cold incremental build runs SEA prep + postject + self-test (3 spawns) and cleans up temp staging
+  const cold = buildWorker({
+    repoRoot: f.repo,
+    output: f.output,
+    node: f.node,
+    scratchRoot: f.root,
+    buildMarker: 'dev-v1',
+    incremental: true,
+    run,
+    env: { PATH: 'safe' },
+  });
+  assert.equal(cold.cached, false);
+  assert.equal(calls.length, 3);
+  assert.equal(existsSync(`${f.output}.cache.json`), true);
+
+  // 2. Warm incremental build with identical inputs skips SEA prep & postject (only 1 self-test probe)
+  calls.length = 0;
+  const warm = buildWorker({
+    repoRoot: f.repo,
+    output: f.output,
+    node: f.node,
+    scratchRoot: f.root,
+    buildMarker: 'dev-v1',
+    incremental: true,
+    run,
+    env: { PATH: 'safe' },
+  });
+  assert.equal(warm.cached, true);
+  assert.equal(warm.inputDigest, cold.inputDigest);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, ['--joy-worker-self-test']);
+
+  // 3. Changing buildMarker invalidates digest and atomically replaces existing output
+  calls.length = 0;
+  activeMarker = 'dev-v2';
+  const rebuilt = buildWorker({
+    repoRoot: f.repo,
+    output: f.output,
+    node: f.node,
+    scratchRoot: f.root,
+    buildMarker: 'dev-v2',
+    incremental: true,
+    run,
+    env: { PATH: 'safe' },
+  });
+  assert.equal(rebuilt.cached, false);
+  assert.notEqual(rebuilt.inputDigest, cold.inputDigest);
+  assert.equal(calls.length, 3);
+
+  // 4. Preserve mode refuses incremental reuse/replacement of existing output
+  assert.throws(
+    () =>
+      buildWorker({
+        repoRoot: f.repo,
+        output: f.output,
+        node: f.node,
+        scratchRoot: f.root,
+        buildMarker: 'dev-v2',
+        incremental: true,
+        run: () => {
+          throw new Error('must not spawn in preserve mode when output exists');
+        },
+        env: { PATH: 'safe', JOY_MEDIA_PRESERVE_BUILD_OUTPUTS: '1' },
+      }),
+    /exists/i,
+  );
 });

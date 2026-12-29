@@ -26,12 +26,14 @@ import {
   assertIsolatedSandboxTarget,
   bareImportSpecifiers,
   buildSetupJoyMediaPs1,
+  collectImportSpecifiers,
   installIsolatedWindowsApp,
   locateInstalledPackage,
   missingEntryPoints,
   packageEntryPoints,
   packageNameOf,
   readWorkspacePackages,
+  scanStagedImportsIncremental,
   snapshotDirectoryDigests,
   thirdPartyDependencyNames,
   thirdPartyRuntimeClosure,
@@ -466,6 +468,107 @@ describe('bare imports', () => {
   it('names the package of a scoped or a plain specifier', () => {
     expect(packageNameOf('@scope/name/sub/path')).toBe('@scope/name');
     expect(packageNameOf('name/sub')).toBe('name');
+  });
+});
+
+describe('single-pass and cached import scanning', () => {
+  it('extracts both workspace and bare specifiers in one AST pass identically to two-pass helpers', () => {
+    const sample = [
+      "import { a } from '@joy-media/provider-sdk';",
+      "export { b } from '@joy-media/provider-oauth/chatgpt.js';",
+      "import { chromium } from 'playwright-core';",
+      "import { local } from './relative.js';",
+      "const fs = require('node:fs');",
+      '// comment import("@joy-media/fake")',
+    ].join('\n');
+
+    expect(collectImportSpecifiers(sample)).toEqual({
+      workspace: workspaceImportSpecifiers(sample),
+      bare: bareImportSpecifiers(sample),
+    });
+  });
+
+  it('caches unchanged JS AST specifier scans by (size, mtimeMs) and re-parses only mutated files', async () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'joy-staged-scan-cache-'));
+    try {
+      const stagedRoot = join(scratch, 'unpacked');
+      const distDir = join(stagedRoot, 'dist');
+      const workerDir = join(stagedRoot, 'worker');
+      const cachePath = join(scratch, 'joy-media-staging-cache.json');
+      mkdirSync(distDir, { recursive: true });
+      mkdirSync(workerDir, { recursive: true });
+
+      writeFileSync(
+        join(distDir, 'entry.js'),
+        "import '@joy-media/project-schema';\nimport 'electron';\n",
+        'utf8',
+      );
+      writeFileSync(
+        join(workerDir, 'index.js'),
+        "import { chromium } from 'playwright-core';\nimport '@joy-media/export-core';\n",
+        'utf8',
+      );
+
+      const cold = await scanStagedImportsIncremental([distDir, workerDir], {
+        rootDir: stagedRoot,
+        cachePath,
+      });
+      expect(cold).toEqual({
+        workspaceSpecifiers: ['@joy-media/export-core', '@joy-media/project-schema'],
+        bareSpecifiers: [
+          '@joy-media/export-core',
+          '@joy-media/project-schema',
+          'electron',
+          'playwright-core',
+        ],
+        totalFiles: 2,
+        cachedFiles: 0,
+        parsedFiles: 2,
+      });
+
+      const warm = await scanStagedImportsIncremental([distDir, workerDir], {
+        rootDir: stagedRoot,
+        cachePath,
+      });
+      expect(warm.parsedFiles).toBe(0);
+      expect(warm.cachedFiles).toBe(2);
+      expect(warm.workspaceSpecifiers).toEqual(cold.workspaceSpecifiers);
+      expect(warm.bareSpecifiers).toEqual(cold.bareSpecifiers);
+
+      // Mutate only worker/index.js
+      writeFileSync(
+        join(workerDir, 'index.js'),
+        "import '@joy-media/audio-core';\nimport 'node:path';\n",
+        'utf8',
+      );
+      const updated = await scanStagedImportsIncremental([distDir, workerDir], {
+        rootDir: stagedRoot,
+        cachePath,
+      });
+      expect(updated.parsedFiles).toBe(1);
+      expect(updated.cachedFiles).toBe(1);
+      expect(updated.workspaceSpecifiers).toEqual([
+        '@joy-media/audio-core',
+        '@joy-media/project-schema',
+      ]);
+      expect(updated.bareSpecifiers).toEqual([
+        '@joy-media/audio-core',
+        '@joy-media/project-schema',
+        'electron',
+        'node:path',
+      ]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps package-release.mjs unsigned-release plan status compliant', () => {
+    const releaseSource = readFileSync(
+      join(repoRoot, 'apps', 'desktop', 'scripts', 'package-release.mjs'),
+      'utf8',
+    );
+    expect(releaseSource).toMatch(/status: 'unsigned-release'/);
+    expect(releaseSource).not.toMatch(/status: 'blocked'/);
   });
 });
 
