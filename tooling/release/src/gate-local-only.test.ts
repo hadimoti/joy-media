@@ -461,7 +461,7 @@ describe('readAttendedEvidence', () => {
         schema: KIT01_BINDING_SCHEMA,
         version: '1.1.4',
         mcpServerName: 'joy-media',
-        toolsCount: 9,
+        toolsCount: 15,
         pluginJsonSha256: pluginHash,
         mcpJsonSha256: mcpHash,
       },

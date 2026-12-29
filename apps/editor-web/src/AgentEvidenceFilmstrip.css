@@ -138,9 +138,9 @@
 }
 
 .agent-evidence-filmstrip__cursor {
+  --joy-range-track-bg: var(--joy-range-track-inset);
   inline-size: 100%;
   min-inline-size: 0;
-  accent-color: var(--joy-accent);
   direction: ltr;
 }
 

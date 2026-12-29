@@ -118,7 +118,27 @@ const PREVIEW_BOOTSTRAP = `(function () {
         var pr = parent.getBoundingClientRect();
         ctx.save();
         ctx.globalAlpha = opacity;
-        ctx.fillStyle = ps.color || '#fff';
+        var textClip = ps.webkitBackgroundClip === 'text' || ps.backgroundClip === 'text';
+        var fillColor = ps.webkitTextFillColor || ps.color || '#fff';
+        var usedGradient = false;
+        if (textClip && isTransparent(fillColor) && ps.backgroundImage && ps.backgroundImage.indexOf('gradient') !== -1) {
+          var colorMatches = ps.backgroundImage.match(/(?:rgba?\\([^)]+\\)|#[0-9a-fA-F]{3,8})/g);
+          if (colorMatches && colorMatches.length >= 2) {
+            var leftX = pr.left - rootRect.left;
+            var grad = ctx.createLinearGradient(leftX, 0, leftX + Math.max(1, pr.width), 0);
+            for (var gi = 0; gi < colorMatches.length; gi += 1) {
+              grad.addColorStop(gi / (colorMatches.length - 1), colorMatches[gi]);
+            }
+            ctx.fillStyle = grad;
+            usedGradient = true;
+          } else if (colorMatches && colorMatches.length === 1) {
+            ctx.fillStyle = colorMatches[0];
+            usedGradient = true;
+          }
+        }
+        if (!usedGradient) {
+          ctx.fillStyle = isTransparent(fillColor) ? (ps.color || '#fff') : fillColor;
+        }
         ctx.font = ps.font || '16px sans-serif';
         ctx.textBaseline = 'alphabetic';
         var metrics = ctx.measureText(text);
@@ -259,6 +279,7 @@ export interface ScenePreviewEndpoint {
  */
 const OPENFILM_PREVIEW_BRIDGE = `(function () {
   'use strict';
+  window.__MANUAL_RENDER = true;
   var instanceId = '';
   var suspended = false;
   var lastOrphaned = [];
@@ -293,7 +314,27 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
         var pr = parent.getBoundingClientRect();
         ctx.save();
         ctx.globalAlpha = opacity;
-        ctx.fillStyle = ps.color || '#fff';
+        var textClip = ps.webkitBackgroundClip === 'text' || ps.backgroundClip === 'text';
+        var fillColor = ps.webkitTextFillColor || ps.color || '#fff';
+        var usedGradient = false;
+        if (textClip && isTransparent(fillColor) && ps.backgroundImage && ps.backgroundImage.indexOf('gradient') !== -1) {
+          var colorMatches = ps.backgroundImage.match(/(?:rgba?\\([^)]+\\)|#[0-9a-fA-F]{3,8})/g);
+          if (colorMatches && colorMatches.length >= 2) {
+            var leftX = pr.left - rootRect.left;
+            var grad = ctx.createLinearGradient(leftX, 0, leftX + Math.max(1, pr.width), 0);
+            for (var gi = 0; gi < colorMatches.length; gi += 1) {
+              grad.addColorStop(gi / (colorMatches.length - 1), colorMatches[gi]);
+            }
+            ctx.fillStyle = grad;
+            usedGradient = true;
+          } else if (colorMatches && colorMatches.length === 1) {
+            ctx.fillStyle = colorMatches[0];
+            usedGradient = true;
+          }
+        }
+        if (!usedGradient) {
+          ctx.fillStyle = isTransparent(fillColor) ? (ps.color || '#fff') : fillColor;
+        }
         ctx.font = ps.font || '16px sans-serif';
         ctx.textBaseline = 'alphabetic';
         ctx.scale(sx, sy);
@@ -342,18 +383,48 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
     walk(root);
   }
 
+  function resolveSceneFrameDriver() {
+    if (window.film && typeof window.film.frame === 'function') {
+      return {
+        fn: function (t, mode) { return window.film.frame(t, mode); },
+        readsOverrides: window.film.frameReadsOverrides === true
+      };
+    }
+    if (window.openfilm && typeof window.openfilm.frame === 'function') {
+      return { fn: function (t, mode) { return window.openfilm.frame(t, mode); }, readsOverrides: false };
+    }
+    if (window.openfilm && typeof window.openfilm.render === 'function') {
+      return { fn: function (t) { return window.openfilm.render(t); }, readsOverrides: false };
+    }
+    if (window.openfilm && typeof window.openfilm.seek === 'function') {
+      return { fn: function (t) { return window.openfilm.seek(t); }, readsOverrides: false };
+    }
+    if (typeof window.renderAtTime === 'function') {
+      return { fn: function (t) { return window.renderAtTime(t); }, readsOverrides: false };
+    }
+    if (typeof window.seekTo === 'function') {
+      return { fn: function (t) { return window.seekTo(t); }, readsOverrides: false };
+    }
+    if (typeof window.__setTime === 'function') {
+      return { fn: function (t) { return window.__setTime(t); }, readsOverrides: false };
+    }
+    return null;
+  }
+
   function applyFrame(message) {
     lastUpdate = message;
     frameChain = frameChain.then(async function () {
-      if (!window.film || typeof window.film.frame !== 'function') return;
+      var driver = resolveSceneFrameDriver();
+      if (!driver) return;
+      window.__MANUAL_RENDER = true;
       var t = message.timeUs / 1000000;
-      if (window.film.frameReadsOverrides !== true && window.__joyOverrides) {
+      if (!driver.readsOverrides && window.__joyOverrides) {
         window.__joyOverrides.restoreAll();
       }
       if (window.filmHost && typeof window.filmHost.time === 'function') {
         window.filmHost.time(t, 0);
       }
-      await window.film.frame(t, message.mode || 'scrub');
+      await driver.fn(t, message.mode || 'scrub');
       if (window.filmHost && typeof window.filmHost.settle === 'function') {
         window.filmHost.settle(t);
       }
@@ -449,7 +520,7 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
 
   async function waitReady() {
     var deadline = Date.now() + 8000;
-    while (!(window.film && typeof window.film.frame === 'function')) {
+    while (!resolveSceneFrameDriver()) {
       if (Date.now() > deadline) {
         window.parent.postMessage({
           type: 'joy.scene.failure.v1',
@@ -465,7 +536,15 @@ const OPENFILM_PREVIEW_BRIDGE = `(function () {
       await new Promise(function (r) { setTimeout(r, 20); });
     }
     try {
-      await (typeof window.film.ready === 'function' ? window.film.ready() : window.film.ready);
+      var readyHook =
+        (window.film && window.film.ready !== undefined)
+          ? window.film.ready
+          : (window.openfilm && window.openfilm.ready !== undefined)
+            ? window.openfilm.ready
+            : undefined;
+      if (readyHook !== undefined) {
+        await (typeof readyHook === 'function' ? readyHook() : readyHook);
+      }
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
     } catch (error) {
       window.parent.postMessage({

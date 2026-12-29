@@ -520,16 +520,13 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     const allZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
     // :: and ::1
     if (allZeroPrefix && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
-    // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96 or NAT64 64:ff9b::/96
+    // IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::/96, NAT64 64:ff9b::/96, or Local-Use NAT64 64:ff9b:1::/48
     const isMapped = allZeroPrefix && g[5] === 0xffff;
     const isCompat = allZeroPrefix && g[5] === 0;
     const isNat64 =
-      g[0] === 0x0064 &&
-      (g[1] === 0xff9b || g[1] === 0xff9b) &&
-      g[2] === 0 &&
-      g[3] === 0 &&
-      g[4] === 0 &&
-      g[5] === 0;
+      g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+    const isLocalNat64 = g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 1;
+    if (isLocalNat64) return true;
     if (isMapped || isCompat || isNat64) {
       const v4 = `${(g[6]! >> 8) & 0xff}.${g[6]! & 0xff}.${(g[7]! >> 8) & 0xff}.${g[7]! & 0xff}`;
       return isPrivateOrReservedIp(v4);

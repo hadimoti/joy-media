@@ -118,9 +118,10 @@
   position: relative;
   z-index: 3;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 12px 14px;
   pointer-events: none;
 }
@@ -130,12 +131,16 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 
 .monitor-stage-hud-group.is-right {
   justify-content: flex-end;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .monitor-stage-pill {
@@ -143,6 +148,7 @@
   align-items: center;
   gap: 6px;
   min-height: 24px;
+  min-width: 0;
   max-width: 100%;
   padding: 0 9px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -155,8 +161,20 @@
   letter-spacing: 0.02em;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
+}
+
+.monitor-stage-pill-label {
+  display: block;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.monitor-stage-pill-sep {
+  flex-shrink: 0;
 }
 
 .monitor-stage-pill.is-subtle {
@@ -259,6 +277,7 @@
 }
 
 .monitor-stage-timecode {
+  flex-shrink: 0;
   font-family: var(--joy-font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--joy-text-secondary);
@@ -582,15 +601,31 @@
 
 /* ── Container Query Adaptations (9:16 tall, compact, zoomed-out) ────── */
 
-@container (max-width: 340px) {
+@container (max-width: 360px) {
   .monitor-stage-hud-top {
     padding: 8px 10px;
+    gap: 5px 6px;
+  }
+
+  .monitor-stage-hud-group {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+
+  .monitor-stage-hud-group.is-right {
+    flex: 1 1 100%;
+    justify-content: space-between;
   }
 
   .monitor-stage-pill {
     font-size: 12px;
     padding: 0 7px;
     min-height: 22px;
+    gap: 5px;
+  }
+
+  .monitor-stage-pill-prefix {
+    display: none;
   }
 
   .monitor-stage-slate-body {
@@ -641,7 +676,7 @@
   }
 }
 
-/* ── Whisper-Quiet Timeline Activity Strip (32px, pointer-events: none) ─ */
+/* ── Whisper-Quiet Timeline Activity Strip (32px, pointer-events: none, RTL marquee) ─ */
 
 .timeline-agent-whisper {
   position: relative;
@@ -649,12 +684,11 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
   height: 32px;
   min-height: 32px;
   max-height: 32px;
   margin: 0 8px 0 var(--timeline-track-gutter-width, 192px);
-  padding: 0 12px;
+  padding: 0;
   box-sizing: border-box;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(25, 25, 25, 0.78);
@@ -667,6 +701,34 @@
   overflow: hidden;
 }
 
+.timeline-agent-whisper-viewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.timeline-agent-whisper-marquee {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  padding-left: 100%;
+  white-space: nowrap;
+  will-change: transform;
+  animation: timeline-whisper-marquee 20s linear infinite;
+}
+
+@keyframes timeline-whisper-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
 .timeline-agent-whisper-glyph {
   flex-shrink: 0;
   color: var(--joy-accent);
@@ -674,9 +736,6 @@
 }
 
 .timeline-agent-whisper-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   unicode-bidi: plaintext;
 }
@@ -688,6 +747,11 @@
   .monitor-stage-dot {
     animation: none;
     opacity: 0.9;
+  }
+
+  .timeline-agent-whisper-marquee {
+    animation: none;
+    padding-left: 12px;
   }
 
   .monitor-stage-pill-btn,

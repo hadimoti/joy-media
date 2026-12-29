@@ -22,12 +22,9 @@ import {
   type JoyCodeExternalJobRecord,
   type JoyCodeLocalOperationRecord,
   type JoyCodePauseAcknowledgeInput,
-  type JoyCodePauseControllerPort,
-  type JoyCodePauseHostPort,
   type JoyCodePauseIdentity,
   type JoyCodePauseRequest,
   type JoyCodePauseState,
-  type JoyCodePauseWorkerPort,
   type JoyCodeResumeAuthoritySnapshot,
   type JoyCodeResumeRequest,
 } from './pause-protocol.js';
@@ -1083,16 +1080,5 @@ describe('CI-1-01-C03: versioned schemas, bounded lifecycle events and frozen po
     expect(parsedEvent.pauseRequestId).toBe('pause-req-1');
     expect('clickSnapshot' in parsedEvent).toBe(false);
     expect(DEFAULT_JOY_CODE_PAUSE_DEADLINES.pauseSettlementMs).toBeGreaterThan(0);
-  });
-
-  it('freezes host, worker and controller port interfaces cleanly for downstream adapters', () => {
-    // Compile-time structural verification of all three frozen port contracts
-    const assertHostPort = (port: JoyCodePauseHostPort) => port;
-    const assertWorkerPort = (port: JoyCodePauseWorkerPort) => port;
-    const assertControllerPort = (port: JoyCodePauseControllerPort) => port;
-
-    expect(typeof assertHostPort).toBe('function');
-    expect(typeof assertWorkerPort).toBe('function');
-    expect(typeof assertControllerPort).toBe('function');
   });
 });

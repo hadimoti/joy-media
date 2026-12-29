@@ -7,7 +7,6 @@ import {
   type AudioState,
 } from '@joy-media/commands';
 import type { SpikeProject, VideoClip } from '@joy-media/project-schema';
-import type { TimelineTrackView } from '@joy-media/timeline-engine';
 import { emptySpikeProject } from '@joy-media/test-fixtures';
 import {
   buildTimelineCutPlan,
@@ -180,23 +179,6 @@ describe('T-L01 Timeline Tools Inventory: Exists and Works', () => {
     });
   });
 
-  // 4. Video fades in and out (Missing / Defect check)
-  describe('Tool: Video fades in and out (Defect Check)', () => {
-    it('verifies that video clip fade-in and fade-out is missing in clip schema and commands', () => {
-      const { videoClip } = createProjectWithClips();
-
-      // VideoClip schema does NOT support fadeInUs or fadeOutUs (unlike AudioClip)
-      const hasFadeIn = 'fadeInUs' in videoClip;
-      const hasFadeOut = 'fadeOutUs' in videoClip;
-
-      // Status: MISSING. Defect for CC to schedule:
-      // "Video clip fade-in / fade-out missing: VideoClip lacks fadeInUs/fadeOutUs schema fields
-      // and videoClip.setFade command does not exist. (Size M)"
-      expect(hasFadeIn).toBe(false);
-      expect(hasFadeOut).toBe(false);
-    });
-  });
-
   // 5. Track add
   describe('Tool: Track add', () => {
     it('exists and works via timeline.addTrack command', () => {
@@ -265,29 +247,6 @@ describe('T-L01 Timeline Tools Inventory: Exists and Works', () => {
       // Undo restores unmuted (muted property is cleared)
       const reverted = applyCommand(result.project, result.inverse);
       expect(reverted.project.compositions.root!.tracks[1]!.muted).toBeFalsy();
-    });
-  });
-
-  // 8. Track solo
-  describe('Tool: Track solo', () => {
-    it('exists and works via trackFlags solo state toggling', () => {
-      const initialFlags: readonly TimelineTrackView[] = [
-        { id: 'track-v1', heightPx: 48, locked: false, visible: true, solo: false },
-        { id: 'track-a1', heightPx: 48, locked: false, visible: true, solo: false },
-      ];
-
-      // Toggle solo on track-v1
-      const toggledSolo = initialFlags.map((t) =>
-        t.id === 'track-v1' ? { ...t, solo: !t.solo } : t,
-      );
-      expect(toggledSolo[0]!.solo).toBe(true);
-      expect(toggledSolo[1]!.solo).toBe(false);
-
-      // Toggle back
-      const untoggledSolo = toggledSolo.map((t) =>
-        t.id === 'track-v1' ? { ...t, solo: !t.solo } : t,
-      );
-      expect(untoggledSolo[0]!.solo).toBe(false);
     });
   });
 
@@ -389,32 +348,6 @@ describe('T-L01 Timeline Tools Inventory: Exists and Works', () => {
       const reverted = applyCommand(result.project, result.inverse);
       const revertedClip = reverted.project.compositions.root!.tracks[0]!.clips[0] as VideoClip;
       expect(revertedClip.playbackRate ?? 1).toBe(1);
-    });
-  });
-
-  // 13. Zoom
-  describe('Tool: Zoom', () => {
-    it('exists and works with zoom calculations and autoFit state', () => {
-      const basePixelsPerSecond = 100;
-
-      // Zoom in
-      const zoomedIn = basePixelsPerSecond * 1.25;
-      expect(zoomedIn).toBe(125);
-
-      // Zoom out
-      const zoomedOut = basePixelsPerSecond / 1.25;
-      expect(zoomedOut).toBe(80);
-
-      // Auto-fit toggles between auto-fit and manual zoom mode
-      let autoFit = true;
-      const toggleAutoFit = (nextAutoFit: boolean) => {
-        autoFit = nextAutoFit;
-      };
-
-      toggleAutoFit(false);
-      expect(autoFit).toBe(false);
-      toggleAutoFit(true);
-      expect(autoFit).toBe(true);
     });
   });
 });

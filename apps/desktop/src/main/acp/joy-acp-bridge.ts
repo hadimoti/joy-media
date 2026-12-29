@@ -3113,17 +3113,26 @@ export function createJoyAcpBridge(options: JoyAcpBridgeOptions): JoyAcpBridge {
         if (!entry.inFlight) continue;
         entry.cancelled = true;
         flushPendingText(entry);
-        try {
-          entry.session.cancel();
-        } catch {
+        emitStream(entry, { type: 'terminal', status: 'cancelled' });
+        const closeFallback = () => {
           try {
             entry.session.close({ now: true });
           } catch {
             /* ignore close failure during cancellation */
           }
+        };
+        try {
+          Promise.resolve(entry.session.cancel()).catch(closeFallback);
+        } catch {
+          closeFallback();
         }
         entry.inFlight = false;
         entry.activeSink = null;
+      }
+      for (const [remoteRunId, remote] of activeRemoteRuns) {
+        remote.cancelled = true;
+        activeRemoteRuns.delete(remoteRunId);
+        remote.session?.close({ now: true });
       }
     },
 

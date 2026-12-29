@@ -155,4 +155,55 @@ describe('acpLiveTurnStore FIFO parallel permission queue (BUG-P13-JC-06)', () =
     acpLiveTurnStore.dismissRetainedDailies(keyA);
     expect(acpLiveTurnStore.getSnapshot().retainedDailiesByProject[keyA]).toBeUndefined();
   });
+
+  it('isolates host coordinators and pending deliveries by catalogProjectId (R7-BUG-03)', () => {
+    const fakeCoordA = { getSnapshot: () => ({ disposed: false }) } as never;
+    const fakeCoordB = { getSnapshot: () => ({ disposed: false }) } as never;
+
+    const unregisterA = acpLiveTurnStore.setHostCoordinator(
+      'local-editor-project',
+      fakeCoordA,
+      'catalog-a',
+    );
+    const unregisterB = acpLiveTurnStore.setHostCoordinator(
+      'local-editor-project',
+      fakeCoordB,
+      'catalog-b',
+    );
+
+    expect(acpLiveTurnStore.getHostCoordinator('local-editor-project', 'catalog-a')).toBe(
+      fakeCoordA,
+    );
+    expect(acpLiveTurnStore.getHostCoordinator('local-editor-project', 'catalog-b')).toBe(
+      fakeCoordB,
+    );
+    expect(
+      acpLiveTurnStore.getHostCoordinator('local-editor-project', 'catalog-c'),
+    ).toBeUndefined();
+
+    acpLiveTurnStore.queueCompletedDelivery({
+      reqId: 'req-a',
+      threadId: 'thread-shared',
+      projectId: 'local-editor-project',
+      catalogProjectId: 'catalog-a',
+      body: 'Reply for A',
+      outcome: 'completed',
+    });
+
+    expect(
+      acpLiveTurnStore.takePendingDeliveries('local-editor-project', 'thread-shared', 'catalog-b'),
+    ).toEqual([]);
+    expect(
+      acpLiveTurnStore.takePendingDeliveries('local-editor-project', 'thread-shared', 'catalog-a'),
+    ).toHaveLength(1);
+
+    unregisterA();
+    expect(
+      acpLiveTurnStore.getHostCoordinator('local-editor-project', 'catalog-a'),
+    ).toBeUndefined();
+    expect(acpLiveTurnStore.getHostCoordinator('local-editor-project', 'catalog-b')).toBe(
+      fakeCoordB,
+    );
+    unregisterB();
+  });
 });

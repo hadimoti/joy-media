@@ -126,7 +126,6 @@
 .joy-code-3d-sidebar input[type='range'] {
   width: 100%;
   min-width: 0;
-  accent-color: var(--joy-accent);
 }
 
 .joy-code-3d-sidebar .joy-code-3d-outliner {

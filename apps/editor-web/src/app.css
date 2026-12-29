@@ -41,6 +41,7 @@ textarea:focus:not(:focus-visible:not([data-joy-pointer-focus])) {
   --joy-bg-surface: #191919;
   --joy-bg-elevated: #191919;
   --joy-bg-raised: #191919;
+  --joy-range-track-inset: #0c0c0c;
 
   /* Elevated Interactive Controls, Hover, Active & Default Borders — Lightest Gray (#323232) */
   --joy-bg-control: #323232;
@@ -1690,64 +1691,78 @@ textarea::placeholder {
 }
 
 /* —— Sliders ————————————————————————————————————————————————————————
-   Range inputs were never themed, so every grade/gain/pan control rendered
-   in the UA's blue — the most conspicuous blue left in the editor (§1). The
-   track is neutral; only the thumb, the one thing you grab, carries amber. */
+   Canonical horizontal range slider matching the timeline zoom capsule:
+   4px borderless pill track + solid gold 8×12 rounded-rectangle thumb.
+   --joy-range-track-bg lets #191919 card/popover surfaces keep track contrast. */
 input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 1.1rem;
+  height: 16px;
   margin: 0;
   padding: 0;
-  background: none;
+  background: transparent;
   cursor: pointer;
 }
 input[type='range']::-webkit-slider-runnable-track {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--joy-bg-control);
-  border: 1px solid var(--joy-border);
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--joy-range-track-bg, var(--joy-bg-inset));
 }
 input[type='range']::-moz-range-track {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--joy-bg-control);
-  border: 1px solid var(--joy-border);
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--joy-range-track-bg, var(--joy-bg-inset));
 }
 input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 11px;
-  height: 11px;
-  margin-top: -5px;
+  width: 8px;
+  height: 12px;
+  margin-top: -4px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 3px;
   background: var(--joy-accent);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 55%);
+  box-shadow: none;
+  cursor: ew-resize;
 }
 input[type='range']::-moz-range-thumb {
-  width: 11px;
-  height: 11px;
+  width: 8px;
+  height: 12px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 3px;
   background: var(--joy-accent);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 55%);
+  box-shadow: none;
+  cursor: ew-resize;
 }
-input[type='range']:hover:not(:disabled)::-webkit-slider-thumb {
+input[type='range']:hover:not(:disabled)::-webkit-slider-thumb,
+input[type='range']:active:not(:disabled)::-webkit-slider-thumb {
   background: var(--joy-accent-hover);
+  box-shadow: none;
 }
-input[type='range']:hover:not(:disabled)::-moz-range-thumb {
+input[type='range']:hover:not(:disabled)::-moz-range-thumb,
+input[type='range']:active:not(:disabled)::-moz-range-thumb {
   background: var(--joy-accent-hover);
+  box-shadow: none;
+}
+input[type='range']:focus-visible:not([data-joy-pointer-focus]) {
+  outline: 1.5px solid var(--joy-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 input[type='range']:disabled {
   cursor: not-allowed;
+  opacity: 0.55;
 }
 input[type='range']:disabled::-webkit-slider-thumb {
   background: var(--joy-text-faint);
+  cursor: not-allowed;
 }
 input[type='range']:disabled::-moz-range-thumb {
   background: var(--joy-text-faint);
+  cursor: not-allowed;
 }
 /* Mixed Persian/English content: let each field follow its own text. */
 input:not([type]),
@@ -2687,7 +2702,7 @@ h2 {
   align-items: center;
   gap: 0.15rem;
   padding: 0 0.2rem;
-  border-left: 1px solid var(--joy-border);
+  border-left: 1px solid var(--joy-border-strong);
   flex: none;
 }
 .monitor-time-btn {
@@ -2700,18 +2715,28 @@ h2 {
   padding: 0;
   border: 1px solid var(--joy-border);
   border-radius: 0.2rem;
-  background: transparent;
+  background: var(--joy-bg-inset);
   color: var(--joy-text-secondary);
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
 }
-.monitor-time-btn:hover {
+.monitor-time-btn:hover:not(:disabled) {
+  border-color: var(--joy-accent);
+  background: color-mix(in srgb, var(--joy-bg-inset) 72%, var(--joy-bg-control));
   color: var(--joy-text);
 }
-.monitor-time-btn[aria-pressed='true'] {
+.monitor-time-btn[aria-pressed='true']:not(:disabled) {
   color: var(--joy-accent);
   border-color: var(--joy-accent);
+  background: var(--joy-bg-inset);
+}
+.monitor-time-btn:disabled {
+  border-color: color-mix(in srgb, var(--joy-border) 55%, transparent);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-disabled);
+  opacity: 1;
+  cursor: not-allowed;
 }
 .monitor-timecode {
   width: 7.5rem;
@@ -3561,7 +3586,8 @@ label {
   width: 1px;
   align-self: stretch;
   margin: 0.2rem 0.25rem;
-  background: var(--joy-border);
+  background: var(--joy-border-strong);
+  opacity: 1;
 }
 
 .timeline-toolbar-group {
@@ -3735,24 +3761,33 @@ label {
   padding: 0 7px;
   border: 1px solid var(--joy-border);
   border-radius: 999px;
-  background: transparent;
+  background: var(--joy-bg-inset);
 }
 .timeline-toolbar
   .timeline-toolbar-group:not(.timeline-toolbar-zoom)
-  .icon-button:hover:not(:disabled),
+  .icon-button:hover:not(:disabled) {
+  border-color: var(--joy-accent);
+  background: color-mix(in srgb, var(--joy-bg-inset) 72%, var(--joy-bg-control));
+  color: var(--joy-text);
+}
 .timeline-toolbar
   .timeline-toolbar-group:not(.timeline-toolbar-zoom)
   .icon-button[aria-expanded='true'] {
   border-color: var(--joy-accent);
+  background: var(--joy-bg-inset);
   color: var(--joy-text);
 }
 .timeline-toolbar
   .timeline-toolbar-group:not(.timeline-toolbar-zoom)
   .icon-button[aria-pressed='true']:not(:disabled) {
   border-color: color-mix(in srgb, var(--joy-accent) 75%, var(--joy-border));
+  background: var(--joy-bg-inset);
 }
 .timeline-toolbar .timeline-toolbar-group:not(.timeline-toolbar-zoom) .icon-button:disabled {
   border-color: color-mix(in srgb, var(--joy-border) 55%, transparent);
+  background: var(--joy-bg-inset);
+  color: var(--joy-text-disabled);
+  opacity: 1;
 }
 .timeline-toolbar-drawer-wrap {
   position: relative;
@@ -14981,8 +15016,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   font-size: var(--joy-type-xs);
   color: var(--joy-text-secondary);
 }
-.inspector-prop input[type='number'],
-.inspector-prop input[type='range'] {
+.inspector-prop input[type='number'] {
   width: 5.5rem;
   height: var(--control-sm);
   padding: 0 var(--space-2);
@@ -15235,7 +15269,6 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   width: 100%;
   min-width: 0;
   margin-inline: 0;
-  accent-color: var(--joy-accent);
 }
 .mask-range output {
   color: var(--joy-text);
@@ -15750,6 +15783,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   border-radius: var(--radius-sm);
   padding: 0.35rem 0.45rem;
   background: var(--joy-bg-surface);
+  --joy-range-track-bg: var(--joy-range-track-inset);
 }
 
 .inspector-effect-header {
@@ -15784,10 +15818,6 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 
 .inspector-effect-params .inspector-prop label {
   font-size: var(--joy-type-xs);
-}
-
-.inspector-effect-params .inspector-prop input[type='range'] {
-  width: 4rem;
 }
 .inspector-create-adjustment {
   justify-self: start;
@@ -15827,6 +15857,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   border: 1px solid var(--joy-border-soft);
   border-radius: var(--radius-sm);
   background: var(--joy-bg-surface);
+  --joy-range-track-bg: var(--joy-range-track-inset);
 }
 .inspector-adjustment-group > strong {
   color: var(--joy-text);
@@ -17484,14 +17515,20 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   border: 1px solid var(--joy-border);
   border-radius: 999px;
   color: var(--joy-text-secondary);
-  background: transparent;
+  background: var(--joy-bg-inset);
   font-size: var(--joy-type-xs);
   cursor: pointer;
 }
 
-.timeline-data-lanes-toggle:hover,
+.timeline-data-lanes-toggle:hover {
+  border-color: var(--joy-accent);
+  background: color-mix(in srgb, var(--joy-bg-inset) 72%, var(--joy-bg-control));
+  color: var(--joy-text);
+}
+
 .timeline-data-lanes-toggle[aria-expanded='true'] {
   border-color: var(--joy-accent);
+  background: var(--joy-bg-inset);
   color: var(--joy-text);
 }
 
@@ -19722,6 +19759,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   border: 1px solid var(--joy-border-subtle);
   border-radius: var(--radius-md);
   background: var(--joy-bg-inset);
+  --joy-range-track-bg: var(--joy-range-track-inset);
 }
 .audio-strip-head,
 .audio-mix-workspace .audio-strip-flags {
@@ -21849,6 +21887,7 @@ input[type='number']::-webkit-outer-spin-button {
   padding: 12px;
   overflow: auto;
   background: var(--joy-bg-surface);
+  --joy-range-track-bg: var(--joy-range-track-inset);
   border: 1px solid var(--joy-border-input-hover);
   border-radius: 8px;
   box-shadow: 0 12px 40px rgb(0 0 0 / 65%);
@@ -21983,7 +22022,6 @@ input[type='number']::-webkit-outer-spin-button {
 .inspector-slider-row-slider input {
   width: 100%;
   max-width: none;
-  accent-color: var(--joy-accent);
 }
 
 /* One approved selection contour; track kind rails and Monitor graphics are separate. */

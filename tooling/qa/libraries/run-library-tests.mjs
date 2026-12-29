@@ -558,7 +558,8 @@ async function main() {
             throw new Error(`No export artifact produced for ${id}`);
           }
 
-          extractExportFrame(exportPath, 1.0, exportFramePath, { width: 960, height: 540 });
+          rmSync(exportFramePath, { force: true });
+          await extractExportFrame(exportPath, 1.0, exportFramePath, { width: 960, height: 540 });
           const cmp = await compareFrames(previewPath, exportFramePath, compareDir);
           const exportMatchesPreview =
             cmp.meanAbsoluteChannelDelta <= EXPORT_COMPARE_MAX_MEAN_DELTA;

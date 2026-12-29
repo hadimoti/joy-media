@@ -98,13 +98,31 @@ export function missingEntryPoints(manifest, stagedDir, fileExists = existsSync)
 }
 
 /**
+ * Extracts both `@joy-media/*` workspace import specifiers and bare module specifiers
+ * from a single TypeScript AST parse (avoiding double `ts.createSourceFile` overhead).
+ */
+export function collectImportSpecifiers(sourceText) {
+  const all = moduleImportSpecifiers(sourceText);
+  const workspace = [];
+  const bare = [];
+  for (const specifier of all) {
+    if (specifier.startsWith('.') || specifier.startsWith('/')) continue;
+    bare.push(specifier);
+    if (specifier.startsWith('@joy-media/')) {
+      workspace.push(specifier);
+    }
+  }
+  workspace.sort();
+  bare.sort();
+  return { workspace, bare };
+}
+
+/**
  * The `@joy-media/*` specifiers that a piece of JavaScript imports, with their subpath
  * (`@joy-media/provider-oauth/chatgpt.js`): static, dynamic and CommonJS forms.
  */
 export function workspaceImportSpecifiers(sourceText) {
-  return moduleImportSpecifiers(sourceText)
-    .filter((specifier) => specifier.startsWith('@joy-media/'))
-    .sort();
+  return collectImportSpecifiers(sourceText).workspace;
 }
 
 /** Parses JavaScript before looking for actual module-specifier nodes. */
@@ -248,9 +266,147 @@ export function locateInstalledPackage(name, fromDir) {
  * imports, in the static, dynamic and CommonJS forms. Relative and absolute paths are not bare.
  */
 export function bareImportSpecifiers(sourceText) {
-  return moduleImportSpecifiers(sourceText)
-    .filter((specifier) => !specifier.startsWith('.') && !specifier.startsWith('/'))
-    .sort();
+  return collectImportSpecifiers(sourceText).bare;
+}
+
+const STAGING_IMPORT_CACHE_FORMAT = 'joy-media-staging-import-cache/v1';
+
+async function collectJavaScriptFileRecords(rootDir, folder) {
+  if (!existsSync(folder)) return [];
+  /** @type {Array<{ absPath: string, relKey: string }>} */
+  const records = [];
+  async function walk(currentDir) {
+    for (const entry of await readdir(currentDir, { withFileTypes: true })) {
+      const fullPath = resolve(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile() && /\.(?:js|mjs|cjs)$/.test(entry.name)) {
+        const relKey = fullPath
+          .slice(rootDir.length)
+          .replace(/^[\\/]+/, '')
+          .replaceAll('\\', '/');
+        records.push({ absPath: fullPath, relKey });
+      }
+    }
+  }
+  await walk(folder);
+  return records;
+}
+
+/**
+ * Scans every `.js`, `.mjs`, and `.cjs` file across `folders` for workspace and bare import
+ * specifiers using a single TypeScript AST pass per changed file, optionally backed by a
+ * `(size, mtimeMs)` JSON cache outside the staged bundle.
+ */
+export async function scanStagedImportsIncremental(folders, options = {}) {
+  const { stat, mkdir, writeFile } = await import('node:fs/promises');
+  const rootDir = resolve(options.rootDir ?? process.cwd());
+  const cachePath = typeof options.cachePath === 'string' ? resolve(options.cachePath) : undefined;
+
+  /** @type {Record<string, { size: number, mtimeMs: number, workspace: string[], bare: string[] }>} */
+  let priorEntries = {};
+  if (cachePath && existsSync(cachePath)) {
+    try {
+      const raw = JSON.parse(await readFile(cachePath, 'utf8'));
+      if (
+        raw &&
+        raw.format === STAGING_IMPORT_CACHE_FORMAT &&
+        raw.files &&
+        typeof raw.files === 'object'
+      ) {
+        priorEntries = raw.files;
+      }
+    } catch {
+      priorEntries = {};
+    }
+  }
+
+  const allRecords = (
+    await Promise.all(
+      folders.map((folder) => collectJavaScriptFileRecords(rootDir, resolve(folder))),
+    )
+  ).flat();
+
+  const workspaceSet = new Set();
+  const bareSet = new Set();
+  /** @type {Record<string, { size: number, mtimeMs: number, workspace: string[], bare: string[] }>} */
+  const nextEntries = {};
+  let cachedFiles = 0;
+  let parsedFiles = 0;
+
+  // Bounded parallel batching avoids opening hundreds of files simultaneously while saturating I/O.
+  const batchSize = 32;
+  for (let offset = 0; offset < allRecords.length; offset += batchSize) {
+    const slice = allRecords.slice(offset, offset + batchSize);
+    const sliceResults = await Promise.all(
+      slice.map(async ({ absPath, relKey }) => {
+        const fileStat = await stat(absPath);
+        const cached = priorEntries[relKey];
+        if (
+          cachePath &&
+          cached &&
+          cached.size === fileStat.size &&
+          Math.abs(cached.mtimeMs - fileStat.mtimeMs) < 0.01 &&
+          Array.isArray(cached.workspace) &&
+          Array.isArray(cached.bare)
+        ) {
+          return {
+            relKey,
+            hit: true,
+            record: cached,
+          };
+        }
+        const sourceText = await readFile(absPath, 'utf8');
+        const extracted = collectImportSpecifiers(sourceText);
+        return {
+          relKey,
+          hit: false,
+          record: {
+            size: fileStat.size,
+            mtimeMs: fileStat.mtimeMs,
+            workspace: extracted.workspace,
+            bare: extracted.bare,
+          },
+        };
+      }),
+    );
+
+    for (const item of sliceResults) {
+      if (item.hit) cachedFiles += 1;
+      else parsedFiles += 1;
+      nextEntries[item.relKey] = item.record;
+      for (const spec of item.record.workspace) workspaceSet.add(spec);
+      for (const spec of item.record.bare) bareSet.add(spec);
+    }
+  }
+
+  if (cachePath) {
+    const priorCount = Object.keys(priorEntries).length;
+    const nextCount = Object.keys(nextEntries).length;
+    if (parsedFiles > 0 || priorCount !== nextCount || !existsSync(cachePath)) {
+      await mkdir(dirname(cachePath), { recursive: true });
+      await writeFile(
+        cachePath,
+        `${JSON.stringify(
+          {
+            format: STAGING_IMPORT_CACHE_FORMAT,
+            files: nextEntries,
+          },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      );
+    }
+  }
+
+  return {
+    workspaceSpecifiers: [...workspaceSet].sort(),
+    bareSpecifiers: [...bareSet].sort(),
+    totalFiles: allRecords.length,
+    cachedFiles,
+    parsedFiles,
+  };
 }
 
 /** The package a module specifier belongs to: `@scope/name`, or the first segment otherwise. */

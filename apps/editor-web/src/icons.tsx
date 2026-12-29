@@ -1401,6 +1401,17 @@ export function ShieldIcon() {
   );
 }
 
+/** A shield with an exclamation mark — auto-approve toggle. */
+export function ShieldAlertIcon({ size = 16 }: { readonly size?: number } = {}) {
+  return (
+    <Svg size={size}>
+      <path d="M8 1.75 13.25 4v4c0 3.1-2.1 5.3-5.25 6.25C4.85 13.3 2.75 11.1 2.75 8V4Z" />
+      <path d="M8 5.15v3.6" />
+      <circle cx="8" cy="11.15" r="0.85" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 /** A spanner — tools and permissions. */
 export function WrenchIcon() {
   return (

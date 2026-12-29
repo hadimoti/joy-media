@@ -128,6 +128,9 @@ writeFileSync(
     headRevision: head.revision,
     hasElectronRunAsNode: 'ELECTRON_RUN_AS_NODE' in process.env,
     assetsDirExists: existsSync(req.liveSnapshot.assetsDir),
+    hasParentSocketArg: process.argv.includes('--joy-media-parent-socket'),
+    hasParentPipeArg: process.argv.includes('--joy-media-parent-pipe'),
+    hasLifelineFile: existsSync(join(stageDir, 'parent-lifeline.json')),
   }),
   'utf8',
 );
@@ -198,6 +201,9 @@ writeFileSync(
       headRevision: string;
       hasElectronRunAsNode: boolean;
       assetsDirExists: boolean;
+      hasParentSocketArg: boolean;
+      hasParentPipeArg: boolean;
+      hasLifelineFile: boolean;
     };
     expect(captured.req).toMatchObject({
       version: 1,
@@ -214,6 +220,14 @@ writeFileSync(
     expect(captured.headRevision).toBe('rev-42');
     expect(captured.hasElectronRunAsNode).toBe(false);
     expect(captured.assetsDirExists).toBe(true);
+    if (process.platform === 'win32') {
+      expect(captured.hasParentSocketArg).toBe(true);
+      expect(captured.hasParentPipeArg).toBe(false);
+      expect(captured.hasLifelineFile).toBe(true);
+    } else {
+      expect(captured.hasParentPipeArg).toBe(true);
+      expect(captured.hasParentSocketArg).toBe(false);
+    }
 
     // Stage dir must be cleaned up after completion
     const stageDir = readFileSync(stageDirCapturePath, 'utf8').trim();

@@ -32,6 +32,40 @@ export function HistoryPanel({ entries, onJumpTo }: HistoryPanelProps) {
   );
 }
 
+const HISTORY_SOURCE_BADGES: Record<
+  HistoryEntry['source'],
+  { readonly label: string; readonly className: string }
+> = {
+  timeline: {
+    label: 'timeline',
+    className: 'history-entry-badge history-entry-badge-timeline',
+  },
+  'visual-object': {
+    label: 'visual',
+    className: 'history-entry-badge history-entry-badge-visual-object',
+  },
+  graph: {
+    label: 'graph',
+    className: 'history-entry-badge history-entry-badge-document',
+  },
+  artifact: {
+    label: 'artifact',
+    className: 'history-entry-badge history-entry-badge-document',
+  },
+  'look-instance': {
+    label: 'look',
+    className: 'history-entry-badge history-entry-badge-document',
+  },
+  compound: {
+    label: 'compound',
+    className: 'history-entry-badge history-entry-badge-document',
+  },
+  document: {
+    label: 'document',
+    className: 'history-entry-badge history-entry-badge-document',
+  },
+};
+
 function HistoryEntryRow({
   entry,
   onJumpTo,
@@ -41,12 +75,7 @@ function HistoryEntryRow({
 }) {
   const isCurrent = entry.direction === 'current';
   const isFuture = entry.direction === 'redo';
-  const badgeClass =
-    entry.source === 'timeline'
-      ? 'history-entry-badge history-entry-badge-timeline'
-      : entry.source === 'visual-object'
-        ? 'history-entry-badge history-entry-badge-visual-object'
-        : 'history-entry-badge history-entry-badge-document';
+  const badge = HISTORY_SOURCE_BADGES[entry.source];
 
   const rowClass = [
     'history-entry',
@@ -70,9 +99,7 @@ function HistoryEntryRow({
       >
         <span className="history-entry-marker" aria-hidden="true" />
         <span className="history-entry-label">{entry.label}</span>
-        {entry.source !== 'document' && (
-          <span className={badgeClass}>{entry.source === 'timeline' ? 'timeline' : 'visual'}</span>
-        )}
+        {entry.source !== 'document' && <span className={badge.className}>{badge.label}</span>}
       </button>
     </li>
   );

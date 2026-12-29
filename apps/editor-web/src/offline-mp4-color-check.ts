@@ -130,7 +130,11 @@ export async function measureOfflineColorError(
   };
 
   try {
-    const error = await Promise.race([run(), failure, interrupted]);
+    const runPromise = run();
+    // Suppress unhandled rejections from losing promises when timeout/abort wins the race.
+    void runPromise.catch(() => undefined);
+    void failure.catch(() => undefined);
+    const error = await Promise.race([runPromise, failure, interrupted]);
     if (error !== undefined && Number.isFinite(error)) {
       if (colorErrors.size >= CACHE_LIMIT) colorErrors.delete(colorErrors.keys().next().value!);
       colorErrors.set(key, error);

@@ -17,9 +17,30 @@
   --insp-gap: var(--space-1);
 }
 
-.inspector-panel .joy-panel-body {
+/* Flush scrollbars & zero bottom dead-band (BUG-v124-05): move outer panel
+   padding inside the scrolling body and header/tabs rows so the scrollbar sits
+   flush against the panel's right edge and content extends cleanly to the bottom. */
+.inspector-panel.joy-panel-root {
+  padding: 0;
+  gap: 0;
+}
+
+.inspector-panel > .joy-panel-header {
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.inspector-panel > .inspector-mode-switch,
+.inspector-panel > .inspector-comp-timing,
+.inspector-panel > .joy-panel-tabs,
+.inspector-panel > .joy-panel-note,
+.inspector-panel > .joy-panel-hint {
+  margin-inline: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.inspector-panel > .joy-panel-body {
   gap: 8px;
-  padding-bottom: 24px;
+  padding: var(--space-2) var(--space-3) 24px;
 }
 
 .inspector-panel .section-accordion {
@@ -642,7 +663,6 @@
   width: auto;
   min-width: 0;
   margin: 0 var(--space-2);
-  accent-color: var(--joy-accent);
 }
 
 /* Actions: fixed 24 px squares. */
@@ -1070,7 +1090,6 @@
 .inspector-color-slider-row input[type='range'] {
   width: 100%;
   min-width: 0;
-  accent-color: var(--joy-accent);
 }
 
 .inspector-color-channel-pills {
@@ -1167,7 +1186,6 @@
 .inspector-speed-section input[type='range'] {
   width: 100%;
   min-width: 0;
-  accent-color: var(--joy-accent);
 }
 
 .inspector-speed-section .inspector-speed-rate {

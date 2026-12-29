@@ -1,21 +1,35 @@
 name: ci
 
-# DEVELOPMENT VERIFICATION (push-only legacy lane) — superseded by ci-dev.yml
-# for the developer feedback loop. Kept here for the legacy `push to main`
-# trigger. All jobs run on owner-controlled self-hosted runners, NOT on
-# GitHub-hosted minutes: GitHub-hosted Actions minutes/billing are
-# unavailable from Iran, so every job in this repository targets an
-# allowed PC Docker self-hosted runner label. See:
-#   - tooling/release/src/ci-runner-policy.test.ts (offline enforcement)
-#   - ops/self-hosted/linux-runner/ (Linux Docker runner contract)
-#   - docs/SELF-HOSTED-CI.md (the full runner policy)
+# MAINLINE VERIFICATION (`push` to `main` and manual `workflow_dispatch`).
+# Pull-request verification runs exclusively in `ci-dev.yml` (which owns the
+# required `development verification summary (NOT release approval)` check),
+# so `pull_request:` is intentionally omitted here to avoid running two full
+# duplicate CI suites on every PR commit.
 #
+# All jobs in this workflow target GitHub-hosted `ubuntu-latest` (free for
+# public repositories). Release and acceptance workflows run on self-hosted
+# Docker runners. See:
+#   - tooling/release/src/ci-runner-policy.test.ts (offline enforcement)
+#   - docs/SELF-HOSTED-CI.md (full runner policy)
 
 on:
   workflow_dispatch:
-  pull_request:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'STATE.md'
+      - 'CHANGELOG*'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'docs/SELF-HOSTED-CI.md'
+      - 'docs/USER-GUIDE-*.md'
+      - 'docs/DEVELOPMENT.md'
+      - 'docs/OPEN_SOURCE_RELEASE.md'
+      - 'docs/plans/**'
+      - 'docs/reviews/**'
+      - 'docs/archive/**'
+      - 'apps/site/release/**/SHA256SUMS.txt'
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -48,7 +62,39 @@ jobs:
           sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation fonts-noto-core
           ffmpeg -version
           ffprobe -version
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
+      - name: Cache TypeScript incremental builds
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            apps/**/tsconfig*.tsbuildinfo
+            packages/**/tsconfig*.tsbuildinfo
+            tooling/**/tsconfig*.tsbuildinfo
+            apps/cli/dist
+            !apps/cli/dist/joy-media-bundle.mjs
+            !apps/cli/dist/joy-media-bundle.mjs.map
+            apps/desktop/dist
+            !apps/desktop/dist/preload
+            !apps/desktop/dist/assets
+            apps/worker/dist
+            apps/editor-web/dist-types
+            packages/*/dist
+            tooling/*/dist
+          key: tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-
+            tsc-build-${{ runner.os }}-
       - run: pnpm run verify:ci
   browser-e2e:
     needs: check
@@ -84,6 +130,8 @@ jobs:
           echo "PLAYWRIGHT_HTML_REPORT=$RUNNER_TEMP/playwright-report-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT_TEST_RESULTS_DIR=$RUNNER_TEMP/playwright-test-results-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -103,9 +151,59 @@ jobs:
           sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation fonts-noto-core
           ffmpeg -version
           ffprobe -version
+      - name: Resolve pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
+      - name: Cache TypeScript incremental builds
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            apps/**/tsconfig*.tsbuildinfo
+            packages/**/tsconfig*.tsbuildinfo
+            tooling/**/tsconfig*.tsbuildinfo
+            apps/cli/dist
+            !apps/cli/dist/joy-media-bundle.mjs
+            !apps/cli/dist/joy-media-bundle.mjs.map
+            apps/desktop/dist
+            !apps/desktop/dist/preload
+            !apps/desktop/dist/assets
+            apps/worker/dist
+            apps/editor-web/dist-types
+            packages/*/dist
+            tooling/*/dist
+          key: tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'apps/*/tsconfig.json', 'packages/*/tsconfig.json', 'tooling/*/tsconfig.json') }}-
+            tsc-build-${{ runner.os }}-
       - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Resolve Playwright version
+        id: playwright-version
+        shell: bash
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.playwright-cache.outputs.cache-hit }}" == "true" ]]; then
+            pnpm exec playwright install-deps chromium
+          else
+            pnpm exec playwright install --with-deps chromium
+          fi
       - name: Run browser audit (${{ matrix.project }})
         run: pnpm exec playwright test ${{ matrix.spec }} --project=${{ matrix.project }} --workers=1
       - name: Verify no checkout residue (browser audit)

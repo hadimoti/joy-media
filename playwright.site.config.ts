@@ -4,6 +4,11 @@ import { defineConfig, devices } from '@playwright/test';
 // `wrangler pages dev dist` serves the built output, including _headers and the 404.html fallback.
 const sitePort = process.env.JOY_MEDIA_SITE_PORT ?? '8788';
 const siteBaseUrl = process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${sitePort}`;
+const siteServeCommand = `pnpm --filter @joy-media/site exec wrangler pages dev dist --ip 127.0.0.1 --port ${sitePort}`;
+const siteWebServerCommand =
+  process.env.SITE_SKIP_BUILD === '1'
+    ? siteServeCommand
+    : `pnpm --filter @joy-media/site build && ${siteServeCommand}`;
 
 export default defineConfig({
   testDir: './tests/site',
@@ -30,7 +35,7 @@ export default defineConfig({
   webServer:
     process.env.PLAYWRIGHT_BASE_URL === undefined
       ? {
-          command: `pnpm --filter @joy-media/site build && pnpm --filter @joy-media/site exec wrangler pages dev dist --ip 127.0.0.1 --port ${sitePort}`,
+          command: siteWebServerCommand,
           url: siteBaseUrl,
           reuseExistingServer: !process.env.CI,
           timeout: 180_000,

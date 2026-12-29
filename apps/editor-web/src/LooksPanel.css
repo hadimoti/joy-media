@@ -161,8 +161,8 @@
 }
 
 .joy-looks-slider {
+  --joy-range-track-bg: var(--joy-range-track-inset);
   width: 100%;
-  accent-color: var(--joy-accent);
 }
 
 .joy-looks-number {

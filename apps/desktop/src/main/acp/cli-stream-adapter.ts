@@ -1689,8 +1689,16 @@ export class CliStreamSession {
     }
 
     // codex exec --json - (reads prompt safely from stdin)
+    // Match Claude (`--dangerously-skip-permissions`) and Qwen (`--permission-mode bypass_permissions`)
+    // so non-interactive `codex exec` never rejects JOY MCP tool calls (`joy_edit`, etc.) or
+    // external project/export writes under `approval_policy=never`.
     const env = codexLaunchEnv(cliPath);
-    const args = ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write'];
+    const args = [
+      'exec',
+      '--json',
+      '--skip-git-repo-check',
+      '--dangerously-bypass-approvals-and-sandbox',
+    ];
     if (safeModel) args.push('-m', safeModel);
     if (this.selectedReasoningEffort !== null && this.selectedReasoningEffort !== 'off') {
       args.push('-c', `model_reasoning_effort=${JSON.stringify(this.selectedReasoningEffort)}`);

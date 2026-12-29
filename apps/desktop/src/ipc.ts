@@ -321,6 +321,8 @@ export const IPC_CHANNELS = [
   'desktop.asset-library.add-directory',
   'desktop.asset-library.remove-directory',
   'desktop.asset-library.get-catalog',
+  'desktop.asset-library.get-entry',
+  'desktop.asset-library.query',
   'desktop.asset-library.get-3d-index',
   'desktop.asset-library.read-3d-model',
   'desktop.asset-library.read-original',

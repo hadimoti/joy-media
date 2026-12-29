@@ -42,8 +42,11 @@ describe('joy-plugin CLI', () => {
     });
   });
 
-  it('binds the local v1.1.4 bundle to both skills and the active checkout stdio MCP entrypoint', () => {
+  it('binds the local plugin bundle to both skills and the active checkout stdio MCP entrypoint', () => {
     const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+    const desktopPackage = JSON.parse(
+      readFileSync(join(repoRoot, 'apps', 'desktop', 'package.json'), 'utf8'),
+    ) as { version: string };
     const plugin = JSON.parse(
       readFileSync(join(repoRoot, '.codex-plugin', 'plugin.json'), 'utf8'),
     ) as {
@@ -54,7 +57,7 @@ describe('joy-plugin CLI', () => {
       skills: string;
     };
     expect(plugin.name).toBe('joy-media-local');
-    expect(plugin.version).toBe('1.1.4');
+    expect(plugin.version).toBe(desktopPackage.version);
     expect(plugin.skills).toBe('./skills/');
     expect(plugin.mcpServers).toBe('./.mcp.json');
     expect(plugin.description).toContain('joy-media-desktop');

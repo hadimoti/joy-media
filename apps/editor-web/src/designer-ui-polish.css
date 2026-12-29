@@ -273,6 +273,7 @@
 .timeline-toolbar-sep {
   margin-inline: 0.35rem;
   background: var(--joy-border-strong);
+  opacity: 1;
 }
 
 .timeline-toolbar-group {

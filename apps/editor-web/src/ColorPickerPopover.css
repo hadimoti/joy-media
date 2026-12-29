@@ -52,6 +52,7 @@
 }
 .joy-color-hue {
   height: 14px;
+  cursor: ew-resize;
   background: linear-gradient(
     to right,
     #f00 0%,
@@ -83,6 +84,12 @@
 }
 .joy-color-hue .joy-color-marker {
   top: 50%;
+  width: 8px;
+  height: 16px;
+  border-radius: 3px;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35);
 }
 
 .joy-color-hex {

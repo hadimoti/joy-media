@@ -38,6 +38,7 @@ import {
   type VisualObjectV1,
 } from '@joy-media/project-schema';
 import { SceneOverridesSection } from './inspector/SceneOverridesSection.js';
+import { getAgentHtmlSceneRecord } from './html-scene-text-slots.js';
 import type { AudioCommand, AudioState } from '@joy-media/commands';
 import { applyAudioCommand } from '@joy-media/commands';
 import type {
@@ -55,6 +56,7 @@ import {
 import { evaluateUniversalObjectTransform } from '@joy-media/evaluator';
 import {
   hasKeyframeAtCurve,
+  parentChain,
   removeKeyframe,
   resolveObjectTransformWithExpressions,
   sampleCurve,
@@ -1923,6 +1925,7 @@ export function InspectorPanel({
         (target.agentSceneId !== undefined || (target.domOverrides?.length ?? 0) > 0) && (
           <SceneOverridesSection
             sceneId={target.agentSceneId ?? target.scenePackageId ?? target.id}
+            agentScene={getAgentHtmlSceneRecord(project, target.agentSceneId)}
             overrides={target.domOverrides ?? []}
             onChange={(nextOverrides) => {
               if (project === undefined || editorContext?.replaceVisualProject === undefined)
@@ -2076,7 +2079,9 @@ export function InspectorPanel({
             (entry) => entry.effectInstanceId !== undefined,
           );
           const parentCandidates = Object.values(allObjects).filter(
-            (candidate) => candidate.id !== target.id,
+            (candidate) =>
+              candidate.id !== target.id &&
+              !parentChain(candidate.id, allObjects).some((ancestor) => ancestor.id === target.id),
           );
           if (
             animatedProperties.length === 0 &&

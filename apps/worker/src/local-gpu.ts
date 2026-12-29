@@ -346,8 +346,24 @@ interface CancellableProcessResult {
   readonly stderr: string;
 }
 
+function killChildTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' && child.pid !== undefined && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      /* fall back to direct child signal */
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    /* child may already have exited */
+  }
+}
+
 /** Async subprocess boundary used by long ML work; cancellation never blocks the poll loop. */
-function runCancellableProcess(
+export function runCancellableProcess(
   command: string,
   args: readonly string[],
   cancelled: () => boolean,
@@ -356,35 +372,50 @@ function runCancellableProcess(
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...args], {
       shell: options.shell ?? false,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const startedAt = Date.now();
+    let terminating = false;
+    let terminateStatus: number | undefined;
+    let terminateReason: string | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearTimers = (): void => {
+      clearInterval(cancelTimer);
+      clearTimeout(timeoutTimer);
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    };
     const finish = (result: CancellableProcessResult): void => {
       if (settled) return;
       settled = true;
-      clearInterval(cancelTimer);
-      clearTimeout(timeoutTimer);
+      clearTimers();
       resolve(result);
     };
+    const terminate = (status: number, reason: string): void => {
+      if (settled || terminating) return;
+      terminating = true;
+      terminateStatus = status;
+      terminateReason = reason;
+      clearInterval(cancelTimer);
+      clearTimeout(timeoutTimer);
+      killChildTree(child, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        if (!settled) killChildTree(child, 'SIGKILL');
+      }, 1_000);
+      killTimer.unref();
+    };
     const cancelTimer = setInterval(() => {
-      if (
-        !cancelled() &&
-        (options.timeoutMs === undefined || Date.now() - startedAt < options.timeoutMs)
-      )
-        return;
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        if (!settled) child.kill('SIGKILL');
-      }, 1_000).unref();
-      finish({ status: 130, stdout, stderr: cancelled() ? 'canceled' : 'process timeout' });
+      if (!cancelled()) return;
+      terminate(130, 'canceled');
     }, 250);
     const timeoutTimer = setTimeout(
       () => {
-        child.kill('SIGTERM');
-        finish({ status: 124, stdout, stderr: 'process timeout' });
+        terminate(124, 'process timeout');
       },
       options.timeoutMs ?? 10 * 60_000,
     );
@@ -397,11 +428,16 @@ function runCancellableProcess(
     child.once('error', (error) => {
       if (!settled) {
         settled = true;
-        clearInterval(cancelTimer);
-        clearTimeout(timeoutTimer);
+        clearTimers();
         reject(error);
       }
     });
-    child.once('close', (status) => finish({ status: status ?? 1, stdout, stderr }));
+    child.once('close', (status) => {
+      if (terminateReason !== undefined && terminateStatus !== undefined) {
+        finish({ status: terminateStatus, stdout, stderr: terminateReason });
+        return;
+      }
+      finish({ status: status ?? 1, stdout, stderr });
+    });
   });
 }

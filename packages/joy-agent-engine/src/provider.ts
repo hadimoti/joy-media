@@ -68,12 +68,8 @@ export function createHardenedFetch(
             return;
           }
           controller.enqueue(result.value);
-        } catch (error) {
-          controller.error(
-            error instanceof Error
-              ? new Error('JOY_AGENT_RESPONSE_TOO_LARGE')
-              : new Error('JOY_AGENT_CORS_OR_NETWORK'),
-          );
+        } catch {
+          controller.error(new Error('JOY_AGENT_CORS_OR_NETWORK'));
         }
       },
       cancel(reason) {

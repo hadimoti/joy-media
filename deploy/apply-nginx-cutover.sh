@@ -112,7 +112,7 @@ check_probe() {
   local url="$1"
   local expected="$2"
   local code
-  code="$(curl -k -s -o /dev/null -w "%{http_code}" "$url" -H "Host: joyst.ir")"
+  code="$(curl -k -s -o /dev/null -w "%{http_code}" "$url" -H "Host: joyst.ir")" || code="000"
   if [[ "$code" != "$expected" ]]; then
     echo "PROBE_FAIL $url expected $expected got $code" >&2
     restore

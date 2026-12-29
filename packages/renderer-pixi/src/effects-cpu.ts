@@ -14,7 +14,7 @@ import {
   rectangleMaskAlpha,
   rectangleMaskGeometry,
 } from '@joy-media/visual-effects';
-import { applyColorGradeV2 } from './color-grade-math.js';
+import { applyPreparedColorGradeV2ToPixels, prepareColorGradeV2 } from './color-grade-math.js';
 import type { ParsedCubeLut } from './lut.js';
 
 export function isIdentityColorGrade(grade: ColorGradeIR | undefined): boolean {
@@ -91,31 +91,42 @@ export function applyColorGradeToPixels(
   cubeLut?: ParsedCubeLut,
 ): void {
   if (grade === undefined || isIdentityColorGrade(grade)) return;
+  if (grade.version === 2) {
+    applyPreparedColorGradeV2ToPixels(pixels, prepareColorGradeV2(grade, cubeLut));
+    return;
+  }
+  const channelLut = new Float64Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    channelLut[i] = gradeChannel(i / 255, grade);
+  }
+  const saturation = grade.saturation;
+  const contrastAmount = grade.lutId === 'contrast' ? 0.25 : grade.lutId === 'rec709' ? 0.1 : 0;
+  if (saturation === 1) {
+    const byteLut = new Uint8Array(256);
+    for (let i = 0; i < 256; i += 1) {
+      let v = channelLut[i]!;
+      if (contrastAmount !== 0) v = contrastChannel(v, contrastAmount);
+      byteLut[i] = clampByte(v * 255);
+    }
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      pixels[offset] = byteLut[pixels[offset]!]!;
+      pixels[offset + 1] = byteLut[pixels[offset + 1]!]!;
+      pixels[offset + 2] = byteLut[pixels[offset + 2]!]!;
+    }
+    return;
+  }
   for (let offset = 0; offset < pixels.length; offset += 4) {
-    let r = pixels[offset]! / 255;
-    let g = pixels[offset + 1]! / 255;
-    let b = pixels[offset + 2]! / 255;
-    if (grade.version === 2) {
-      [r, g, b] = applyColorGradeV2(r, g, b, grade, cubeLut);
-    } else {
-      r = gradeChannel(r, grade);
-      g = gradeChannel(g, grade);
-      b = gradeChannel(b, grade);
-      if (grade.saturation !== 1) {
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        r = lum + (r - lum) * grade.saturation;
-        g = lum + (g - lum) * grade.saturation;
-        b = lum + (b - lum) * grade.saturation;
-      }
-      if (grade.lutId === 'contrast') {
-        r = contrastChannel(r, 0.25);
-        g = contrastChannel(g, 0.25);
-        b = contrastChannel(b, 0.25);
-      } else if (grade.lutId === 'rec709') {
-        r = contrastChannel(r, 0.1);
-        g = contrastChannel(g, 0.1);
-        b = contrastChannel(b, 0.1);
-      }
+    let r = channelLut[pixels[offset]!]!;
+    let g = channelLut[pixels[offset + 1]!]!;
+    let b = channelLut[pixels[offset + 2]!]!;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = lum + (r - lum) * saturation;
+    g = lum + (g - lum) * saturation;
+    b = lum + (b - lum) * saturation;
+    if (contrastAmount !== 0) {
+      r = contrastChannel(r, contrastAmount);
+      g = contrastChannel(g, contrastAmount);
+      b = contrastChannel(b, contrastAmount);
     }
     pixels[offset] = clampByte(r * 255);
     pixels[offset + 1] = clampByte(g * 255);
@@ -215,20 +226,39 @@ export function applyVignetteToPixels(
   height: number,
   amount: number,
 ): void {
-  if (amount <= 0) return;
-  const cx = width / 2;
-  const cy = height / 2;
+  if (amount <= 0 || width <= 0 || height <= 0) return;
+  const cx = width * 0.5;
+  const cy = height * 0.5;
   const maxDist = Math.hypot(cx, cy);
+  if (maxDist <= 0) return;
+  const innerRadius = 0.35 * maxDist;
+  const innerRadiusSq = innerRadius * innerRadius;
+  const invOuterSpan = amount / (0.65 * maxDist);
+  const rowStride = width * 4;
   for (let y = 0; y < height; y++) {
+    const dy = y - cy;
+    const dySq = dy * dy;
+    const rowOffset = y * rowStride;
     for (let x = 0; x < width; x++) {
-      const dist = Math.hypot(x - cx, y - cy) / maxDist;
-      const vig = Math.max(0, (dist - 0.35) / 0.65) * amount;
+      const dx = x - cx;
+      const distSq = dx * dx + dySq;
+      if (distSq <= innerRadiusSq) continue;
+      const vig = (Math.sqrt(distSq) - innerRadius) * invOuterSpan;
       if (vig <= 0) continue;
-      const offset = (y * width + x) * 4;
+      const offset = rowOffset + x * 4;
       const factor = 1 - vig;
-      pixels[offset] = clampByte(pixels[offset]! * factor);
-      pixels[offset + 1] = clampByte(pixels[offset + 1]! * factor);
-      pixels[offset + 2] = clampByte(pixels[offset + 2]! * factor);
+      if (factor <= 0) {
+        pixels[offset] = 0;
+        pixels[offset + 1] = 0;
+        pixels[offset + 2] = 0;
+      } else {
+        const r = pixels[offset]! * factor;
+        const g = pixels[offset + 1]! * factor;
+        const b = pixels[offset + 2]! * factor;
+        pixels[offset] = r >= 255 ? 255 : (r + 0.5) | 0;
+        pixels[offset + 1] = g >= 255 ? 255 : (g + 0.5) | 0;
+        pixels[offset + 2] = b >= 255 ? 255 : (b + 0.5) | 0;
+      }
     }
   }
 }

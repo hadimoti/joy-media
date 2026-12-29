@@ -133,6 +133,7 @@ import {
 import { ASSET_CATEGORY_ICONS } from './asset-library-icons.js';
 import { renderCategoryRailIcon } from './asset-category-rail-icons.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
+import { buildIndexed3dModels, filterIndexed3dModels } from './asset-library-3d-search.js';
 import {
   LIBRARY_CATALOG_ASSET_ID_PATTERN,
   type LibraryPlacementFence,
@@ -2562,32 +2563,15 @@ export function AssetLibraryPanel({
     return [...counts.entries()].sort((left, right) => right[1] - left[1]);
   }, [models3d]);
 
-  const filteredModels3d = useMemo(() => {
-    const searchTerms = deferredQuery
-      .normalize('NFC')
-      .trim()
-      .toLocaleLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    const list = models3d.filter((model) => {
-      if (category3d !== 'all' && model.category !== category3d) return false;
-      if (searchTerms.length === 0) return true;
-      const displayTitle = format3dModelDisplayTitle(model);
-      const searchable =
-        `${displayTitle} ${model.title} ${model.relativePath} ${model.category} ${model.subcategory ?? ''} ${model.pack ?? ''} ${model.source ?? ''} ${(model.tags ?? []).join(' ')}`
-          .normalize('NFC')
-          .toLocaleLowerCase();
-      return searchTerms.every((term) => searchable.includes(term));
-    });
-    if (sort === 'size') return [...list].sort((a, b) => b.bytes - a.bytes);
-    if (sort === 'tags')
-      return [...list].sort(
-        (a, b) =>
-          a.category.localeCompare(b.category) ||
-          format3dModelDisplayTitle(a).localeCompare(format3dModelDisplayTitle(b)),
-      );
-    return list;
-  }, [category3d, deferredQuery, models3d, sort]);
+  const indexedModels3d = useMemo(
+    () => buildIndexed3dModels(models3d, format3dModelDisplayTitle),
+    [models3d],
+  );
+
+  const filteredModels3d = useMemo(
+    () => filterIndexed3dModels(indexedModels3d, category3d, deferredQuery, sort),
+    [category3d, deferredQuery, indexedModels3d, sort],
+  );
 
   useEffect(() => {
     setPage3d(1);

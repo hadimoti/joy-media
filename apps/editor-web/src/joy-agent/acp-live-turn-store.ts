@@ -94,6 +94,7 @@ export interface AcpPendingCompletedDelivery {
   readonly reqId: string;
   readonly threadId: string;
   readonly projectId: string;
+  readonly catalogProjectId?: string | undefined;
   readonly body: string;
   readonly outcome: 'completed' | 'failed' | 'cancelled';
   readonly parts?: readonly JoyCodeMessagePart[] | undefined;
@@ -422,10 +423,17 @@ class AcpLiveTurnStore {
     this.#pendingDeliveries.set(delivery.reqId, delivery);
   }
 
-  takePendingDeliveries(projectId: string, threadId: string): AcpPendingCompletedDelivery[] {
+  takePendingDeliveries(
+    projectId: string,
+    threadId: string,
+    catalogProjectId?: string | undefined,
+  ): AcpPendingCompletedDelivery[] {
     const matched: AcpPendingCompletedDelivery[] = [];
     for (const [reqId, delivery] of this.#pendingDeliveries) {
-      if (delivery.projectId === projectId && delivery.threadId === threadId) {
+      if (
+        matchesAcpProjectScope(delivery, projectId, catalogProjectId) &&
+        delivery.threadId === threadId
+      ) {
         matched.push(delivery);
         this.#pendingDeliveries.delete(reqId);
       }
@@ -433,17 +441,26 @@ class AcpLiveTurnStore {
     return matched;
   }
 
-  setHostCoordinator(projectId: string, coordinator: JoyCodeSessionCoordinator): () => void {
-    this.#hostCoordinators.set(projectId, coordinator);
+  setHostCoordinator(
+    projectId: string,
+    coordinator: JoyCodeSessionCoordinator,
+    catalogProjectId?: string | undefined,
+  ): () => void {
+    const projectKey = buildAcpProjectKey(projectId, catalogProjectId);
+    this.#hostCoordinators.set(projectKey, coordinator);
     return () => {
-      if (this.#hostCoordinators.get(projectId) === coordinator) {
-        this.#hostCoordinators.delete(projectId);
+      if (this.#hostCoordinators.get(projectKey) === coordinator) {
+        this.#hostCoordinators.delete(projectKey);
       }
     };
   }
 
-  getHostCoordinator(projectId: string): JoyCodeSessionCoordinator | undefined {
-    const coord = this.#hostCoordinators.get(projectId);
+  getHostCoordinator(
+    projectId: string,
+    catalogProjectId?: string | undefined,
+  ): JoyCodeSessionCoordinator | undefined {
+    const projectKey = buildAcpProjectKey(projectId, catalogProjectId);
+    const coord = this.#hostCoordinators.get(projectKey);
     if (coord === undefined || coord.getSnapshot().disposed) return undefined;
     return coord;
   }
