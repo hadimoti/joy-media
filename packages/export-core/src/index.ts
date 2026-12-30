@@ -653,7 +653,7 @@ function isHardwareFallbackFailure(
   const encoderName = h264EncoderFfmpegName(backend);
   if (nvencBusy(encoderName, stderr)) return true;
   if (backend === 'nvenc') return isNvencStartupFailure(stderr);
-  return /(?:Unknown encoder|Error creating a MFX session|CreateComponent|Cannot init|No capable devices|hw_device)/iu.test(
+  return /(?:Unknown encoder|Error creating a MFX session|CreateComponent|Cannot init|No capable devices|hw_device|Failed to initiali[sz]e VAAPI|No VA display found|Cannot open \/dev\/dri\/|vaInitialize failed|Device creation failed|Impossible to convert between the formats supported by the filter)/iu.test(
     stderr,
   );
 }
@@ -716,7 +716,7 @@ export async function runWithHardwareEncoderFallback<T>(
       } else if (nvencBusy(encoder, error)) {
         reason = 'nvenc-busy';
       } else if (
-        /(?:Unknown encoder|Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)|No (?:NVENC capable|capable) devices|Error creating a MFX session|CreateComponent|Cannot init CUDA|CUDA_ERROR_NO_DEVICE)/iu.test(
+        /(?:Unknown encoder|Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)|No (?:NVENC capable|capable) devices|Error creating a MFX session|CreateComponent|Cannot init CUDA|CUDA_ERROR_NO_DEVICE|Failed to initiali[sz]e VAAPI|No VA display found|Cannot open \/dev\/dri\/|vaInitialize failed|Device creation failed|Impossible to convert between the formats supported by the filter)/iu.test(
           msg,
         )
       ) {
@@ -1038,6 +1038,7 @@ export type {
 export {
   acquireNvencSlot,
   alphaCompositeFilter,
+  DEFAULT_VAAPI_DEVICE,
   FRAMES_709,
   HARDWARE_ENCODERS,
   NVENC_LIMIT,
@@ -1047,12 +1048,19 @@ export {
   proresOptions,
   resolveNvencFallbackChain,
   TRANSIENT_NVENC_ENCODE,
+  VAAPI_UPLOAD_FILTER,
+  vaapiDevice,
+  vaapiOptions,
+  vaapiVideoFilter,
   withNvencSlot,
 } from './vendor/openfilm/prores-encoders.js';
 export type {
   ChipCodec,
   ProresEncoderArgs,
   ProresOptionsInput,
+  VaapiEncoder,
+  VaapiEncoderArgs,
+  VaapiOptionsInput,
 } from './vendor/openfilm/prores-encoders.js';
 export {
   allocateLanes,

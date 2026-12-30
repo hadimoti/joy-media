@@ -219,14 +219,23 @@ function readLoadingLogoDataUrl(): string | undefined {
 }
 
 /**
- * The JOY mark as a Windows icon for every window (title bar, taskbar, Alt+Tab), so Electron's own icon never shows when
- * the app runs from electron.exe. `copy-static.mjs` puts the file in `dist/assets`; a development run reads the build folder.
+ * The JOY mark as a window icon (title bar, taskbar, Alt+Tab), so Electron's own icon never shows when
+ * the app runs from the Electron binary. On Linux it prefers PNG (falling back to ICO if missing);
+ * on Windows it uses ICO. `copy-static.mjs` puts the file in `dist/assets`; a development run reads the build folder.
  */
 function windowIconOption(): { icon?: string } {
-  const candidates = [
-    join(__dirname, '..', 'assets', 'joy-media.ico'),
-    join(__dirname, '..', '..', 'build', 'joy-media.ico'),
-  ];
+  const candidates =
+    process.platform === 'linux'
+      ? [
+          join(__dirname, '..', 'assets', 'joy-media.png'),
+          join(__dirname, '..', '..', 'build', 'joy-media.png'),
+          join(__dirname, '..', 'assets', 'joy-media.ico'),
+          join(__dirname, '..', '..', 'build', 'joy-media.ico'),
+        ]
+      : [
+          join(__dirname, '..', 'assets', 'joy-media.ico'),
+          join(__dirname, '..', '..', 'build', 'joy-media.ico'),
+        ];
   const icon = candidates.find((candidate) => existsSync(candidate));
   return icon === undefined ? {} : { icon };
 }
@@ -321,6 +330,21 @@ const testDownloadDirectory = process.argv.includes(DESKTOP_TEST_MODE_FLAG)
       userDataDirectory: app.getPath('userData'),
     })
   : undefined;
+
+// Configure Linux Ozone display backend before app.whenReady(). Honor an explicit override
+// via JOY_MEDIA_OZONE_PLATFORM or existing CLI flags, and never force --no-sandbox.
+if (
+  process.platform === 'linux' &&
+  !app.commandLine.hasSwitch('ozone-platform') &&
+  !app.commandLine.hasSwitch('ozone-platform-hint')
+) {
+  const ozoneOverride = process.env['JOY_MEDIA_OZONE_PLATFORM']?.trim();
+  if (ozoneOverride && ozoneOverride !== 'auto') {
+    app.commandLine.appendSwitch('ozone-platform', ozoneOverride);
+  } else {
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  }
+}
 
 // Privileged so the packaged renderer behaves like https:// (fetch, CSP, secure context)
 // instead of the restricted "file://"-style origin Electron gives unregistered schemes.
@@ -2540,6 +2564,8 @@ if (invalidManagedProfile) {
       registerJoyProtocol(app, {
         execPath: process.execPath,
         localAppData: process.env['LOCALAPPDATA'],
+        platform: process.platform,
+        appImage: process.env['APPIMAGE'],
       });
     }
 

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { statSync, type BigIntStats } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, open, realpath, link, unlink, type FileHandle } from 'node:fs/promises';
+import { lstat, open, realpath, link, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 
 function isExistingDirectory(candidate: string | undefined): candidate is string {
@@ -70,6 +70,18 @@ async function moveWindowsFileWithoutReplacement(stage: string, target: string):
       throw Object.assign(new Error('The destination already exists.'), { code: 'EEXIST' });
     throw error;
   }
+}
+
+async function movePosixFileWithoutReplacement(stage: string, target: string): Promise<void> {
+  // Primary publication uses atomic hardlink (`link`); this EXDEV fallback runs only on POSIX
+  // when `stage` is already a verified, fsynced sibling temp file in the destination directory.
+  try {
+    await lstat(target);
+    throw Object.assign(new Error('The destination already exists.'), { code: 'EEXIST' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  await rename(stage, target);
 }
 
 /** Publish a verified copy to a newly selected name. The parent must be user-controlled. */
@@ -165,19 +177,30 @@ export async function publishVerifiedMp4(
       await createLink(stage, target);
       destinationMayExist = true;
     } catch (error) {
-      if (!LINK_UNAVAILABLE.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      if (process.platform !== 'win32') throw new NativeExportDestinationUnsupported();
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (!LINK_UNAVAILABLE.has(code)) throw error;
+      if (process.platform !== 'win32' && code !== 'EXDEV') {
+        throw new NativeExportDestinationUnsupported();
+      }
       if (
         (await realpath(selectedParent)) !== directory ||
         !same(parent, await lstat(directory, { bigint: true }))
       )
         throw new Error('The export destination changed.');
-      destinationMayExist = true;
-      try {
-        await moveWindowsFileWithoutReplacement(stage, target);
-      } catch (moveError) {
-        if ((moveError as NodeJS.ErrnoException).code === 'EEXIST') destinationMayExist = false;
-        throw moveError;
+      if (process.platform === 'win32') {
+        destinationMayExist = true;
+        try {
+          await moveWindowsFileWithoutReplacement(stage, target);
+        } catch (moveError) {
+          if ((moveError as NodeJS.ErrnoException).code === 'EEXIST') destinationMayExist = false;
+          throw moveError;
+        }
+      } else {
+        if (!same(staged, await lstat(stage, { bigint: true }))) {
+          throw new Error('The export destination changed.');
+        }
+        await movePosixFileWithoutReplacement(stage, target);
+        destinationMayExist = true;
       }
     }
     published = await open(destination, 'r');

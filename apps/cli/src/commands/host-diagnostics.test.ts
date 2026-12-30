@@ -157,7 +157,7 @@ it('copies only validated Desktop evidence and drops injected paths and credenti
 
 it('returns a JSON unknown result for local checks on an unsupported platform', async () => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  Object.defineProperty(process, 'platform', { value: 'linux' });
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
   const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   try {

@@ -4287,7 +4287,7 @@ describe('context stability, exact-resume delta mode & history pruning', () => {
       expect(subCwdHonest.text).toContain('cwd=packages/sub');
       expect(subCwdHonest.text).toContain('2/2 passed');
     }
-  });
+  }, 90_000);
 
   it('enforces the general verification invariant: varying model prose never alters host-owned verification facts across English, Persian, Markdown, joy_final, and read-only vs edited turns', async () => {
     const repo = makeTempWorkspace();

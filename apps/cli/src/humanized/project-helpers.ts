@@ -63,9 +63,13 @@ export const SEC = 1_000_000;
 
 /** Resolve the CLI's platform-specific default project database in a sandbox. */
 export function defaultProjectDbPath(sb: Sandbox): string {
-  return process.platform === 'win32'
-    ? join(sb.home, 'AppData', 'Roaming', '@joy-media', 'desktop', 'joy-media.sqlite3')
-    : join(sb.joyDir, 'joy-media.sqlite3');
+  if (process.platform === 'win32') {
+    return join(sb.home, 'AppData', 'Roaming', '@joy-media', 'desktop', 'joy-media.sqlite3');
+  }
+  if (process.platform === 'linux') {
+    return join(sb.home, '.config', '@joy-media', 'desktop', 'joy-media.sqlite3');
+  }
+  return join(sb.joyDir, 'joy-media.sqlite3');
 }
 
 /** Expect a run to have succeeded (exit 0), with the full transcript on failure. */

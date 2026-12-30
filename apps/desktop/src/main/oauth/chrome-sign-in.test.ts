@@ -58,6 +58,19 @@ describe('Chrome selection', () => {
     expect(existingChromeRoot(fixture.home)).toBeUndefined();
     fixture.alias = false;
   });
+  it('discovers Linux Chrome/Chromium profile roots using XDG_CONFIG_HOME or ~/.config', () => {
+    const xdgRoot = existingChromeRoot('/home/joy', 'linux', {
+      XDG_CONFIG_HOME: '/custom/config',
+    });
+    expect(xdgRoot).toBe(join('/custom/config', 'google-chrome'));
+
+    const fallbackRoot = existingChromeRoot('/home/joy', 'linux', {});
+    expect(fallbackRoot).toBe(join('/home/joy', '.config', 'google-chrome'));
+
+    fixture.missing = true;
+    expect(existingChromeRoot('/home/joy', 'linux', {})).toBeUndefined();
+    fixture.missing = false;
+  });
   it.runIf(process.platform === 'win32')(
     'routes a single opaque argument using the OS account and no shell, and sanitizes launch failures',
     async () => {

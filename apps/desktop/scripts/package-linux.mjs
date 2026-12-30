@@ -2,15 +2,20 @@
 import { cp, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import {
+  LINUX_DESKTOP_ENTRY_PATH,
+  LINUX_ICON_PATH,
+  formatLinuxDesktopEntry,
   hostInventory,
   inventoryFiles,
   linuxCliLauncher,
+  linuxDesktopLauncher,
   linuxWorkerLauncher,
   reserveFreshOutput,
   copyIntoReservedOutput,
   validateLinuxElf,
+  validatePngBytes,
   assertStagedFiles,
   validateCliSbom,
 } from './host-inventory.mjs';
@@ -67,10 +72,13 @@ for (const path of [
   'renderer/headless-render.html',
   'worker/index.js',
   'dist/jobs/one-shot-worker.js',
+  'dist/assets/joy-media.png',
 ]) {
   if (!appFiles.some((file) => file.path === path))
     throw new Error(`Prebuilt app is missing ${path}`);
 }
+const appIconBytes = await regular(resolve(args.app, 'dist/assets/joy-media.png'));
+validatePngBytes(appIconBytes);
 if (!appFiles.some((file) => file.path.startsWith('node_modules/')))
   throw new Error('Prebuilt app is missing staged runtime dependencies');
 const inputModes = Object.fromEntries(
@@ -197,6 +205,27 @@ await writeFile(resolve(args.output, 'bin/joy-worker'), linuxWorkerLauncher(), {
   mode: 0o755,
   flag: 'wx',
 });
+const desktopLauncherBytes = Buffer.from(linuxDesktopLauncher());
+await writeFile(resolve(args.output, 'bin/joy-media-desktop'), desktopLauncherBytes, {
+  mode: 0o755,
+  flag: 'wx',
+});
+const desktopEntryBytes = Buffer.from(
+  formatLinuxDesktopEntry({ exec: 'joy-media-desktop %U', version: packageVersion }),
+  'utf8',
+);
+const desktopEntryOutputPath = resolve(args.output, LINUX_DESKTOP_ENTRY_PATH);
+await mkdir(dirname(desktopEntryOutputPath), { recursive: true });
+await writeFile(desktopEntryOutputPath, desktopEntryBytes, {
+  mode: 0o644,
+  flag: 'wx',
+});
+const iconOutputPath = resolve(args.output, LINUX_ICON_PATH);
+await mkdir(dirname(iconOutputPath), { recursive: true });
+await writeFile(iconOutputPath, appIconBytes, {
+  mode: 0o644,
+  flag: 'wx',
+});
 const finalSource = {
   sourceCommit: git('rev-parse', 'HEAD'),
   sourceTree: git('rev-parse', 'HEAD^{tree}'),
@@ -230,10 +259,13 @@ const mapped = [
 ];
 const extra = [
   ['bin/joy-worker', Buffer.from(linuxWorkerLauncher()), 0o755],
+  ['bin/joy-media-desktop', desktopLauncherBytes, 0o755],
   ['bin/joy-cli-node', nodeBytes, inputModes.node],
   ['bin/NODE-LICENSE.txt', nodeLicense, inputModes['node-license']],
   ['ELECTRON-NOTICES.txt', electronNotices, inputModes['electron-notices']],
   ['resources/app/cli/joy-media-bundle.mjs', cliBytes, inputModes.cli],
+  [LINUX_DESKTOP_ENTRY_PATH, desktopEntryBytes, 0o644],
+  [LINUX_ICON_PATH, appIconBytes, 0o644],
   ...['joy', 'joy-media'].map((name) => [`bin/${name}`, Buffer.from(linuxCliLauncher()), 0o755]),
 ];
 for (const [path, bytes, mode] of extra)

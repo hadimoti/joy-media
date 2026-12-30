@@ -201,7 +201,13 @@ describe('createWorkerSupervisor', () => {
     const child = Object.assign(new EventEmitter(), { pid: 123 }) as EventEmitter & SupervisedChild;
     const kill = vi.fn((_signal?: NodeJS.Signals) => false);
     child.kill = kill;
-    const supervisor = createWorkerSupervisor({ spawn: () => child, command: 'node' });
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      killProcessGroup: () => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      },
+    });
     supervisor.start();
     supervisor.stop();
     expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
@@ -215,7 +221,13 @@ describe('createWorkerSupervisor', () => {
       return true;
     });
     child.kill = kill;
-    const supervisor = createWorkerSupervisor({ spawn: () => child, command: 'node' });
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      killProcessGroup: () => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      },
+    });
     supervisor.start();
     const stopping = supervisor.stopAndWait();
     expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
@@ -237,7 +249,13 @@ describe('createWorkerSupervisor', () => {
     const child = Object.assign(new EventEmitter(), { pid: 123 }) as EventEmitter & SupervisedChild;
     const kill = vi.fn((_signal?: NodeJS.Signals) => true);
     child.kill = kill;
-    const supervisor = createWorkerSupervisor({ spawn: () => child, command: 'node' });
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      killProcessGroup: () => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      },
+    });
     supervisor.start();
     const stopping = supervisor.stopAndWait();
     child.emit('error', new Error('kill failed'));
@@ -690,5 +708,51 @@ describe('createWorkerSupervisor', () => {
       connection: 'starting',
       lastError: 'Local service could not run: spawn ENOENT',
     });
+  });
+
+  it('spawns detached and kills the negative process group on Linux with safe ESRCH fallback', () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const child = Object.assign(new EventEmitter(), { pid: 4321 }) as EventEmitter &
+        SupervisedChild;
+      const childKill = vi.fn(() => true);
+      child.kill = childKill;
+      let capturedOptions: { detached?: boolean } | undefined;
+      const supervisor = createWorkerSupervisor({
+        spawn: (_cmd, _args, options) => {
+          capturedOptions = options;
+          return child;
+        },
+        command: 'node',
+      });
+      supervisor.start();
+      expect(capturedOptions?.detached).toBe(true);
+
+      supervisor.stop();
+      expect(killSpy).toHaveBeenCalledWith(-4321, 'SIGTERM');
+      expect(childKill).not.toHaveBeenCalled();
+
+      // Simulate ESRCH from process-group kill -> falls back to proc.kill(signal).
+      killSpy.mockImplementationOnce(() => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      });
+      const child2 = Object.assign(new EventEmitter(), { pid: 5432 }) as EventEmitter &
+        SupervisedChild;
+      const child2Kill = vi.fn(() => {
+        throw Object.assign(new Error('already gone'), { code: 'ESRCH' });
+      });
+      child2.kill = child2Kill;
+      const supervisor2 = createWorkerSupervisor({ spawn: () => child2, command: 'node' });
+      supervisor2.start();
+      supervisor2.stop();
+      expect(killSpy).toHaveBeenCalledWith(-5432, 'SIGTERM');
+      expect(child2Kill).toHaveBeenCalledWith('SIGTERM');
+      expect(supervisor2.status().lastError).toBeUndefined();
+    } finally {
+      killSpy.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
   });
 });

@@ -38,12 +38,14 @@ export async function copyDesktopStaticFiles({
   /** @type {Record<string, unknown>} */
   const ipcChannelsModule = require(ipcChannelsPath);
 
-  const [preloadSource, headlessRenderBytes, ipcChannelsBytes, iconBytes] = await Promise.all([
-    readFile(resolve(srcPreloadDir, 'preload.cjs'), 'utf8'),
-    readFile(resolve(srcPreloadDir, 'headless-render.cjs')),
-    readFile(ipcChannelsPath),
-    readFile(resolve(desktopRoot, 'build', 'joy-media.ico')),
-  ]);
+  const [preloadSource, headlessRenderBytes, ipcChannelsBytes, iconBytes, iconPngBytes] =
+    await Promise.all([
+      readFile(resolve(srcPreloadDir, 'preload.cjs'), 'utf8'),
+      readFile(resolve(srcPreloadDir, 'headless-render.cjs')),
+      readFile(ipcChannelsPath),
+      readFile(resolve(desktopRoot, 'build', 'joy-media.ico')),
+      readFile(resolve(desktopRoot, 'build', 'joy-media.png')),
+    ]);
 
   // The preload destructures what it needs from ipc-channels.cjs and the list of names grows (T-H01
   // added two), so match the whole statement and inline every export instead of one fixed line.
@@ -70,14 +72,16 @@ export async function copyDesktopStaticFiles({
       { relativePath: 'preload/preload.cjs', content: inlinedPreload },
       { relativePath: 'preload/ipc-channels.cjs', content: ipcChannelsBytes },
       { relativePath: 'assets/joy-media.ico', content: iconBytes },
+      { relativePath: 'assets/joy-media.png', content: iconPngBytes },
     ]);
-    writtenFiles = 4;
+    writtenFiles = 5;
   } else {
     const results = await Promise.all([
       writeBufferIfChanged(resolve(distPreloadDir, 'headless-render.cjs'), headlessRenderBytes),
       writeTextFileIfChanged(resolve(distPreloadDir, 'preload.cjs'), inlinedPreload),
       writeBufferIfChanged(resolve(distPreloadDir, 'ipc-channels.cjs'), ipcChannelsBytes),
       writeBufferIfChanged(resolve(distAssetsDir, 'joy-media.ico'), iconBytes),
+      writeBufferIfChanged(resolve(distAssetsDir, 'joy-media.png'), iconPngBytes),
     ]);
     for (const item of results) {
       if (item.written) writtenFiles += 1;
@@ -86,7 +90,7 @@ export async function copyDesktopStaticFiles({
   }
 
   stdout.write(`Wrote self-contained preload bridge into ${distPreloadDir}\n`);
-  stdout.write(`Copied the JOY window icon into ${distAssetsDir}\n`);
+  stdout.write(`Copied the JOY window icons (.ico, .png) into ${distAssetsDir}\n`);
   return { writtenFiles, skippedFiles };
 }
 

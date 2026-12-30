@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_VAAPI_DEVICE,
+  DESKTOP_HARDWARE_ENCODER_CHAIN,
+  DESKTOP_VAAPI_UPLOAD_FILTER,
   GPU_ENCODE_FALLBACK_ARGUMENT,
   GPU_ENCODE_FALLBACK_FEATURE,
   GPU_FAST_FAIL_EXIT_CODE,
   applyGpuEncodeFallback,
+  buildDesktopVaapiArgs,
+  buildDesktopVaapiProbeArgs,
+  getDesktopHardwareEncoderChain,
   installGpuEncodeFallback,
   isGpuFastFail,
+  probeDesktopVaapiSupport,
+  runDesktopEncodeWithFallback,
   shouldRelaunchForGpuEncodeFallback,
   type GpuChildProcessGone,
   type GpuEncodeFallbackHost,
@@ -185,5 +193,165 @@ describe('GPU encode fallback', () => {
     expect(session.relaunches).toEqual([]);
     expect(session.exits()).toEqual([]);
     expect(session.logs).toEqual([]);
+  });
+});
+
+describe('platform-aware hardware encoder chain & VAAPI guard', () => {
+  it('preserves DESKTOP_HARDWARE_ENCODER_CHAIN and selects platform-specific chains', () => {
+    expect(DESKTOP_HARDWARE_ENCODER_CHAIN).toEqual([
+      'h264_nvenc',
+      'h264_qsv',
+      'h264_amf',
+      'libx264',
+    ]);
+    expect(getDesktopHardwareEncoderChain('win32')).toEqual([
+      'h264_nvenc',
+      'h264_qsv',
+      'h264_amf',
+      'libx264',
+    ]);
+    expect(getDesktopHardwareEncoderChain('linux')).toEqual([
+      'h264_nvenc',
+      'h264_vaapi',
+      'libx264',
+    ]);
+    expect(getDesktopHardwareEncoderChain('linux', { vaapiAvailable: false })).toEqual([
+      'h264_nvenc',
+      'libx264',
+    ]);
+    expect(getDesktopHardwareEncoderChain('darwin')).toEqual(['h264_videotoolbox', 'libx264']);
+  });
+
+  it('wires -vaapi_device and format=nv12,hwupload safely for VAAPI args and probe', () => {
+    expect(buildDesktopVaapiArgs()).toEqual({
+      encoder: 'h264_vaapi',
+      device: DEFAULT_VAAPI_DEVICE,
+      inputArgs: ['-vaapi_device', '/dev/dri/renderD128'],
+      videoFilter: DESKTOP_VAAPI_UPLOAD_FILTER,
+      encoderArgs: ['-c:v', 'h264_vaapi'],
+    });
+
+    expect(
+      buildDesktopVaapiArgs({
+        device: '/dev/dri/renderD129',
+        baseFilter: 'scale=1920:1080,',
+      }),
+    ).toEqual({
+      encoder: 'h264_vaapi',
+      device: '/dev/dri/renderD129',
+      inputArgs: ['-vaapi_device', '/dev/dri/renderD129'],
+      videoFilter: 'scale=1920:1080,format=nv12,hwupload',
+      encoderArgs: ['-c:v', 'h264_vaapi'],
+    });
+
+    // Does not duplicate hwupload if caller already uploaded frames.
+    expect(buildDesktopVaapiArgs({ baseFilter: 'format=nv12,hwupload' }).videoFilter).toBe(
+      'format=nv12,hwupload',
+    );
+    expect(() => buildDesktopVaapiArgs({ device: '/dev/dri/renderD128\0bad' })).toThrow(RangeError);
+
+    expect(buildDesktopVaapiProbeArgs('/dev/dri/renderD128', 'h264_vaapi')).toEqual([
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-vaapi_device',
+      '/dev/dri/renderD128',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=c=black:s=64x64:d=0.1',
+      '-vf',
+      'format=nv12,hwupload',
+      '-frames:v',
+      '1',
+      '-c:v',
+      'h264_vaapi',
+      '-f',
+      'null',
+      '-',
+    ]);
+  });
+
+  it('probes VAAPI only on Linux when the render device exists', () => {
+    let deviceChecks = 0;
+    let probeCalls = 0;
+    const deviceExists = () => {
+      deviceChecks++;
+      return true;
+    };
+    const runProbe = () => {
+      probeCalls++;
+      return true;
+    };
+
+    expect(probeDesktopVaapiSupport({ platform: 'win32', deviceExists, runProbe })).toBe(false);
+    expect(probeDesktopVaapiSupport({ platform: 'darwin', deviceExists, runProbe })).toBe(false);
+    expect(deviceChecks).toBe(0);
+    expect(probeCalls).toBe(0);
+
+    expect(
+      probeDesktopVaapiSupport({
+        platform: 'linux',
+        deviceExists: () => {
+          deviceChecks++;
+          return false;
+        },
+        runProbe,
+      }),
+    ).toBe(false);
+    expect(deviceChecks).toBe(1);
+    expect(probeCalls).toBe(0);
+
+    expect(probeDesktopVaapiSupport({ platform: 'linux', deviceExists, runProbe })).toBe(true);
+    expect(deviceChecks).toBe(2);
+    expect(probeCalls).toBe(1);
+  });
+
+  it('walks linux nvenc -> vaapi -> libx264 when VAAPI probe succeeds and skips vaapi when probe fails', async () => {
+    const triedWithVaapi: string[] = [];
+    const fallbacksWithVaapi: string[] = [];
+    const resVaapi = await runDesktopEncodeWithFallback(
+      async (encoder) => {
+        triedWithVaapi.push(encoder);
+        if (encoder === 'h264_nvenc') {
+          throw new Error('OpenEncodeSessionEx failed: maximum number of concurrent sessions');
+        }
+        if (encoder === 'h264_vaapi') {
+          throw new Error('Failed to initialise VAAPI connection: -1 (unknown libva error).');
+        }
+        return encoder;
+      },
+      {
+        platform: 'linux',
+        vaapiProbe: () => true,
+        onFallback: (r) => fallbacksWithVaapi.push(`${r.from}->${r.to}:${r.reason}`),
+      },
+    );
+    expect(triedWithVaapi).toEqual(['h264_nvenc', 'h264_vaapi', 'libx264']);
+    expect(resVaapi.encoder).toBe('libx264');
+    expect(fallbacksWithVaapi).toEqual([
+      'h264_nvenc->h264_vaapi:nvenc-busy',
+      'h264_vaapi->libx264:hardware-unavailable',
+    ]);
+
+    const triedNoVaapi: string[] = [];
+    const fallbacksNoVaapi: string[] = [];
+    const resNoVaapi = await runDesktopEncodeWithFallback(
+      async (encoder) => {
+        triedNoVaapi.push(encoder);
+        if (encoder === 'h264_nvenc') {
+          throw new Error('Cannot load libcuda.so.1');
+        }
+        return encoder;
+      },
+      {
+        platform: 'linux',
+        vaapiProbe: () => false,
+        onFallback: (r) => fallbacksNoVaapi.push(`${r.from}->${r.to}:${r.reason}`),
+      },
+    );
+    expect(triedNoVaapi).toEqual(['h264_nvenc', 'libx264']);
+    expect(resNoVaapi.encoder).toBe('libx264');
+    expect(fallbacksNoVaapi).toEqual(['h264_nvenc->libx264:hardware-unavailable']);
   });
 });

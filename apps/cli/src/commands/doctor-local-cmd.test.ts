@@ -33,22 +33,32 @@ vi.mock('node:fs', async (importOriginal) => {
 const SAVED_ENV = [
   'HOME',
   'USERPROFILE',
+  'XDG_CONFIG_HOME',
   'JOY_MEDIA_HOME',
+  'JOY_MEDIA_ASSET_LIBRARY',
   'JOY_MODELS_DIR',
   'JOY_MEDIA_SQLITE_PATH',
 ];
 let saved: Record<string, string | undefined> = {};
 let home = '';
 
-/** Runs the check as if on Windows, so the drive logic is exercised on every CI host. */
-async function onWindows<T>(run: () => Promise<T>): Promise<T> {
+/** Runs the check as if on the given platform, so Windows and Linux logic run on every CI host. */
+async function onPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
   const original = Object.getOwnPropertyDescriptor(process, 'platform');
-  Object.defineProperty(process, 'platform', { value: 'win32' });
+  Object.defineProperty(process, 'platform', { value: platform });
   try {
     return await run();
   } finally {
     if (original !== undefined) Object.defineProperty(process, 'platform', original);
   }
+}
+
+async function onWindows<T>(run: () => Promise<T>): Promise<T> {
+  return onPlatform('win32', run);
+}
+
+async function onLinux<T>(run: () => Promise<T>): Promise<T> {
+  return onPlatform('linux', run);
 }
 
 /** The drive list the fake query answers with: the test folder's drive is fixed, and Z: is a network drive. */
@@ -95,17 +105,92 @@ afterEach(() => {
 });
 
 describe('explicit local check', () => {
-  it('refuses off Windows and reads nothing', async () => {
-    const original = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'linux' });
-    try {
-      captureOutput();
-      expect(await handleDoctorLocalCommand()).toBe(2);
-    } finally {
-      if (original !== undefined) Object.defineProperty(process, 'platform', original);
-    }
+  it('refuses unsupported platforms and reads nothing', async () => {
+    captureOutput();
+    expect(await onPlatform('darwin', () => handleDoctorLocalCommand())).toBe(2);
     expect(vi.mocked(existsSync)).not.toHaveBeenCalled();
     expect(vi.mocked(readdirSync)).not.toHaveBeenCalled();
+  });
+
+  it('runs on Linux without invoking PowerShell and checks XDG DB, POSIX venvs, asset library, and disk space', async () => {
+    delete process.env.JOY_MEDIA_HOME;
+    const xdgDir = join(home, 'xdg-config');
+    const desktopDb = join(xdgDir, '@joy-media', 'desktop', 'joy-media.sqlite3');
+    mkdirSync(join(xdgDir, '@joy-media', 'desktop'), { recursive: true });
+    writeFileSync(desktopDb, 'sqlite');
+
+    const assetsDir = join(home, 'joy-media-assets');
+    mkdirSync(assetsDir, { recursive: true });
+
+    // Create one POSIX venv using bin/python and another using bin/python3
+    const venv1 = join(home, '.joy-media', 'venv-realesrgan', 'bin');
+    const venv2 = join(home, '.joy-media', 'venv-tts', 'bin');
+    mkdirSync(venv1, { recursive: true });
+    mkdirSync(venv2, { recursive: true });
+    writeFileSync(join(venv1, 'python'), '');
+    writeFileSync(join(venv2, 'python3'), '');
+
+    process.env.XDG_CONFIG_HOME = xdgDir;
+    const output = captureOutput();
+
+    expect(await onLinux(() => handleDoctorLocalCommand({ json: true }))).toBe(0);
+    expect(vi.mocked(spawnSync)).not.toHaveBeenCalled();
+    const report = JSON.parse(output().slice(output().indexOf('{')));
+    expect(report.status).toBe('checked');
+    expect(report.checks).toContainEqual({ id: 'database', status: 'present' });
+    expect(report.checks).toContainEqual({
+      id: 'legacy-environments',
+      status: 'inventory',
+      count: 2,
+    });
+    expect(report.checks).toContainEqual({ id: 'asset-library', status: 'present' });
+    expect(report.checks).toContainEqual(
+      expect.objectContaining({
+        id: 'disk-space',
+        status: 'present',
+        freeBytes: expect.any(Number),
+      }),
+    );
+  });
+
+  it('reports missing asset library and refuses linked paths on Linux', async () => {
+    delete process.env.JOY_MEDIA_HOME;
+    const target = join(home, 'elsewhere');
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, join(home, '.joy-media'), 'junction');
+    process.env.JOY_MEDIA_ASSET_LIBRARY = join(home, 'missing-assets');
+    const output = captureOutput();
+
+    expect(await onLinux(() => handleDoctorLocalCommand({ json: true }))).toBe(0);
+    const report = JSON.parse(output().slice(output().indexOf('{')));
+    expect(report.checks).toContainEqual({ id: 'database', status: 'unknown' });
+    expect(report.checks).toContainEqual({ id: 'asset-library', status: 'missing' });
+    expect(report.checks).toContainEqual({ id: 'provider-settings', status: 'unknown' });
+  });
+
+  it('reports a UNC model folder as not checked on Linux and never lists it', async () => {
+    process.env.JOY_MODELS_DIR = '\\\\server\\share\\models';
+    const output = captureOutput();
+
+    expect(await onLinux(() => handleDoctorLocalCommand())).toBe(0);
+
+    expect(output()).toContain('Local Model Weights: not checked');
+    const listed = vi.mocked(readdirSync).mock.calls.map(([path]) => String(path));
+    expect(listed.some((path) => path.startsWith('\\\\'))).toBe(false);
+  });
+
+  it('uses legacy ~/.joy-media DB on Linux when Desktop XDG DB is absent and legacy DB exists', async () => {
+    delete process.env.JOY_MEDIA_HOME;
+    const xdgDir = join(home, 'empty-xdg');
+    const legacyDir = join(home, '.joy-media');
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, 'joy-media.sqlite3'), 'legacy');
+    process.env.XDG_CONFIG_HOME = xdgDir;
+    const output = captureOutput();
+
+    expect(await onLinux(() => handleDoctorLocalCommand({ json: true }))).toBe(0);
+    const report = JSON.parse(output().slice(output().indexOf('{')));
+    expect(report.checks).toContainEqual({ id: 'database', status: 'present' });
   });
 
   it('reports a network database path as not checked and never inspects it', async () => {

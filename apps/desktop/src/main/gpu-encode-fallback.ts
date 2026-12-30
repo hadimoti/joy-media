@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
 /**
  * Crash-triggered, per-launch fallback for the Media Foundation video encoder.
  *
@@ -97,9 +100,143 @@ export function installGpuEncodeFallback(
   });
 }
 
+/** Default Linux DRM render node used for VAAPI encoding. */
+export const DEFAULT_VAAPI_DEVICE = '/dev/dri/renderD128';
+
+/** Required software-to-VAAPI frame upload filter for Linux VAAPI encoders. */
+export const DESKTOP_VAAPI_UPLOAD_FILTER = 'format=nv12,hwupload';
+
+export interface DesktopEncoderChainOptions {
+  /**
+   * Optional VAAPI probe result for Linux. When explicitly `false`, `h264_vaapi` is omitted so
+   * callers never emit broken VAAPI FFmpeg arguments.
+   */
+  readonly vaapiAvailable?: boolean | undefined;
+}
+
+export interface DesktopVaapiArgs {
+  readonly encoder: string;
+  readonly device: string;
+  readonly inputArgs: readonly string[];
+  readonly videoFilter: string;
+  readonly encoderArgs: readonly string[];
+}
+
+export interface DesktopVaapiProbeOptions {
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly device?: string | undefined;
+  readonly encoder?: string | undefined;
+  readonly ffmpegPath?: string | undefined;
+  readonly deviceExists?: ((device: string) => boolean) | undefined;
+  readonly runProbe?: ((args: readonly string[]) => boolean) | undefined;
+}
+
+/**
+ * Return the deterministic FFmpeg H.264 hardware encoder fallback chain for `platform`:
+ * - `win32` (and fallback for other platforms): `h264_nvenc` -> `h264_qsv` -> `h264_amf` -> `libx264`
+ * - `linux`: `h264_nvenc` -> `h264_vaapi` -> `libx264` (keeps `h264_nvenc` #1 and skips Windows-only `h264_amf`)
+ * - `darwin`: `h264_videotoolbox` -> `libx264`
+ */
+export function getDesktopHardwareEncoderChain(
+  platform: NodeJS.Platform = process.platform,
+  options?: DesktopEncoderChainOptions,
+): readonly string[] {
+  if (platform === 'linux') {
+    if (options?.vaapiAvailable === false) {
+      return ['h264_nvenc', 'libx264'];
+    }
+    return ['h264_nvenc', 'h264_vaapi', 'libx264'];
+  }
+  if (platform === 'darwin') {
+    return ['h264_videotoolbox', 'libx264'];
+  }
+  return ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264'];
+}
+
+/**
+ * Build safe FFmpeg arguments for a Linux VAAPI encoder with `-vaapi_device` and
+ * `format=nv12,hwupload` wired together so VAAPI is never invoked without a device or upload step.
+ */
+export function buildDesktopVaapiArgs(
+  options: {
+    readonly device?: string | undefined;
+    readonly encoder?: string | undefined;
+    readonly baseFilter?: string | undefined;
+  } = {},
+): DesktopVaapiArgs {
+  const device = options.device?.trim() || DEFAULT_VAAPI_DEVICE;
+  if (device.includes('\0')) {
+    throw new RangeError('VAAPI device path must not contain null bytes.');
+  }
+  const encoder = options.encoder?.trim() || 'h264_vaapi';
+  const trimmedBase = options.baseFilter?.trim().replace(/,+$/, '');
+  const videoFilter = trimmedBase
+    ? /\bhwupload\b/.test(trimmedBase)
+      ? trimmedBase
+      : `${trimmedBase},${DESKTOP_VAAPI_UPLOAD_FILTER}`
+    : DESKTOP_VAAPI_UPLOAD_FILTER;
+  return {
+    encoder,
+    device,
+    inputArgs: ['-vaapi_device', device],
+    videoFilter,
+    encoderArgs: ['-c:v', encoder],
+  };
+}
+
+/** Build a minimal FFmpeg null-mux probe command that validates VAAPI device init + hwupload + encode. */
+export function buildDesktopVaapiProbeArgs(
+  device: string = DEFAULT_VAAPI_DEVICE,
+  encoder: string = 'h264_vaapi',
+): readonly string[] {
+  const vaapi = buildDesktopVaapiArgs({ device, encoder });
+  return [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    ...vaapi.inputArgs,
+    '-f',
+    'lavfi',
+    '-i',
+    'color=c=black:s=64x64:d=0.1',
+    '-vf',
+    vaapi.videoFilter,
+    '-frames:v',
+    '1',
+    ...vaapi.encoderArgs,
+    '-f',
+    'null',
+    '-',
+  ];
+}
+
+/**
+ * Probe whether Linux VAAPI encoding works on `device` with `-vaapi_device` and
+ * `format=nv12,hwupload`. Immediately returns `false` on non-Linux platforms or when the render
+ * node is missing so no unnecessary probes are spawned.
+ */
+export function probeDesktopVaapiSupport(options: DesktopVaapiProbeOptions = {}): boolean {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'linux') return false;
+  const device = options.device?.trim() || DEFAULT_VAAPI_DEVICE;
+  if (device.includes('\0')) return false;
+  const deviceExists = options.deviceExists ?? existsSync;
+  if (!deviceExists(device)) return false;
+  const args = buildDesktopVaapiProbeArgs(device, options.encoder ?? 'h264_vaapi');
+  if (options.runProbe) return Boolean(options.runProbe(args));
+  const result = spawnSync(options.ffmpegPath ?? 'ffmpeg', [...args], {
+    shell: false,
+    stdio: 'ignore',
+    timeout: 5_000,
+  });
+  return result.error === undefined && result.status === 0;
+}
+
 /**
  * Deterministic Windows/cross-platform FFmpeg H.264 hardware encoder fallback chain:
  * `h264_nvenc` -> `h264_qsv` -> `h264_amf` -> `libx264`.
+ * Preserved for backwards compatibility; prefer `getDesktopHardwareEncoderChain()` for
+ * platform-aware selection.
  */
 export const DESKTOP_HARDWARE_ENCODER_CHAIN: readonly string[] = [
   'h264_nvenc',
@@ -115,7 +252,7 @@ const NON_RETRYABLE_ENCODE_ERROR_RE =
   /no space left on device|permission denied|input\/output error|error writing|invalid data found|enospc/i;
 
 const HARDWARE_STARTUP_FAILURE_RE =
-  /Unknown encoder|Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)|No (?:NVENC capable|capable) devices found|Driver does not support|Cannot init CUDA|CUDA_ERROR_NO_DEVICE|Error creating a MFX session|CreateComponent.*AMF|amf.*failed/i;
+  /Unknown encoder|Cannot load (?:nvcuda|libcuda|nvEncodeAPI|libnvidia-encode)|No (?:NVENC capable|capable) devices found|Driver does not support|Cannot init CUDA|CUDA_ERROR_NO_DEVICE|Error creating a MFX session|CreateComponent.*AMF|amf.*failed|Failed to initiali[sz]e VAAPI|No VA display found|Cannot open \/dev\/dri\/|vaInitialize failed|Device creation failed|Impossible to convert between the formats supported by the filter/i;
 
 export type DesktopEncoderFallbackReason =
   'nvenc-busy' | 'encoder-stalled' | 'hardware-unavailable';
@@ -222,15 +359,17 @@ function classifyHardwareFallbackReason(
 }
 
 /**
- * Execute an FFmpeg hardware encode across the deterministic fallback chain
- * (`h264_nvenc` -> `h264_qsv` -> `h264_amf` -> `libx264`), guarding each attempt with
- * `desktopEncoderWait` and falling back automatically on `ENCODER_STALLED`, `nvencBusy`,
- * or unavailable hardware encoders while never retrying cancellation or disk/permission errors.
+ * Execute an FFmpeg hardware encode across the platform-aware deterministic fallback chain
+ * (`getDesktopHardwareEncoderChain()`), guarding each attempt with `desktopEncoderWait` and
+ * falling back automatically on `ENCODER_STALLED`, `nvencBusy`, or unavailable hardware encoders
+ * while never retrying cancellation or disk/permission errors.
  */
 export async function runDesktopEncodeWithFallback<T>(
   attempt: (encoder: string, alive: DesktopEncoderAliveState, signal?: AbortSignal) => Promise<T>,
   options: {
     readonly candidates?: readonly string[] | undefined;
+    readonly platform?: NodeJS.Platform | undefined;
+    readonly vaapiProbe?: (() => boolean) | undefined;
     readonly stallMs?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly onFallback?: ((record: DesktopEncoderFallbackRecord) => void) | undefined;
@@ -240,10 +379,16 @@ export async function runDesktopEncodeWithFallback<T>(
   readonly encoder: string;
   readonly fallbacks: readonly DesktopEncoderFallbackRecord[];
 }> {
+  const platform = options.platform ?? process.platform;
   const candidates =
     options.candidates && options.candidates.length > 0
       ? options.candidates
-      : DESKTOP_HARDWARE_ENCODER_CHAIN;
+      : getDesktopHardwareEncoderChain(platform, {
+          vaapiAvailable:
+            platform === 'linux' && options.vaapiProbe !== undefined
+              ? options.vaapiProbe()
+              : undefined,
+        });
   const fallbacks: DesktopEncoderFallbackRecord[] = [];
 
   for (let i = 0; i < candidates.length; i++) {
