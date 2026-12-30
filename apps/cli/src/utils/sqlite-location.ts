@@ -1,4 +1,5 @@
-import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 /** The project database file name. The desktop app and the CLI use the same file name. */
 export const DATABASE_FILE_NAME = 'joy-media.sqlite3';
@@ -15,15 +16,19 @@ export interface DataLocation {
 }
 
 /**
- * The default project database for an environment. Pure: it reads no file and creates no folder, so
- * `doctor` can call it on the default path. Order: a non-empty `JOY_MEDIA_HOME` moves everything to
- * `<JOY_MEDIA_HOME>/desktop`; otherwise APPDATA on Windows; otherwise the default home folder.
+ * The default project database for an environment. Order: a non-empty `JOY_MEDIA_HOME` moves
+ * everything to `<JOY_MEDIA_HOME>/desktop`; otherwise APPDATA on Windows; on Linux, Electron's
+ * userData path (`$XDG_CONFIG_HOME/@joy-media/desktop` or `~/.config/@joy-media/desktop`), falling
+ * back to legacy `<defaultHome>/joy-media.sqlite3` only when the desktop DB does not exist and the
+ * legacy DB already exists; otherwise `<defaultHome>/joy-media.sqlite3`.
  */
 export function resolveDefaultSqliteLocation(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
   /** The home folder used when neither JOY_MEDIA_HOME nor APPDATA applies (`~/.joy-media`). */
   readonly defaultHome: string;
+  /** Optional existence check for the Linux legacy fallback. Defaults to `existsSync`. */
+  readonly pathExists?: (path: string) => boolean;
 }): DataLocation {
   const configuredHome = input.env.JOY_MEDIA_HOME?.trim();
   if (configuredHome) {
@@ -38,6 +43,19 @@ export function resolveDefaultSqliteLocation(input: {
       source: 'APPDATA',
     };
   }
+  if (input.platform === 'linux') {
+    const configuredXdg = input.env.XDG_CONFIG_HOME?.trim();
+    const homeDir = input.env.HOME?.trim() || dirname(input.defaultHome);
+    const xdgConfigHome =
+      configuredXdg && isAbsolute(configuredXdg) ? configuredXdg : join(homeDir, '.config');
+    const desktopPath = join(xdgConfigHome, '@joy-media', 'desktop', DATABASE_FILE_NAME);
+    const legacyPath = join(input.defaultHome, DATABASE_FILE_NAME);
+    const pathExists = input.pathExists ?? existsSync;
+    if (!pathExists(desktopPath) && pathExists(legacyPath)) {
+      return { path: legacyPath, source: 'default' };
+    }
+    return { path: desktopPath, source: 'default' };
+  }
   return { path: join(input.defaultHome, DATABASE_FILE_NAME), source: 'default' };
 }
 
@@ -50,9 +68,14 @@ export function describeProjectDatabase(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly platform: NodeJS.Platform;
   readonly defaultHome: string;
+  readonly pathExists?: (path: string) => boolean;
 }): DataLocation {
   if (input.flagPath) return { path: resolve(input.flagPath), source: '--sqlite-path' };
   const overridePath = input.env.JOY_MEDIA_SQLITE_PATH;
   if (overridePath) return { path: overridePath, source: 'JOY_MEDIA_SQLITE_PATH' };
-  return resolveDefaultSqliteLocation(input);
+  return resolveDefaultSqliteLocation({
+    ...input,
+    // `doctor` reads no file on disk, so default to pure path resolution here.
+    pathExists: input.pathExists ?? (() => false),
+  });
 }

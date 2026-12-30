@@ -2,6 +2,78 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+export const LINUX_DESKTOP_ID = 'ir.joyteam.joy-media';
+export const LINUX_DESKTOP_ENTRY_PATH = `share/applications/${LINUX_DESKTOP_ID}.desktop`;
+export const LINUX_ICON_PATH = 'share/icons/hicolor/256x256/apps/joy-media.png';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+export function validatePngBytes(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error('Expected a valid PNG image');
+  }
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width === 0 || height === 0) {
+    throw new Error('PNG image dimensions must be non-zero');
+  }
+  return { width, height };
+}
+
+function assertSingleLineDesktopField(fieldName, value) {
+  if (typeof value !== 'string' || value.length === 0 || /[\r\n\0]/.test(value)) {
+    throw new Error(`Invalid .desktop entry field ${fieldName}`);
+  }
+  return value;
+}
+
+export function formatLinuxDesktopEntry({
+  name = 'JOY Media',
+  genericName = 'Video Editor',
+  comment = 'Local-first bilingual video editor with timeline, captions, and 3D motion',
+  exec = 'joy-media-desktop %U',
+  icon = 'joy-media',
+  categories = ['AudioVideo', 'Video', 'AudioVideoEditing'],
+  mimeTypes = ['x-scheme-handler/joy-media'],
+  startupWmClass = 'joy-media',
+  terminal = false,
+  version,
+} = {}) {
+  const safeName = assertSingleLineDesktopField('Name', name);
+  const safeGenericName = assertSingleLineDesktopField('GenericName', genericName);
+  const safeComment = assertSingleLineDesktopField('Comment', comment);
+  const safeExec = assertSingleLineDesktopField('Exec', exec);
+  const safeIcon = assertSingleLineDesktopField('Icon', icon);
+  const safeStartupWmClass = assertSingleLineDesktopField('StartupWMClass', startupWmClass);
+  const safeCategories = categories.map((item) => assertSingleLineDesktopField('Categories', item));
+  const safeMimeTypes = mimeTypes.map((item) => assertSingleLineDesktopField('MimeType', item));
+
+  const lines = [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Version=1.0',
+    `Name=${safeName}`,
+    `GenericName=${safeGenericName}`,
+    `Comment=${safeComment}`,
+    `Exec=${safeExec}`,
+    `Icon=${safeIcon}`,
+    `Terminal=${terminal ? 'true' : 'false'}`,
+    `Categories=${safeCategories.join(';')};`,
+    `StartupWMClass=${safeStartupWmClass}`,
+  ];
+  if (safeMimeTypes.length > 0) {
+    lines.push(`MimeType=${safeMimeTypes.join(';')};`);
+  }
+  if (version !== undefined) {
+    lines.push(`X-JOY-AppVersion=${assertSingleLineDesktopField('X-JOY-AppVersion', version)}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export function linuxDesktopLauncher() {
+  return '#!/bin/sh\nset -eu\nbasedir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nunset ELECTRON_RUN_AS_NODE\nexec "$basedir/../joy-render-host" "$@"\n';
+}
+
 export function validateLinuxElf(bytes) {
   if (
     bytes.length < 20 ||

@@ -21,6 +21,7 @@
     "package:staging": "node scripts/package-release.mjs --staging",
     "package:unpacked": "node scripts/package-release.mjs --unpacked",
     "package:installer": "node scripts/package-installer.mjs",
+    "package:linux": "node scripts/package-linux-artifacts.mjs",
     "test:smoke-standalone": "node scripts/smoke-standalone.mjs"
   },
   "dependencies": {

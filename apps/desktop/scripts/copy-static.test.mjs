@@ -26,6 +26,10 @@ async function createDesktopFixture(root) {
     'utf8',
   );
   await writeFile(join(desktopRoot, 'build', 'joy-media.ico'), Buffer.from([0, 0, 1, 0]));
+  await writeFile(
+    join(desktopRoot, 'build', 'joy-media.png'),
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  );
   return desktopRoot;
 }
 
@@ -40,14 +44,20 @@ test('copyDesktopStaticFiles skips unchanged disk writes on warm runs and update
       preserveBuildOutputs: false,
       stdout: silentOut,
     });
-    assert.equal(cold.writtenFiles, 4);
+    assert.equal(cold.writtenFiles, 5);
     assert.equal(cold.skippedFiles, 0);
 
     const preloadPath = join(desktopRoot, 'dist', 'preload', 'preload.cjs');
     const iconPath = join(desktopRoot, 'dist', 'assets', 'joy-media.ico');
+    const iconPngPath = join(desktopRoot, 'dist', 'assets', 'joy-media.png');
     const preloadStat1 = await stat(preloadPath);
     const iconStat1 = await stat(iconPath);
+    const iconPngStat1 = await stat(iconPngPath);
     assert.match(await readFile(preloadPath, 'utf8'), /joy:ping/);
+    assert.deepEqual(
+      await readFile(iconPngPath),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
 
     const warm = await copyDesktopStaticFiles({
       desktopRoot,
@@ -55,9 +65,10 @@ test('copyDesktopStaticFiles skips unchanged disk writes on warm runs and update
       stdout: silentOut,
     });
     assert.equal(warm.writtenFiles, 0);
-    assert.equal(warm.skippedFiles, 4);
+    assert.equal(warm.skippedFiles, 5);
     assert.equal((await stat(preloadPath)).mtimeMs, preloadStat1.mtimeMs);
     assert.equal((await stat(iconPath)).mtimeMs, iconStat1.mtimeMs);
+    assert.equal((await stat(iconPngPath)).mtimeMs, iconPngStat1.mtimeMs);
 
     // Edit ipc-channels.cjs -> only ipc-channels.cjs + inlined preload.cjs are rewritten
     await writeFile(
@@ -71,9 +82,10 @@ test('copyDesktopStaticFiles skips unchanged disk writes on warm runs and update
       stdout: silentOut,
     });
     assert.equal(updated.writtenFiles, 2);
-    assert.equal(updated.skippedFiles, 2);
+    assert.equal(updated.skippedFiles, 3);
     assert.match(await readFile(preloadPath, 'utf8'), /joy:pong/);
     assert.equal((await stat(iconPath)).mtimeMs, iconStat1.mtimeMs);
+    assert.equal((await stat(iconPngPath)).mtimeMs, iconPngStat1.mtimeMs);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -90,7 +102,7 @@ test('copyDesktopStaticFiles enforces strict fresh-only outputs when preserveBui
       preserveBuildOutputs: true,
       stdout: silentOut,
     });
-    assert.equal(first.writtenFiles, 4);
+    assert.equal(first.writtenFiles, 5);
 
     await assert.rejects(
       copyDesktopStaticFiles({

@@ -13,7 +13,7 @@ export interface SupervisedChild {
 export type SpawnFn = (
   command: string,
   args: readonly string[],
-  options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv },
+  options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv; readonly detached?: boolean },
 ) => SupervisedChild;
 
 export interface WorkerSupervisorOptions {
@@ -108,6 +108,7 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
     const proc = spawn(command, args, {
       ...(cwd === undefined ? {} : { cwd }),
       ...(childEnv === undefined ? {} : { env: childEnv }),
+      ...(process.platform === 'win32' ? {} : { detached: true }),
     });
     child = proc;
     record('spawned');
@@ -172,6 +173,7 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
   }
 
   function terminateChild(proc: SupervisedChild, force: boolean): boolean {
+    const signal: NodeJS.Signals = force ? 'SIGKILL' : 'SIGTERM';
     if (proc.pid !== undefined && process.platform === 'win32') {
       const args = force
         ? ['/pid', String(proc.pid), '/T', '/F']
@@ -186,10 +188,22 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
       } catch (error) {
         lastError = `Local service tree stop failed: ${String(error)}`;
       }
+    } else if (proc.pid !== undefined && proc.pid > 0) {
+      try {
+        process.kill(-proc.pid, signal);
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'ESRCH') {
+          lastError = `Local service group stop failed: ${String(error)}`;
+        }
+      }
     }
     try {
-      return proc.kill(force ? 'SIGKILL' : 'SIGTERM');
+      return proc.kill(signal);
     } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'ESRCH') return true;
       lastError = `Local service stop request failed: ${String(error)}`;
       return false;
     }

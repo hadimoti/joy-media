@@ -697,7 +697,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--budget <4k|standard>', 'Compact grounding byte budget tier (requires --compact)'],
       [
         '--sqlite-path <path>',
-        'Project database (default %APPDATA%\\@joy-media\\desktop\\joy-media.sqlite3; with JOY_MEDIA_HOME set, <JOY_MEDIA_HOME>\\desktop\\joy-media.sqlite3)',
+        'Project database (Windows default %APPDATA%\\@joy-media\\desktop\\joy-media.sqlite3; Linux default $XDG_CONFIG_HOME/@joy-media/desktop/joy-media.sqlite3 or ~/.config/@joy-media/desktop/joy-media.sqlite3; with JOY_MEDIA_HOME set, <JOY_MEDIA_HOME>/desktop/joy-media.sqlite3)',
       ],
       ['--json', 'Machine-readable output where supported'],
     ],
@@ -1099,7 +1099,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     notes: [
       'Exit code 1 when a check fails; warnings (optional features missing) exit 0.',
       'Data location: the project database in use and whether it comes from JOY_MEDIA_HOME, --sqlite-path or the default.',
-      'Environment: JOY_MEDIA_HOME=<dir> moves all CLI data, including the project database at <dir>\\desktop\\joy-media.sqlite3;',
+      'Environment: JOY_MEDIA_HOME=<dir> moves all CLI data, including the project database at <dir>\\desktop\\joy-media.sqlite3 (Linux: <dir>/desktop/joy-media.sqlite3);',
       '--sqlite-path still wins. JOY_MEDIA_EDGE_URL=<url>|off sets or disables the edge connectivity probe;',
       'JOY_MODELS_DIR overrides the model weights directory.',
     ],

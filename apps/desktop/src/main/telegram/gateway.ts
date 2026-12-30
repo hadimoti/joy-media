@@ -21,7 +21,12 @@ import type {
   TelegramRemoteAcpExecuteErrorCode,
   TelegramRemoteAcpExecuteRequest,
 } from '../../ipc.js';
-import type { ElectronSecretStore, SafeStorageLike } from '../secrets/electron-secret-store.js';
+import {
+  diagnoseSafeStorage,
+  formatSafeStorageUnavailableMessage,
+  type ElectronSecretStore,
+  type SafeStorageLike,
+} from '../secrets/electron-secret-store.js';
 import {
   createTelegramBotClient,
   TelegramBotError,
@@ -722,14 +727,7 @@ function defaultCompressVideoForTelegram(
 }
 
 export function isSafeStorageStrongEnough(safeStorage: TelegramSafeStorageLike): boolean {
-  if (!safeStorage.isEncryptionAvailable()) return false;
-  if (typeof safeStorage.getSelectedStorageBackend === 'function') {
-    const backend = safeStorage.getSelectedStorageBackend();
-    if (backend === 'basic_text' || backend === 'unknown' || backend.trim().length === 0) {
-      return false;
-    }
-  }
-  return true;
+  return diagnoseSafeStorage(safeStorage).strong;
 }
 
 export function createTelegramGateway(options: TelegramGatewayOptions): TelegramGateway {
@@ -2262,11 +2260,14 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
       ) {
         return;
       }
-      if (!isSafeStorageStrongEnough(options.safeStorage)) {
+      const storageDiagnostic = diagnoseSafeStorage(options.safeStorage);
+      if (!storageDiagnostic.strong) {
         lastError = {
           code: 'ENCRYPTION_UNAVAILABLE',
-          message:
-            'OS-level credential encryption is unavailable; Telegram gateway remains stopped.',
+          message: formatSafeStorageUnavailableMessage(
+            storageDiagnostic,
+            'Telegram gateway remains stopped',
+          ),
         };
         emitStatus();
         return;
@@ -2292,12 +2293,15 @@ export function createTelegramGateway(options: TelegramGatewayOptions): Telegram
     },
 
     async connectBot({ token }): Promise<ConnectBotResult> {
-      if (!isSafeStorageStrongEnough(options.safeStorage)) {
+      const storageDiagnostic = diagnoseSafeStorage(options.safeStorage);
+      if (!storageDiagnostic.strong) {
         return {
           ok: false,
           code: 'ENCRYPTION_UNAVAILABLE',
-          message:
-            'OS-level secret encryption is unavailable (or Linux basic_text is active); refusing to store a Telegram bot token in plaintext.',
+          message: formatSafeStorageUnavailableMessage(
+            storageDiagnostic,
+            'refusing to store a Telegram bot token in plaintext',
+          ),
         };
       }
       if (localOnly) {

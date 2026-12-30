@@ -9,6 +9,7 @@ import {
 import type { TelegramHttpResponse, TelegramHttpTransport } from './bot-client.js';
 import {
   createTelegramGateway,
+  isSafeStorageStrongEnough,
   type ActiveRemoteAcpRunRef,
   type TelegramSafeStorageLike,
 } from './gateway.js';
@@ -181,6 +182,63 @@ describe('TelegramGateway', () => {
     expect(res2.ok).toBe(false);
     if (!res2.ok) expect(res2.code).toBe('ENCRYPTION_UNAVAILABLE');
     expect(basicText.transport).not.toHaveBeenCalled();
+  });
+
+  it('supports kwallet6/gnome_libsecret on Linux and surfaces actionable remediation for basic_text', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    try {
+      for (const backend of ['kwallet6', 'gnome_libsecret']) {
+        const storage = makeFakeSafeStorage({ available: true, backend });
+        expect(isSafeStorageStrongEnough(storage)).toBe(true);
+        const h = setupGatewayHarness({ safeStorage: storage });
+        const connected = await h.gateway.connectBot({ token: TOKEN_A });
+        expect(connected.ok).toBe(true);
+        await h.gateway.shutdown();
+      }
+
+      const basicTextStorage = makeFakeSafeStorage({ available: true, backend: 'basic_text' });
+      expect(isSafeStorageStrongEnough(basicTextStorage)).toBe(false);
+      const basicText = setupGatewayHarness({ safeStorage: basicTextStorage });
+      const res = await basicText.gateway.connectBot({ token: TOKEN_A });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe('ENCRYPTION_UNAVAILABLE');
+        expect(res.message).toMatch(/Linux/i);
+        expect(res.message).toMatch(/basic_text/);
+        expect(res.message).toMatch(/libsecret/i);
+        expect(res.message).toMatch(/gnome-keyring/i);
+        expect(res.message).toMatch(/kwallet6/i);
+        expect(res.message).toMatch(/--password-store=gnome-libsecret/);
+        expect(res.message).toMatch(/--password-store=kwallet6/);
+      }
+      expect(basicText.transport).not.toHaveBeenCalled();
+
+      // Verify startIfEnabled also reports Linux remediation and stays stopped when keyring degrades.
+      const hStart = setupGatewayHarness({
+        safeStorage: makeFakeSafeStorage({ available: true, backend: 'kwallet6' }),
+      });
+      expect((await hStart.gateway.connectBot({ token: TOKEN_A })).ok).toBe(true);
+      await hStart.gateway.shutdown();
+
+      const degradedTransport = vi.fn<TelegramHttpTransport>();
+      const restarted = createTelegramGateway({
+        profileId: 'default',
+        stateStore: hStart.stateStore,
+        secretStore: hStart.secretStore,
+        safeStorage: basicTextStorage,
+        transport: degradedTransport,
+        nowMs: hStart.getNowMs,
+        sleep: async () => undefined,
+      });
+      await restarted.startIfEnabled();
+      expect(restarted.getStatus().polling).toBe(false);
+      expect(restarted.getStatus().lastError?.code).toBe('ENCRYPTION_UNAVAILABLE');
+      expect(restarted.getStatus().lastError?.message).toMatch(/kwallet6/);
+      expect(restarted.getStatus().lastError?.message).toMatch(/--password-store/);
+      expect(degradedTransport).not.toHaveBeenCalled();
+    } finally {
+      platformSpy.mockRestore();
+    }
   });
 
   it('refuses a bot that already has a webhook configured and never leaks the token', async () => {

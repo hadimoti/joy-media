@@ -26,6 +26,27 @@
 
 export type ChipCodec = 'h264' | 'hevc' | 'av1' | 'prores';
 
+export type VaapiEncoder = 'h264_vaapi' | 'hevc_vaapi' | 'av1_vaapi';
+
+/** Default Linux DRM render node for VAAPI encoding. */
+export const DEFAULT_VAAPI_DEVICE = '/dev/dri/renderD128';
+
+/** Required software-to-VAAPI frame upload filter for Linux VAAPI encoders. */
+export const VAAPI_UPLOAD_FILTER = 'format=nv12,hwupload';
+
+export interface VaapiOptionsInput {
+  readonly device?: string | undefined;
+  readonly baseFilter?: string | undefined;
+}
+
+export interface VaapiEncoderArgs {
+  readonly encoder: VaapiEncoder;
+  readonly device: string;
+  readonly inputArgs: readonly string[];
+  readonly filter: string;
+  readonly video: readonly string[];
+}
+
 export interface ProresOptionsInput {
   readonly alpha?: boolean | undefined;
   readonly platform?: NodeJS.Platform | undefined;
@@ -43,7 +64,7 @@ export interface ProresEncoderArgs {
  * Hardware encoder preference order per platform and codec:
  * - macOS: VideoToolbox media engine (including ProRes)
  * - Windows: NVIDIA NVENC -> Intel QSV -> AMD AMF -> Media Foundation
- * - Linux: NVIDIA NVENC
+ * - Linux: NVIDIA NVENC -> VAAPI
  */
 export const HARDWARE_ENCODERS: Readonly<
   Record<string, Readonly<Partial<Record<ChipCodec, readonly string[]>>>>
@@ -59,9 +80,9 @@ export const HARDWARE_ENCODERS: Readonly<
     av1: ['av1_nvenc', 'av1_qsv', 'av1_amf'],
   },
   linux: {
-    h264: ['h264_nvenc'],
-    hevc: ['hevc_nvenc'],
-    av1: ['av1_nvenc'],
+    h264: ['h264_nvenc', 'h264_vaapi'],
+    hevc: ['hevc_nvenc', 'hevc_vaapi'],
+    av1: ['av1_nvenc', 'av1_vaapi'],
   },
 };
 
@@ -207,8 +228,75 @@ export function nvencDevice(
 }
 
 /**
- * Deterministic NVENC fallback chain for Windows/cross-platform delivery:
- * `nvenc` -> `qsv` -> `amf` -> software (`libx264` / `libx265`).
+ * Linux VAAPI encoders require an explicit DRM render node (`-vaapi_device`) before inputs.
+ * Returns `['-vaapi_device', device]` on Linux when `encoder` is a `*_vaapi` encoder and
+ * `-vaapi_device` is not already present in `args`.
+ */
+export function vaapiDevice(
+  args: readonly string[],
+  encoder?: string | null,
+  platform: NodeJS.Platform = process.platform,
+  device: string = DEFAULT_VAAPI_DEVICE,
+): string[] {
+  if (platform !== 'linux') return [];
+  if (args.includes('-vaapi_device')) return [];
+  let resolved = encoder;
+  if (resolved === undefined) {
+    const codec = args.lastIndexOf('-c:v');
+    resolved = codec < 0 ? null : (args[codec + 1] ?? null);
+  }
+  if (!resolved?.endsWith('_vaapi')) return [];
+  const resolvedDevice = device.trim() || DEFAULT_VAAPI_DEVICE;
+  if (resolvedDevice.includes('\0')) {
+    throw new RangeError('VAAPI device path must not contain null bytes.');
+  }
+  return ['-vaapi_device', resolvedDevice];
+}
+
+/**
+ * Return the FFmpeg `-vf` filtergraph with `format=nv12,hwupload` wired in for Linux VAAPI
+ * encoders (avoiding duplicate `hwupload` stages). Non-VAAPI or non-Linux calls return
+ * `baseFilter` unchanged.
+ */
+export function vaapiVideoFilter(
+  baseFilter: string | undefined,
+  encoder?: string | null,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform !== 'linux' || !encoder?.endsWith('_vaapi')) return baseFilter;
+  const trimmed = baseFilter?.trim().replace(/,+$/, '');
+  if (!trimmed) return VAAPI_UPLOAD_FILTER;
+  if (/\bhwupload\b/.test(trimmed)) return trimmed;
+  return `${trimmed},${VAAPI_UPLOAD_FILTER}`;
+}
+
+/**
+ * Build complete Linux VAAPI device, upload filter, and codec arguments so callers never emit
+ * broken `h264_vaapi` / `hevc_vaapi` / `av1_vaapi` FFmpeg invocations.
+ */
+export function vaapiOptions(
+  encoder: VaapiEncoder,
+  options: VaapiOptionsInput = {},
+): VaapiEncoderArgs {
+  const device = options.device?.trim() || DEFAULT_VAAPI_DEVICE;
+  if (device.includes('\0')) {
+    throw new RangeError('VAAPI device path must not contain null bytes.');
+  }
+  const filter = vaapiVideoFilter(options.baseFilter, encoder, 'linux') ?? VAAPI_UPLOAD_FILTER;
+  return {
+    encoder,
+    device,
+    inputArgs: ['-vaapi_device', device],
+    filter,
+    video: ['-c:v', encoder],
+  };
+}
+
+/**
+ * Deterministic hardware encoder fallback chain per platform:
+ * - Windows: `nvenc` -> `qsv` -> `amf` -> software (`libx264` / `libx265`)
+ * - macOS: `videotoolbox` -> software
+ * - Linux: `nvenc` -> `vaapi` -> software
  */
 export function resolveNvencFallbackChain(
   codec: 'h264' | 'hevc' = 'h264',
@@ -221,7 +309,7 @@ export function resolveNvencFallbackChain(
       ? [`${codec}_nvenc`, `${codec}_qsv`, `${codec}_amf`]
       : platform === 'darwin'
         ? [`${codec}_videotoolbox`]
-        : [`${codec}_nvenc`];
+        : [`${codec}_nvenc`, `${codec}_vaapi`];
   const filteredHardware =
     availableEncoders === undefined
       ? hardware

@@ -3,8 +3,8 @@ import type { LocalDatabase } from '../../store/local-database.js';
 
 /**
  * The subset of Electron's `safeStorage` this module depends on. `safeStorage` wraps the OS's
- * own credential protection — DPAPI on Windows, Keychain on macOS, libsecret on Linux — which
- * is exactly the "Windows-protected storage (DPAPI/Keychain equivalent)" the locked owner
+ * own credential protection — DPAPI on Windows, Keychain on macOS, libsecret/KWallet on Linux —
+ * which is exactly the "Windows-protected storage (DPAPI/Keychain equivalent)" the locked owner
  * decision requires for provider API keys. Kept as an injected interface (not a direct
  * `import { safeStorage } from 'electron'`) so this module is unit-testable without a real
  * Electron runtime, same pattern as every other `apps/desktop/src/main/*` module.
@@ -13,6 +13,110 @@ export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
   encryptString(plainText: string): Buffer;
   decryptString(encrypted: Buffer): string;
+  /** Optional Electron Linux backend probe used to reject plaintext `basic_text` fallback. */
+  getSelectedStorageBackend?: () => string;
+}
+
+export type SafeStorageWeakReason = 'ENCRYPTION_UNAVAILABLE' | 'WEAK_BACKEND';
+
+export interface SafeStorageBackendDiagnostic {
+  readonly platform: NodeJS.Platform;
+  readonly available: boolean;
+  readonly backend?: string;
+  readonly strong: boolean;
+  readonly reason?: SafeStorageWeakReason;
+  readonly remediation?: string;
+}
+
+export interface ElectronSecretStoreOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly onDiagnostic?: (diagnostic: SafeStorageBackendDiagnostic) => void;
+}
+
+export const LINUX_KEYRING_REMEDIATION =
+  'Install and unlock a supported OS keyring backend (libsecret / gnome-keyring or KDE kwallet6) ' +
+  'and launch JOY Media with --password-store=gnome-libsecret or --password-store=kwallet6.';
+
+const WEAK_STORAGE_BACKENDS = new Set(['basic_text', 'unknown']);
+
+/**
+ * Inspects Electron `safeStorage` availability and selected backend across platforms while
+ * failing closed for `basic_text`, `unknown`, empty, or throwing backend probes.
+ */
+export function diagnoseSafeStorage(
+  safeStorage: SafeStorageLike,
+  platform: NodeJS.Platform = process.platform,
+): SafeStorageBackendDiagnostic {
+  const available = safeStorage.isEncryptionAvailable();
+  const hasBackendProbe = typeof safeStorage.getSelectedStorageBackend === 'function';
+  let backend: string | undefined;
+  if (hasBackendProbe) {
+    try {
+      const raw = safeStorage.getSelectedStorageBackend!();
+      backend = typeof raw === 'string' ? raw.trim() : 'unknown';
+    } catch {
+      backend = 'unknown';
+    }
+  }
+
+  const isWeakBackend =
+    hasBackendProbe &&
+    (backend === undefined ||
+      backend.length === 0 ||
+      WEAK_STORAGE_BACKENDS.has(backend.toLowerCase()));
+
+  if (!available) {
+    return {
+      platform,
+      available: false,
+      ...(backend !== undefined ? { backend } : {}),
+      strong: false,
+      reason: 'ENCRYPTION_UNAVAILABLE',
+      ...(platform === 'linux' ? { remediation: LINUX_KEYRING_REMEDIATION } : {}),
+    };
+  }
+
+  if (isWeakBackend) {
+    return {
+      platform,
+      available: true,
+      ...(backend !== undefined ? { backend } : {}),
+      strong: false,
+      reason: 'WEAK_BACKEND',
+      ...(platform === 'linux' ? { remediation: LINUX_KEYRING_REMEDIATION } : {}),
+    };
+  }
+
+  return {
+    platform,
+    available: true,
+    ...(backend !== undefined ? { backend } : {}),
+    strong: true,
+  };
+}
+
+/** Formats a fail-closed secret storage error with Linux keyring remediation when applicable. */
+export function formatSafeStorageUnavailableMessage(
+  diagnostic: SafeStorageBackendDiagnostic,
+  action: string,
+): string {
+  if (diagnostic.platform === 'linux') {
+    const backendDetail =
+      diagnostic.backend === undefined
+        ? ''
+        : diagnostic.backend.length === 0
+          ? ' (selected backend: empty)'
+          : ` (selected backend: ${diagnostic.backend})`;
+    return (
+      `OS-level secret encryption is unavailable on Linux${backendDetail}; ${action}. ` +
+      LINUX_KEYRING_REMEDIATION
+    );
+  }
+  const backendDetail =
+    diagnostic.reason === 'WEAK_BACKEND' && diagnostic.backend !== undefined
+      ? ` (selected backend: ${diagnostic.backend || 'empty'})`
+      : '';
+  return `OS-level secret encryption is unavailable on this machine${backendDetail}; ${action}.`;
 }
 
 export type ElectronCredentialRevocationCode = 'SESSION_REVOKED' | 'CREDENTIAL_DELETED';
@@ -36,6 +140,7 @@ export interface ElectronSecretStore extends SecretStore {
   revokeSession(handleId: string, updatedAt?: string): Promise<void>;
   getRevocationStatus(handleId: string): ElectronCredentialRevocationCode | undefined;
   acquireOrReason(handleId: string): Promise<ElectronSecretAcquireResult>;
+  getBackendDiagnostic?(): SafeStorageBackendDiagnostic;
 }
 
 function readRevocationMap(
@@ -116,15 +221,29 @@ export function scrubElectronProcessArgs(
 export function createElectronSecretStore(
   database: LocalDatabase,
   safeStorage: SafeStorageLike,
+  options?: ElectronSecretStoreOptions,
 ): ElectronSecretStore {
   const knownPlaintextValues = new Set<string>();
 
+  function inspectBackend(): SafeStorageBackendDiagnostic {
+    const diagnostic = diagnoseSafeStorage(safeStorage, options?.platform);
+    options?.onDiagnostic?.(diagnostic);
+    return diagnostic;
+  }
+
   return {
+    getBackendDiagnostic() {
+      return inspectBackend();
+    },
+
     async set(handleId, value) {
-      if (!safeStorage.isEncryptionAvailable()) {
+      const diagnostic = inspectBackend();
+      if (!diagnostic.strong) {
         throw new Error(
-          'OS-level secret encryption is unavailable on this machine; refusing to store the ' +
-            'provider key in plaintext',
+          formatSafeStorageUnavailableMessage(
+            diagnostic,
+            'refusing to store the provider key in plaintext',
+          ),
         );
       }
       const ciphertext = safeStorage.encryptString(value);
@@ -144,10 +263,9 @@ export function createElectronSecretStore(
       }
       const ciphertextBase64 = database.getSecretCiphertext(handleId);
       if (ciphertextBase64 === undefined) return null;
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error(
-          'OS-level secret encryption is unavailable on this machine; refusing secret read',
-        );
+      const diagnostic = inspectBackend();
+      if (!diagnostic.strong) {
+        throw new Error(formatSafeStorageUnavailableMessage(diagnostic, 'refusing secret read'));
       }
       const value = safeStorage.decryptString(Buffer.from(ciphertextBase64, 'base64'));
       if (value.length > 0) knownPlaintextValues.add(value);

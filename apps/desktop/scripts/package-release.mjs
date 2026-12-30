@@ -1,6 +1,7 @@
 import { cp, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   locateInstalledPackage,
   missingEntryPoints,
@@ -211,6 +212,7 @@ async function assembleUnpacked() {
   for (const entry of distEntries) {
     if (entry.name === 'joy-media-unpacked') continue; // this run's own previous output
     if (entry.name === 'joy-media-win32-x64') continue; // standalone distribution directory
+    if (entry.name === 'joy-media-linux-x64') continue; // staged Linux distribution directory
     if (entry.name === 'releases') continue; // release zip archives and checksums
     if (entry.name.endsWith('.json')) continue; // dev/release-plan/cache evidence, not runtime
     const srcEntryPath = resolve(desktopDistDir, entry.name);
@@ -623,56 +625,72 @@ async function assembleUnpacked() {
   }
 }
 
-if (isStagingUnpacked) {
-  await stageRenderer();
-  await assembleUnpacked();
+export function resolveReleasePlatform(platform = process.platform, arch = process.arch) {
+  const osName = platform === 'win32' ? 'windows' : platform;
+  return `${osName}-${arch}`;
+}
 
-  // Staging/unpacked builds are not a public release: no certificate or release-signing key is
-  // required, and the plan is explicitly marked unpacked so nothing downstream mistakes it for a
-  // signed, distributable artifact.
-  const plan = {
-    format: 'joy-media-release-plan/v1',
-    appId: 'ir.joyteam.joy-media',
-    platform: 'windows-x64',
-    status: 'staging-unpacked',
-    signing: 'unsigned',
-    unpackedDir,
-    reasons: [
-      'staging/unpacked build requested via --staging/--unpacked; certificate and release-signing key checks are skipped',
-      'not for distribution: unsigned, unpacked, staging-only artifact',
-    ],
-  };
-  await mkdir(dirname(output), { recursive: true });
-  await writeBuildPlan(output, `${JSON.stringify(plan, null, 2)}\n`, preserveBuildOutputs);
-  process.stderr.write(`Staging/unpacked release plan written to ${output}\n`);
-  process.exitCode = 0;
-} else {
-  const certificatePath = process.env.JOY_MEDIA_WINDOWS_CERTIFICATE_PATH;
-  const releasePublicKey = process.env.JOY_MEDIA_RELEASE_SIGNING_PUBLIC_KEY;
-  const missingReasons = [
-    ...(certificatePath === undefined
-      ? ['JOY_MEDIA_WINDOWS_CERTIFICATE_PATH is not configured']
-      : []),
-    ...(releasePublicKey === undefined
-      ? ['JOY_MEDIA_RELEASE_SIGNING_PUBLIC_KEY is not configured']
-      : []),
-    'owner-approved Windows packaging/signing toolchain is not enabled by this scaffold',
-  ];
-  // The owner chose to ship unsigned (no signing certificate exists for this build), so the plan says
-  // "unsigned-release" manually rather than refusing plan emission. This script still produces no release
-  // files: the installer and portable zip come from package-installer.mjs, so exit code stays non-zero.
-  const plan = {
-    format: 'joy-media-release-plan/v1',
-    appId: 'ir.joyteam.joy-media',
-    platform: 'windows-x64',
-    status: 'unsigned-release',
-    signing: 'unsigned',
-    reasons: [...missingReasons, 'unsigned release: the Windows binaries carry no code signature'],
-  };
-  await mkdir(dirname(output), { recursive: true });
-  await writeBuildPlan(output, `${JSON.stringify(plan, null, 2)}\n`, preserveBuildOutputs);
-  process.stderr.write(
-    `Release plan is unsigned-release (no release files produced here); wrote plan to ${output}\n`,
-  );
-  process.exitCode = 2;
+async function runPackageRelease() {
+  const releasePlatform = resolveReleasePlatform();
+  if (isStagingUnpacked) {
+    await stageRenderer();
+    await assembleUnpacked();
+
+    // Staging/unpacked builds are not a public release: no certificate or release-signing key is
+    // required, and the plan is explicitly marked unpacked so nothing downstream mistakes it for a
+    // signed, distributable artifact.
+    const plan = {
+      format: 'joy-media-release-plan/v1',
+      appId: 'ir.joyteam.joy-media',
+      platform: releasePlatform,
+      status: 'staging-unpacked',
+      signing: 'unsigned',
+      unpackedDir,
+      reasons: [
+        'staging/unpacked build requested via --staging/--unpacked; certificate and release-signing key checks are skipped',
+        'not for distribution: unsigned, unpacked, staging-only artifact',
+      ],
+    };
+    await mkdir(dirname(output), { recursive: true });
+    await writeBuildPlan(output, `${JSON.stringify(plan, null, 2)}\n`, preserveBuildOutputs);
+    process.stderr.write(`Staging/unpacked release plan written to ${output}\n`);
+    process.exitCode = 0;
+  } else {
+    const certificatePath = process.env.JOY_MEDIA_WINDOWS_CERTIFICATE_PATH;
+    const releasePublicKey = process.env.JOY_MEDIA_RELEASE_SIGNING_PUBLIC_KEY;
+    const missingReasons = [
+      ...(certificatePath === undefined
+        ? ['JOY_MEDIA_WINDOWS_CERTIFICATE_PATH is not configured']
+        : []),
+      ...(releasePublicKey === undefined
+        ? ['JOY_MEDIA_RELEASE_SIGNING_PUBLIC_KEY is not configured']
+        : []),
+      'owner-approved Windows packaging/signing toolchain is not enabled by this scaffold',
+    ];
+    const unsignedNote =
+      process.platform === 'win32'
+        ? 'unsigned release: the Windows binaries carry no code signature'
+        : `unsigned release: the ${releasePlatform} binaries carry no code signature`;
+    // The owner chose to ship unsigned (no signing certificate exists for this build), so the plan says
+    // "unsigned-release" manually rather than refusing plan emission. This script still produces no release
+    // files: the installer and portable zip come from package-installer.mjs, so exit code stays non-zero.
+    const plan = {
+      format: 'joy-media-release-plan/v1',
+      appId: 'ir.joyteam.joy-media',
+      platform: releasePlatform,
+      status: 'unsigned-release',
+      signing: 'unsigned',
+      reasons: [...missingReasons, unsignedNote],
+    };
+    await mkdir(dirname(output), { recursive: true });
+    await writeBuildPlan(output, `${JSON.stringify(plan, null, 2)}\n`, preserveBuildOutputs);
+    process.stderr.write(
+      `Release plan is unsigned-release (no release files produced here); wrote plan to ${output}\n`,
+    );
+    process.exitCode = 2;
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  await runPackageRelease();
 }

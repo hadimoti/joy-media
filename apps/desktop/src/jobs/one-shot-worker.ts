@@ -25,14 +25,18 @@ import { localWorkerEnv, type LocalWorkerRoute } from './worker-env.js';
 export function oneShotWorkerEnv(
   inherited: NodeJS.ProcessEnv,
   route: LocalWorkerRoute,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const safe: NodeJS.ProcessEnv = {};
-  for (const key of ['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'SYSTEMROOT', 'WINDIR'])
-    if (inherited[key] !== undefined) safe[key] = inherited[key];
+  const inheritedKeys =
+    platform === 'win32'
+      ? ['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'SYSTEMROOT', 'WINDIR']
+      : ['PATH', 'LANG', 'LC_ALL', 'TMPDIR'];
+  for (const key of inheritedKeys) if (inherited[key] !== undefined) safe[key] = inherited[key];
   return {
     ...localWorkerEnv(safe, route),
     HOME: route.workerRoot,
-    USERPROFILE: route.workerRoot,
+    ...(platform === 'win32' ? { USERPROFILE: route.workerRoot } : {}),
     JOY_MEDIA_HOME: join(route.workerRoot, 'home'),
   };
 }

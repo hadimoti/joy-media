@@ -103,3 +103,28 @@ it('prefers last export directory or active .joyproj parent folder over Download
     }),
   ).toBe('C:\\Downloads');
 });
+
+it('falls back to no-clobber atomic rename on POSIX when hardlink fails with EXDEV', async () => {
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  try {
+    const { directory, bytes, source } = await fixture();
+    const target = join(directory, 'cross-device.mp4');
+    const exdev = async () => {
+      throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
+    };
+    await publishVerifiedMp4(source, target, exdev);
+    expect(await readFile(target)).toEqual(bytes);
+    expect((await readdir(directory)).filter((entry) => entry.endsWith('.part'))).toEqual([]);
+
+    const prior = Buffer.from('existing destination');
+    await writeFile(target, prior);
+    await expect(publishVerifiedMp4(source, target, exdev)).rejects.toMatchObject({
+      code: 'EEXIST',
+    });
+    expect(await readFile(target)).toEqual(prior);
+    expect((await readdir(directory)).filter((entry) => entry.endsWith('.part'))).toEqual([]);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+  }
+});

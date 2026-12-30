@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { REDACTED_SECRET_MARKER } from '@joy-media/provider-sdk';
 import {
   createElectronSecretStore,
+  diagnoseSafeStorage,
   getElectronSecretRevocation,
   scrubElectronProcessArgs,
 } from './electron-secret-store.js';
@@ -145,5 +146,121 @@ describe('createElectronSecretStore', () => {
       `Authorization: ${REDACTED_SECRET_MARKER}`,
       `--api-key=${REDACTED_SECRET_MARKER}`,
     ]);
+  });
+
+  it('diagnoses win32, darwin, and linux safeStorage backends consistently', () => {
+    const noProbe = fakeSafeStorage(true);
+    expect(diagnoseSafeStorage(noProbe, 'win32')).toEqual({
+      platform: 'win32',
+      available: true,
+      strong: true,
+    });
+    expect(diagnoseSafeStorage(noProbe, 'darwin')).toEqual({
+      platform: 'darwin',
+      available: true,
+      strong: true,
+    });
+
+    for (const backend of ['kwallet6', 'gnome_libsecret']) {
+      const storage: SafeStorageLike = {
+        ...fakeSafeStorage(true),
+        getSelectedStorageBackend: () => backend,
+      };
+      expect(diagnoseSafeStorage(storage, 'linux')).toEqual({
+        platform: 'linux',
+        available: true,
+        backend,
+        strong: true,
+      });
+    }
+
+    for (const backend of ['basic_text', 'unknown', '   ']) {
+      const storage: SafeStorageLike = {
+        ...fakeSafeStorage(true),
+        getSelectedStorageBackend: () => backend,
+      };
+      const diag = diagnoseSafeStorage(storage, 'linux');
+      expect(diag).toMatchObject({
+        platform: 'linux',
+        available: true,
+        backend: backend.trim(),
+        strong: false,
+        reason: 'WEAK_BACKEND',
+      });
+      expect(diag.remediation).toMatch(/libsecret/i);
+      expect(diag.remediation).toMatch(/gnome-keyring/i);
+      expect(diag.remediation).toMatch(/kwallet6/i);
+      expect(diag.remediation).toMatch(/--password-store/);
+    }
+
+    const throwingProbe: SafeStorageLike = {
+      ...fakeSafeStorage(true),
+      getSelectedStorageBackend: () => {
+        throw new Error('dbus error');
+      },
+    };
+    expect(diagnoseSafeStorage(throwingProbe, 'linux')).toMatchObject({
+      platform: 'linux',
+      available: true,
+      backend: 'unknown',
+      strong: false,
+      reason: 'WEAK_BACKEND',
+    });
+
+    const unavailableLinux = diagnoseSafeStorage(fakeSafeStorage(false), 'linux');
+    expect(unavailableLinux).toMatchObject({
+      platform: 'linux',
+      available: false,
+      strong: false,
+      reason: 'ENCRYPTION_UNAVAILABLE',
+    });
+    expect(unavailableLinux.remediation).toMatch(/--password-store/);
+  });
+
+  it('fails closed on Linux basic_text for set/get with remediation and accepts kwallet6/gnome_libsecret', async () => {
+    const database = new LocalDatabase({ filePath: ':memory:' });
+    const seen: string[] = [];
+    const basicTextStorage: SafeStorageLike = {
+      ...fakeSafeStorage(true),
+      getSelectedStorageBackend: () => 'basic_text',
+    };
+    const weakStore = createElectronSecretStore(database, basicTextStorage, {
+      platform: 'linux',
+      onDiagnostic: (diag) =>
+        seen.push(`${diag.platform}:${diag.backend ?? 'none'}:${diag.strong}`),
+    });
+
+    expect(weakStore.getBackendDiagnostic?.()).toMatchObject({
+      platform: 'linux',
+      backend: 'basic_text',
+      strong: false,
+      reason: 'WEAK_BACKEND',
+    });
+    await expect(weakStore.set('handle-linux', 'sk-secret')).rejects.toThrow(
+      /basic_text.*libsecret.*gnome-keyring.*kwallet6.*--password-store/i,
+    );
+
+    // Pre-existing ciphertext must also refuse to read when backend degrades to basic_text.
+    database.setSecretCiphertext('handle-linux', Buffer.from('enc:sk-secret').toString('base64'));
+    await expect(weakStore.get('handle-linux')).rejects.toThrow(
+      /basic_text.*libsecret.*gnome-keyring.*kwallet6.*--password-store/i,
+    );
+    expect(seen).toEqual([
+      'linux:basic_text:false',
+      'linux:basic_text:false',
+      'linux:basic_text:false',
+    ]);
+
+    for (const backend of ['kwallet6', 'gnome_libsecret']) {
+      const strongStorage: SafeStorageLike = {
+        ...fakeSafeStorage(true),
+        getSelectedStorageBackend: () => backend,
+      };
+      const strongStore = createElectronSecretStore(database, strongStorage, {
+        platform: 'linux',
+      });
+      await strongStore.set(`handle-${backend}`, `val-${backend}`);
+      expect(await strongStore.get(`handle-${backend}`)).toBe(`val-${backend}`);
+    }
   });
 });

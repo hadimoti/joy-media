@@ -49,6 +49,32 @@ describe('one-shot Worker host', () => {
     expect(env.NODE_OPTIONS).toBeUndefined();
     expect(env.JOY_MEDIA_WORKER_LOCAL_TOKEN).toBe('synthetic');
   });
+  it('scopes USERPROFILE injection strictly to win32', () => {
+    const route = {
+      apiEnv: {
+        JOY_MEDIA_API_URL: 'http://127.0.0.1:1',
+        JOY_MEDIA_WORKER_LOCAL_TOKEN: 'synthetic',
+      },
+      workerRoot: '/tmp/private',
+    };
+    const winEnv = oneShotWorkerEnv(
+      { PATH: 'C:\\Windows', SYSTEMROOT: 'C:\\Windows' },
+      route,
+      'win32',
+    );
+    expect(winEnv.USERPROFILE).toBe('/tmp/private');
+    expect(winEnv.SYSTEMROOT).toBe('C:\\Windows');
+
+    const linuxEnv = oneShotWorkerEnv(
+      { PATH: '/bin', SYSTEMROOT: 'C:\\Windows', WINDIR: 'C:\\Windows' },
+      route,
+      'linux',
+    );
+    expect(linuxEnv.USERPROFILE).toBeUndefined();
+    expect(linuxEnv.SYSTEMROOT).toBeUndefined();
+    expect(linuxEnv.WINDIR).toBeUndefined();
+    expect(linuxEnv.HOME).toBe('/tmp/private');
+  });
   it('refuses an existing output and a non-MP4 source', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'joy oneshot '));
     try {

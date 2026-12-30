@@ -33,6 +33,14 @@ import {
   verifyProRes4444Alpha,
   type InterchangeTimelineDocument,
 } from './index.js';
+import {
+  DEFAULT_VAAPI_DEVICE,
+  HARDWARE_ENCODERS,
+  VAAPI_UPLOAD_FILTER,
+  vaapiDevice,
+  vaapiOptions,
+  vaapiVideoFilter,
+} from './vendor/openfilm/prores-encoders.js';
 
 describe('WP-2.3: encoderWait stall watchdog & nvencBusy fallback chain', () => {
   it('rejects with ENCODER_STALLED when progress stops, and keeps waiting while alive.at advances', async () => {
@@ -78,6 +86,91 @@ describe('WP-2.3: encoderWait stall watchdog & nvencBusy fallback chain', () => 
       'h264_amf',
       'libx264',
     ]);
+    expect(resolveNvencFallbackChain('h264', 'linux')).toEqual([
+      'h264_nvenc',
+      'h264_vaapi',
+      'libx264',
+    ]);
+    expect(resolveNvencFallbackChain('hevc', 'linux')).toEqual([
+      'hevc_nvenc',
+      'hevc_vaapi',
+      'libx265',
+    ]);
+    expect(resolveNvencFallbackChain('h264', 'linux', new Set(['h264_nvenc']))).toEqual([
+      'h264_nvenc',
+      'libx264',
+    ]);
+    expect(resolveNvencFallbackChain('h264', 'linux', new Set(['h264_vaapi']))).toEqual([
+      'h264_vaapi',
+      'libx264',
+    ]);
+  });
+
+  it('wires Linux VAAPI fallback encoders with -vaapi_device and format=nv12,hwupload', () => {
+    expect(HARDWARE_ENCODERS.linux).toEqual({
+      h264: ['h264_nvenc', 'h264_vaapi'],
+      hevc: ['hevc_nvenc', 'hevc_vaapi'],
+      av1: ['av1_nvenc', 'av1_vaapi'],
+    });
+
+    expect(vaapiDevice(['-i', 'in.mp4', '-c:v', 'h264_vaapi'], undefined, 'linux')).toEqual([
+      '-vaapi_device',
+      DEFAULT_VAAPI_DEVICE,
+    ]);
+    expect(
+      vaapiDevice(
+        ['-i', 'in.mp4', '-c:v', 'hevc_vaapi'],
+        undefined,
+        'linux',
+        '/dev/dri/renderD129',
+      ),
+    ).toEqual(['-vaapi_device', '/dev/dri/renderD129']);
+    expect(
+      vaapiDevice(
+        ['-vaapi_device', '/dev/dri/renderD128', '-c:v', 'h264_vaapi'],
+        undefined,
+        'linux',
+      ),
+    ).toEqual([]);
+    expect(vaapiDevice(['-c:v', 'h264_nvenc'], undefined, 'linux')).toEqual([]);
+    expect(vaapiDevice(['-c:v', 'h264_vaapi'], undefined, 'win32')).toEqual([]);
+
+    expect(vaapiVideoFilter(undefined, 'h264_vaapi', 'linux')).toBe(VAAPI_UPLOAD_FILTER);
+    expect(vaapiVideoFilter('scale=1280:720,', 'av1_vaapi', 'linux')).toBe(
+      'scale=1280:720,format=nv12,hwupload',
+    );
+    expect(vaapiVideoFilter('format=nv12,hwupload', 'h264_vaapi', 'linux')).toBe(
+      'format=nv12,hwupload',
+    );
+    expect(vaapiVideoFilter('scale=1280:720', 'h264_nvenc', 'linux')).toBe('scale=1280:720');
+    expect(vaapiVideoFilter('scale=1280:720', 'h264_vaapi', 'win32')).toBe('scale=1280:720');
+
+    expect(vaapiOptions('h264_vaapi')).toEqual({
+      encoder: 'h264_vaapi',
+      device: DEFAULT_VAAPI_DEVICE,
+      inputArgs: ['-vaapi_device', '/dev/dri/renderD128'],
+      filter: 'format=nv12,hwupload',
+      video: ['-c:v', 'h264_vaapi'],
+    });
+    expect(
+      vaapiOptions('hevc_vaapi', { device: '/dev/dri/renderD129', baseFilter: 'scale=1920:1080' }),
+    ).toEqual({
+      encoder: 'hevc_vaapi',
+      device: '/dev/dri/renderD129',
+      inputArgs: ['-vaapi_device', '/dev/dri/renderD129'],
+      filter: 'scale=1920:1080,format=nv12,hwupload',
+      video: ['-c:v', 'hevc_vaapi'],
+    });
+    expect(vaapiOptions('av1_vaapi')).toEqual({
+      encoder: 'av1_vaapi',
+      device: DEFAULT_VAAPI_DEVICE,
+      inputArgs: ['-vaapi_device', '/dev/dri/renderD128'],
+      filter: 'format=nv12,hwupload',
+      video: ['-c:v', 'av1_vaapi'],
+    });
+    expect(() => vaapiOptions('h264_vaapi', { device: '/dev/dri/renderD128\0x' })).toThrow(
+      RangeError,
+    );
   });
 
   it('walks the deterministic nvenc -> qsv -> amf -> libx264 fallback chain on nvencBusy and stall', async () => {

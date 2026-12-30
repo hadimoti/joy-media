@@ -18,9 +18,10 @@ if (inputPath === undefined || outputPath === undefined || extra.length > 0) {
 }
 if (!existsSync(inputPath)) throw new Error(`DeepFilterNet input is unavailable: ${inputPath}`);
 
+const binaryName = process.platform === 'win32' ? 'deep-filter.exe' : 'deep-filter';
 const binary =
   process.env.JOY_MEDIA_DEEPFILTERNET_BINARY?.trim() ||
-  join(process.env.JOY_MEDIA_MODEL_ROOT ?? '', 'audio', 'deepfilternet', 'deep-filter.exe');
+  join(process.env.JOY_MEDIA_MODEL_ROOT ?? '', 'audio', 'deepfilternet', binaryName);
 if (!existsSync(binary)) throw new Error(`DeepFilterNet binary is unavailable: ${binary}`);
 
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'joy-deepfilternet-'));
