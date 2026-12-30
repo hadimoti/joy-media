@@ -116,7 +116,7 @@ export function buildDebianControl({
 }
 
 export function buildAppRunScript() {
-  return '#!/bin/sh\nset -eu\nAPPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nexport PATH="$APPDIR/bin:$PATH"\nunset ELECTRON_RUN_AS_NODE\nexec "$APPDIR/joy-render-host" "$@"\n';
+  return `#!/bin/sh\nset -eu\nAPPDIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nexport PATH="$APPDIR/bin:$PATH"\nexport CHROME_DESKTOP="${LINUX_DESKTOP_ID}.desktop"\nunset ELECTRON_RUN_AS_NODE\nexec "$APPDIR/joy-render-host" "$@"\n`;
 }
 
 export function buildDebBinWrapper(targetBinaryName) {

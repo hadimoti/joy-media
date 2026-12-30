@@ -34,7 +34,7 @@ export function formatLinuxDesktopEntry({
   exec = 'joy-media-desktop %U',
   icon = 'joy-media',
   categories = ['AudioVideo', 'Video', 'AudioVideoEditing'],
-  mimeTypes = ['x-scheme-handler/joy-media'],
+  mimeTypes = ['x-scheme-handler/joy'],
   startupWmClass = 'joy-media',
   terminal = false,
   version,
@@ -71,7 +71,7 @@ export function formatLinuxDesktopEntry({
 }
 
 export function linuxDesktopLauncher() {
-  return '#!/bin/sh\nset -eu\nbasedir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nunset ELECTRON_RUN_AS_NODE\nexec "$basedir/../joy-render-host" "$@"\n';
+  return `#!/bin/sh\nset -eu\nbasedir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nexport CHROME_DESKTOP="${LINUX_DESKTOP_ID}.desktop"\nunset ELECTRON_RUN_AS_NODE\nexec "$basedir/../joy-render-host" "$@"\n`;
 }
 
 export function validateLinuxElf(bytes) {

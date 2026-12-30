@@ -22,25 +22,23 @@ import {
   PRORES_MAX_WIDTH,
   prores709,
   proresOptions,
+  DEFAULT_VAAPI_DEVICE,
+  HARDWARE_ENCODERS,
   remuxBrowserMp4Async,
   renderFixture,
   RepeatedEncoderStall,
   resolveNvencFallbackChain,
   runWithHardwareEncoderFallback,
   TRANSIENT_NVENC_ENCODE,
+  VAAPI_UPLOAD_FILTER,
+  vaapiDevice,
+  vaapiOptions,
+  vaapiVideoFilter,
   validateProRes4444Plan,
   verifyExport,
   verifyProRes4444Alpha,
   type InterchangeTimelineDocument,
 } from './index.js';
-import {
-  DEFAULT_VAAPI_DEVICE,
-  HARDWARE_ENCODERS,
-  VAAPI_UPLOAD_FILTER,
-  vaapiDevice,
-  vaapiOptions,
-  vaapiVideoFilter,
-} from './vendor/openfilm/prores-encoders.js';
 
 describe('WP-2.3: encoderWait stall watchdog & nvencBusy fallback chain', () => {
   it('rejects with ENCODER_STALLED when progress stops, and keeps waiting while alive.at advances', async () => {
@@ -206,6 +204,36 @@ describe('WP-2.3: encoderWait stall watchdog & nvencBusy fallback chain', () => 
       'h264_nvenc->h264_qsv:nvenc-busy',
       'h264_qsv->h264_amf:encoder-stalled',
       'h264_amf->libx264:hardware-startup',
+    ]);
+  });
+
+  it('falls back through Linux h264_nvenc -> h264_vaapi -> libx264 on CUDA and VAAPI startup errors', async () => {
+    const tried: string[] = [];
+    const recorded: string[] = [];
+    const res = await runWithHardwareEncoderFallback(
+      async (encoder) => {
+        tried.push(encoder);
+        if (encoder === 'h264_nvenc') {
+          throw new Error('Cannot load libcuda.so.1');
+        }
+        if (encoder === 'h264_vaapi') {
+          throw new Error('Failed to initialise VAAPI connection: -1 (unknown libva error).');
+        }
+        return `encoded-with-${encoder}`;
+      },
+      {
+        platform: 'linux',
+        codec: 'h264',
+        onFallback: (r) => recorded.push(`${r.from}->${r.to}:${r.reason}`),
+      },
+    );
+
+    expect(tried).toEqual(['h264_nvenc', 'h264_vaapi', 'libx264']);
+    expect(res.encoderUsed).toBe('libx264');
+    expect(res.result).toBe('encoded-with-libx264');
+    expect(recorded).toEqual([
+      'h264_nvenc->h264_vaapi:hardware-startup',
+      'h264_vaapi->libx264:hardware-startup',
     ]);
   });
 

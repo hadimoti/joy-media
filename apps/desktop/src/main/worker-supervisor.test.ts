@@ -201,7 +201,13 @@ describe('createWorkerSupervisor', () => {
     const child = Object.assign(new EventEmitter(), { pid: 123 }) as EventEmitter & SupervisedChild;
     const kill = vi.fn((_signal?: NodeJS.Signals) => false);
     child.kill = kill;
-    const supervisor = createWorkerSupervisor({ spawn: () => child, command: 'node' });
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      killProcessGroup: () => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      },
+    });
     supervisor.start();
     supervisor.stop();
     expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
@@ -215,7 +221,13 @@ describe('createWorkerSupervisor', () => {
       return true;
     });
     child.kill = kill;
-    const supervisor = createWorkerSupervisor({ spawn: () => child, command: 'node' });
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      killProcessGroup: () => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      },
+    });
     supervisor.start();
     const stopping = supervisor.stopAndWait();
     expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
@@ -237,7 +249,13 @@ describe('createWorkerSupervisor', () => {
     const child = Object.assign(new EventEmitter(), { pid: 123 }) as EventEmitter & SupervisedChild;
     const kill = vi.fn((_signal?: NodeJS.Signals) => true);
     child.kill = kill;
-    const supervisor = createWorkerSupervisor({ spawn: () => child, command: 'node' });
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      killProcessGroup: () => {
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      },
+    });
     supervisor.start();
     const stopping = supervisor.stopAndWait();
     child.emit('error', new Error('kill failed'));

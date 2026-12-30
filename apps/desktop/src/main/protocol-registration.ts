@@ -16,6 +16,8 @@ export interface ProtocolRegistrationTarget {
 const LINUX_INSTALLED_EXEC_PATHS = [
   '/usr/bin/joy-media',
   '/usr/local/bin/joy-media',
+  '/usr/lib/joy-media/joy-render-host',
+  '/usr/local/lib/joy-media/joy-render-host',
   '/opt/joy-media/joy-render-host',
   '/opt/joy-media/joy-media',
 ] as const;

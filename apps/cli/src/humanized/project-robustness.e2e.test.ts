@@ -455,6 +455,7 @@ describe('where the database lives', () => {
       HOME: homeIsAFile,
       USERPROFILE: homeIsAFile,
       APPDATA: join(homeIsAFile, 'AppData', 'Roaming'),
+      XDG_CONFIG_HOME: join(homeIsAFile, '.config'),
     };
 
     const created = expectExit(await sb.run(['project', 'create', 'Nowhere'], { env }), 1);

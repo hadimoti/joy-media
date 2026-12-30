@@ -40,6 +40,8 @@ export interface WorkerSupervisorOptions {
   readonly now?: () => string;
   readonly workerId?: () => string;
   readonly runNonce?: () => string;
+  /** Sends a signal to a POSIX process group (-pid); overridable so unit tests never signal OS PIDs. */
+  readonly killProcessGroup?: (pid: number, signal: NodeJS.Signals) => void;
 }
 
 export interface WorkerSupervisor {
@@ -74,6 +76,9 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
     now = () => new Date().toISOString(),
     workerId = () => crypto.randomUUID(),
     runNonce = () => crypto.randomUUID(),
+    killProcessGroup = (pid, sig) => {
+      process.kill(-pid, sig);
+    },
     onDiagnostic,
   } = options;
 
@@ -190,7 +195,7 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
       }
     } else if (proc.pid !== undefined && proc.pid > 0) {
       try {
-        process.kill(-proc.pid, signal);
+        killProcessGroup(proc.pid, signal);
         return true;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;

@@ -34,7 +34,7 @@ export interface ElectronSecretStoreOptions {
 }
 
 export const LINUX_KEYRING_REMEDIATION =
-  'Install and unlock a supported OS keyring backend (libsecret / gnome-keyring or KDE kwallet6) ' +
+  'Install and unlock a supported OS keyring backend (libsecret / gnome-keyring or KDE kwallet5 / kwallet6) ' +
   'and launch JOY Media with --password-store=gnome-libsecret or --password-store=kwallet6.';
 
 const WEAK_STORAGE_BACKENDS = new Set(['basic_text', 'unknown']);

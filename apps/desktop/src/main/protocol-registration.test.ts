@@ -90,6 +90,12 @@ describe('registerJoyProtocol', () => {
     );
     expect(
       registerJoyProtocol(app, {
+        execPath: '/usr/lib/joy-media/joy-render-host',
+        platform: 'linux',
+      }),
+    ).toBe(true);
+    expect(
+      registerJoyProtocol(app, {
         execPath: '/opt/joy-media/joy-render-host',
         platform: 'linux',
       }),
@@ -101,7 +107,7 @@ describe('registerJoyProtocol', () => {
         platform: 'linux',
       }),
     ).toBe(true);
-    expect(app.setAsDefaultProtocolClient).toHaveBeenCalledTimes(3);
+    expect(app.setAsDefaultProtocolClient).toHaveBeenCalledTimes(4);
   });
 
   it('leaves the joy protocol alone for unpacked Linux builds or non-Linux paths', () => {

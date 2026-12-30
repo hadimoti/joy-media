@@ -58,7 +58,7 @@ test('formatLinuxDesktopEntry / buildDesktopEntry emits valid freedesktop entry 
   assert.match(entry, /^Terminal=false$/m);
   assert.match(entry, /^Categories=AudioVideo;Video;AudioVideoEditing;$/m);
   assert.match(entry, /^StartupWMClass=joy-media$/m);
-  assert.match(entry, /^MimeType=x-scheme-handler\/joy-media;$/m);
+  assert.match(entry, /^MimeType=x-scheme-handler\/joy;$/m);
   assert.match(entry, /^X-JOY-AppVersion=1\.2\.3$/m);
 
   assert.throws(() => formatLinuxDesktopEntry({ name: 'JOY\nExec=evil' }), /Invalid \.desktop/);
@@ -67,6 +67,7 @@ test('formatLinuxDesktopEntry / buildDesktopEntry emits valid freedesktop entry 
 test('linuxDesktopLauncher clears ELECTRON_RUN_AS_NODE and quotes paths', () => {
   const launcher = linuxDesktopLauncher();
   assert.match(launcher, /^#!\/bin\/sh\n/);
+  assert.match(launcher, /export CHROME_DESKTOP="ir\.joyteam\.joy-media\.desktop"/);
   assert.match(launcher, /unset ELECTRON_RUN_AS_NODE/);
   assert.match(launcher, /exec "\$basedir\/\.\.\/joy-render-host" "\$@"/);
 });
