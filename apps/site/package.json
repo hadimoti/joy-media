@@ -1,6 +1,6 @@
 {
   "name": "@joy-media/site",
-  "version": "1.2.3",
+  "version": "1.2.5",
   "private": true,
   "description": "Static bilingual (EN/FA) landing site for joyst.ir: download links, checksums, providers, privacy and licence",
   "type": "module",

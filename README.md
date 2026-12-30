@@ -1,20 +1,14 @@
-<p align="center">
-  <a href="https://joyst.ir">
-    <img src="docs/images/v1.2.3/demo.webp" alt="JOY Media v1.2.3 — Local-First Video Studio & Agentic NLE animated showcase" width="100%" />
-  </a>
-</p>
-
-<h1 align="center">JOY Media v1.2.3</h1>
+<h1 align="center">JOY Media v1.2.5</h1>
 
 <p align="center">
   <strong>Local-first desktop video editor, headless CLI, and agentic MCP studio.</strong><br/>
-  Transactional SQLite NLE · Local Strata &amp; WanGP Bridges · Circular Color Wheels &amp; Scopes · Native Persian RTL · 36 Local ACP Harnesses · 4K UHD &amp; ProRes 4444
+  Windows, Linux &amp; macOS (Source) · Transactional SQLite NLE · Local Strata &amp; WanGP Bridges · Circular Color Wheels &amp; Scopes · Native Persian RTL · 36 Local ACP Harnesses · 4K UHD &amp; ProRes 4444
 </p>
 
 <p align="center">
   <a href="https://joyst.ir"><strong>Watch Launch Film on joyst.ir</strong></a> ·
-  <a href="https://github.com/hadimoti/joy-media/releases/tag/v1.2.3"><strong>Download v1.2.3 (Windows)</strong></a> ·
-  <a href="RELEASE_NOTES_v1.2.3.md"><strong>Release Notes</strong></a> ·
+  <a href="https://github.com/hadimoti/joy-media/releases/tag/v1.2.5"><strong>Download v1.2.5</strong></a> ·
+  <a href="RELEASE_NOTES_v1.2.5.md"><strong>Release Notes</strong></a> ·
   <a href="docs/USER-GUIDE-v1.2.3.md"><strong>User Guide</strong></a> ·
   <a href="https://joyst.ir/fa"><strong>نسخه فارسی</strong></a> ·
   <a href="LICENSE"><strong>MIT License</strong></a>
@@ -22,9 +16,14 @@
 
 ---
 
-[![JOY Media v1.2.3 Obsidian studio showing embedded circular 3-Way Color Wheels in Inspector -> Color, 3D sculpture in Program Monitor, offline Audio/3D Asset Library, Joy Code sidebar, and 60fps OpenCut-inspired precision Timeline.](docs/images/v1.2.3/hero.webp)](docs/images/v1.2.3/hero.webp)
+[![JOY Media v1.2.5 Obsidian studio showing embedded circular 3-Way Color Wheels in Inspector -> Color, 3D sculpture in Program Monitor, offline Audio/3D Asset Library, Joy Code sidebar, and 60fps OpenCut-inspired precision Timeline.](apps/site/assets/img/hero.webp)](apps/site/assets/img/hero.webp)
 
-## What's New in v1.2.3
+## What's New in v1.2.5
+
+- **Linux Desktop, CLI, Worker & Packaging Support (PR #87).** Adds `package:linux` to emit `.tar.gz`, `.deb`, and `AppImage` artifacts with `.sha256` sidecars, a `256x256` PNG icon, `.desktop` `x-scheme-handler/joy` + `CHROME_DESKTOP` integration, Ozone/Wayland auto-hinting, fail-closed `libsecret`/`kwallet5`/`kwallet6` keyring diagnostics, detached POSIX worker process-group reaping, `EXDEV` atomic export fallback, Desktop <-> CLI XDG SQLite parity, Linux `doctor-local`, `deep-filter` Linux binary wiring, and `h264_nvenc` -> `h264_vaapi` -> `libx264` encoder chains.
+- **v1.2.4 Runtime Performance, Live QA & Agent Evals (PR #86, folded into v1.2.5).** Up to `40x` faster Color Grade v2, `8.7x` faster 1080p compositor, `55x` faster CAS SQLite snapshots, `5x` faster sharded CI, 10 Project 15/16 live QA fixes plus 26 Stage-2 runtime bug fixes, offline `AGENTS.md` + `pnpm eval:agent` 10/10 harness, and 317 dead files removed (plus 94 obsolete/vacuous test suites).
+
+## Earlier Highlights (v1.2.3)
 
 - **Local Open-Weight Model Bridges (Strata LLM + WanGP Visuals).** Connect your own user-hosted [Strata](https://github.com/Niko1221/Strata) (MIT, `http://127.0.0.1:8080/v1`) LLM/vision server and [WanGP](https://github.com/deepbeepmeep/WanGP) (WanGP Community License 2.0, MCP v2.1 `http://127.0.0.1:8000/mcp` or `:7866/mcp`) video/image generator directly from **`Joy Code -> Local Bridges (Strata & WanGP)…`** or **Settings -> Local Models & Runtimes**. Includes automatic single-GPU VRAM handoff (`/v1/unload?wait=1` -> `/v1/load` or `/v1/vram`), 0-credit `wangp_validate` preflight, I2V start/end/reference frame staging, `'local-generation'` permission separation for **Local-only privacy mode**, and opt-in RFC1918 LAN support. _(Zero Strata or WanGP code, weights, or binaries are bundled in JOY Media.)_
 - **Embedded Pro Color Grading (`Inspector -> Color`) & 3-Gray Obsidian Studio.** Full pro `ColorPanel` embedded right inside **`Inspector -> Color`** — circular **3-Way Lift/Gamma/Gain + Offset Color Wheels**, **RGB Curves**, **8-Band HSL + Eyedropper**, **Looks**, and **Live Scopes** (plus floating Scopes window) with `Enhance -> Looks -> Grade in Inspector` handoff. The entire studio UI is unified onto a crisp 3-gray obsidian polarity (`#262626` panels / `#191919` recessed boxes / `#323232` borders, preserving pure `#000000` top bar and inputs) with always-labeled dock tabs and a custom optical iris Joy Code emblem.
@@ -45,28 +44,28 @@
 <table>
   <tr>
     <td width="50%">
-      <a href="docs/images/v1.2.3/local-bridges.webp">
-        <img src="docs/images/v1.2.3/local-bridges.webp" alt="Settings -> Local Models & Runtimes showing Strata Local LLM Bridge and WanGP Local Visual Bridge with GPU coexistence handoff" />
+      <a href="apps/site/assets/img/local-bridges.webp">
+        <img src="apps/site/assets/img/local-bridges.webp" alt="Settings -> Local Models & Runtimes showing Strata Local LLM Bridge and WanGP Local Visual Bridge with GPU coexistence handoff" />
       </a>
       <br/><strong>Local Open-Weight Bridges (Strata &amp; WanGP)</strong> — Connect local LLM/vision and WanGP MCP v2.1 visual generators with automatic single-GPU VRAM handoff.
     </td>
     <td width="50%">
-      <a href="docs/images/v1.2.3/acp-harnesses.webp">
-        <img src="docs/images/v1.2.3/acp-harnesses.webp" alt="36 Local Coding Harnesses (ACP) inside Joy Code Settings" />
+      <a href="apps/site/assets/img/acp-harnesses.webp">
+        <img src="apps/site/assets/img/acp-harnesses.webp" alt="36 Local Coding Harnesses (ACP) inside Joy Code Settings" />
       </a>
       <br/><strong>36 Local ACP Coding Harnesses</strong> — Auto-detected CLIs with per-harness model pickers, Live-Editor MCP, and staged write approval.
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <a href="docs/images/v1.2.3/enhance-effects.webp">
-        <img src="docs/images/v1.2.3/enhance-effects.webp" alt="Enhance Effects panel with 37 GPU effects alongside Program Monitor and embedded circular Color Wheels" />
+      <a href="apps/site/assets/img/enhance-effects.webp">
+        <img src="apps/site/assets/img/enhance-effects.webp" alt="Enhance Effects panel with 37 GPU effects alongside Program Monitor and embedded circular Color Wheels" />
       </a>
       <br/><strong>37 GPU Effects &amp; Embedded Color Wheels</strong> — Photographic previews, 38 GL transitions, Looks, circular 3-Way Color Wheels, RGB Curves, HSL, and Live Scopes.
     </td>
     <td width="50%">
-      <a href="docs/images/v1.2.3/audio-mixer.webp">
-        <img src="docs/images/v1.2.3/audio-mixer.webp" alt="Full-Width Studio Audio Mixer Console with Master Bus Limiter and per-track faders" />
+      <a href="apps/site/assets/img/audio-mixer.webp">
+        <img src="apps/site/assets/img/audio-mixer.webp" alt="Full-Width Studio Audio Mixer Console with Master Bus Limiter and per-track faders" />
       </a>
       <br/><strong>Full-Width Studio Audio Mixer</strong> — Master bus gain/pan/limiter, LUFS normalization, and per-track mute, solo, gain, and pan strips.
     </td>
@@ -90,17 +89,17 @@
 
 ### Windows Desktop (Recommended)
 
-Download `joy-media-setup.exe` or portable `joy-media-windows-x64-v1.2.3.zip` and `SHA256SUMS.txt` from [GitHub Releases (`v1.2.3`)](https://github.com/hadimoti/joy-media/releases/tag/v1.2.3) or [joyst.ir/download](https://joyst.ir/download), then verify the checksum in PowerShell:
+Download `joy-media-setup.exe` or portable `joy-media-windows-x64-v1.2.5.zip` and `SHA256SUMS.txt` from [GitHub Releases (`v1.2.5`)](https://github.com/hadimoti/joy-media/releases/tag/v1.2.5) or [joyst.ir/download](https://joyst.ir/download), then verify the checksum in PowerShell:
 
 ```powershell
 Get-FileHash .\joy-media-setup.exe -Algorithm SHA256
 ```
 
-Match the output against the published `v1.2.3` `SHA256SUMS.txt`. The Windows installer adds Desktop & Start Menu shortcuts and places `joy` / `joy-media` on your `PATH`. _(Binaries are currently unsigned, so Windows SmartScreen may warn before first launch.)_
+Match the output against the published `v1.2.5` `SHA256SUMS.txt`. The Windows installer adds Desktop & Start Menu shortcuts and places `joy` / `joy-media` on your `PATH`. _(Binaries are currently unsigned, so Windows SmartScreen may warn before first launch.)_
 
-### macOS Desktop & Linux CLI (Build from Source)
+### Linux Desktop/CLI/Worker & macOS Source
 
-JOY Media targets **Windows + macOS** for the Electron desktop studio and **Linux** for the headless CLI & 15-tool stdio MCP server.
+JOY Media targets **Windows x64** (installer/ZIP), **Linux Desktop/CLI/Worker** (`.tar.gz`, `.deb`, `AppImage` with `.sha256` sidecars via `pnpm --filter @joy-media/desktop package:linux`, plus source), and **macOS Desktop/CLI** (from source).
 
 ```bash
 git clone https://github.com/hadimoti/joy-media.git
@@ -132,4 +131,4 @@ joy-media mcp --project ./MyFilm.joyproj
 
 - **JOY Media** is released under the [MIT License](LICENSE).
 - See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled fonts (Inter, Vazirmatn, Noto Sans/Naskh Arabic — SIL OFL-1.1), Mediabunny (MPL-2.0), gl-transitions (MIT), `playwright-core` & `@agentclientprotocol/sdk` (Apache-2.0), adapted OpenFilm runtime modules (MIT, commit `da6c2f0`), adapted Hermes Agent patterns (MIT), adapted Google Creative Lab GemJam patterns (Apache-2.0), OpenCut timeline ruler mathematical reference (MIT), optional user-hosted Strata (MIT) & WanGP (WanGP Community License 2.0 nominative disclosure — zero code/weights bundled), MIT Persian Chatterbox provenance, and launch video soundtrack attribution (Sascha Ende, `ende.app`, CC BY 4.0).
-- Additional docs: [Release Notes (v1.2.3)](RELEASE_NOTES_v1.2.3.md) · [User Guide (v1.2.3)](docs/USER-GUIDE-v1.2.3.md) · [Release Notes (v1.2.2)](RELEASE_NOTES_v1.2.2.md) · [Release Notes (v1.2.1)](RELEASE_NOTES_v1.2.1.md) · [Release Notes (v1.2.0)](RELEASE_NOTES_v1.2.0.md) · [Developer Guide](docs/DEVELOPMENT.md) · [joyst.ir](https://joyst.ir)
+- Additional docs: [Release Notes (v1.2.5)](RELEASE_NOTES_v1.2.5.md) · [Release Notes (v1.2.3)](RELEASE_NOTES_v1.2.3.md) · [User Guide (v1.2.3)](docs/USER-GUIDE-v1.2.3.md) · [Release Notes (v1.2.2)](RELEASE_NOTES_v1.2.2.md) · [Release Notes (v1.2.1)](RELEASE_NOTES_v1.2.1.md) · [Release Notes (v1.2.0)](RELEASE_NOTES_v1.2.0.md) · [Developer Guide](docs/DEVELOPMENT.md) · [joyst.ir](https://joyst.ir)

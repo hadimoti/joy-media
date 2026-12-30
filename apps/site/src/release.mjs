@@ -5,10 +5,10 @@
 export const REPOSITORY_URL = 'https://github.com/hadimoti/joy-media';
 
 /** Current release tag described by the site when SITE_RELEASE_TAG is unset. */
-export const DEFAULT_RELEASE_TAG = 'v1.2.3';
+export const DEFAULT_RELEASE_TAG = 'v1.2.5';
 
 /** Historical tagged releases whose committed SHA256SUMS.txt records must remain intact. */
-export const HISTORICAL_RELEASE_TAGS = ['v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.2.1', 'v1.2.2'];
+export const HISTORICAL_RELEASE_TAGS = ['v1.1.0', 'v1.1.1', 'v1.2.0', 'v1.2.1', 'v1.2.2', 'v1.2.3'];
 
 /** Shown in place of a hash until a tag's SHA256SUMS.txt is supplied. It is never a real digest. */
 export const PLACEHOLDER_HASH = 'PENDING';
@@ -21,14 +21,14 @@ const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '�
  */
 export function assertReleaseTag(tag) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag)) {
-    throw new Error(`release tag must look like v1.2.3, got: ${tag}`);
+    throw new Error(`release tag must look like v1.2.5, got: ${tag}`);
   }
   return tag;
 }
 
 /**
  * @param {string} tag
- * @returns {string} numeric version without the leading "v" (e.g. "1.2.2")
+ * @returns {string} numeric version without the leading "v" (e.g. "1.2.5")
  */
 export function versionNumber(tag) {
   return assertReleaseTag(tag).slice(1);

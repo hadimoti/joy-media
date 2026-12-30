@@ -830,7 +830,7 @@ export async function startJoyLiveMcpBridge(
       return toolResultPayload(
         {
           ok: true,
-          joyVersion: '1.2.3',
+          joyVersion: '1.2.5',
           mcpProtocolVersions: [JOY_LIVE_MCP_PROTOCOL_VERSION],
           ...(active
             ? {
@@ -1594,7 +1594,7 @@ export async function startJoyLiveMcpBridge(
         result: {
           protocolVersion: JOY_LIVE_MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: 'joy-media-live', version: '1.2.3' },
+          serverInfo: { name: 'joy-media-live', version: '1.2.5' },
         },
       });
       return;

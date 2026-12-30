@@ -13,7 +13,7 @@ const MISSING_PATHS = ['/no-such-page', '/download/missing'];
 /** The release payload is six files (apps/site/src/release.mjs, payloadNames); the unit tests pin the list. */
 const PAYLOAD_FILE_COUNT = 6;
 
-const EXPECTED_RELEASE_TAG = process.env.SITE_RELEASE_TAG ?? 'v1.2.3';
+const EXPECTED_RELEASE_TAG = process.env.SITE_RELEASE_TAG ?? 'v1.2.5';
 const EXPECTED_SITE_COMMIT = process.env.SITE_COMMIT?.trim();
 
 function isOffSite(request: Request, origin: string): boolean {
@@ -49,6 +49,10 @@ test.describe('landing site preview', () => {
       const bodyText = await page.locator('body').innerText();
       expect(bodyText).not.toContain('v1.2.1');
     }
+    if (EXPECTED_RELEASE_TAG !== 'v1.2.3') {
+      const bodyText = await page.locator('body').innerText();
+      expect(bodyText).not.toContain('v1.2.3');
+    }
   });
 
   test('/fa renders Persian RTL markup with the active release tag', async ({ page }) => {
@@ -68,6 +72,11 @@ test.describe('landing site preview', () => {
       const bodyText = await page.locator('body').innerText();
       expect(bodyText).not.toContain('v1.2.1');
       expect(bodyText).not.toContain('۱.۲.۱');
+    }
+    if (EXPECTED_RELEASE_TAG !== 'v1.2.3') {
+      const bodyText = await page.locator('body').innerText();
+      expect(bodyText).not.toContain('v1.2.3');
+      expect(bodyText).not.toContain('۱.۲.۳');
     }
   });
 

@@ -442,9 +442,9 @@ describe('BUG-P11-CLI-02, 03 & 05: numeric xPx/yPx text placement, DATABASE_LOCK
     expect(res.document.visualObjects['t-xy']?.transform.y).toBe(1320);
   });
 
-  it('exposes DATABASE_LOCKED error code and v1.2.3 MCP host version', () => {
+  it('exposes DATABASE_LOCKED error code and v1.2.5 MCP host version', () => {
     expect(JOY_MCP_ERROR_CODES.DATABASE_LOCKED).toBe('DATABASE_LOCKED');
-    expect(JOY_MCP_HOST_VERSION).toBe('1.2.3');
+    expect(JOY_MCP_HOST_VERSION).toBe('1.2.5');
   });
 });
 

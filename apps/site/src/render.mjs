@@ -78,7 +78,7 @@ function layout({
   body,
   lang = 'en',
   dir = 'ltr',
-  description = `JOY Media ${tag} is a free, local-first video editor, headless CLI, and agentic MCP studio for Windows, macOS, and Linux CLI. Local Strata & WanGP bridges, embedded circular Color Wheels, native Persian RTL, 36 local ACP harnesses, and 4K UHD export.`,
+  description = `JOY Media ${tag} is a free, local-first video editor, headless CLI, worker, and agentic MCP studio for Windows, Linux (.tar.gz/.deb/AppImage), and macOS. Up to 40× Color Grading and 8.7× compositor speedups, 10 live QA fixes, local Strata & WanGP bridges, native Persian RTL, and 36 local ACP harnesses.`,
   cssFile = CSS_FILE,
 }) {
   const navItems = lang === 'fa' ? NAV_FA : NAV;
@@ -167,7 +167,7 @@ function downloadBody(tag, sums) {
   return `    <section class="page-head">
       <p class="eyebrow">Release ${esc(tag)}</p>
       <h1>Download JOY Media</h1>
-      <p class="lead">Version <strong>${esc(tag)}</strong> for Windows x64 — free, MIT open source, with zero cloud upload and zero telemetry.</p>${note}
+      <p class="lead">Version <strong>${esc(tag)}</strong> — free, MIT open source, with Linux Desktop/CLI/Worker packaging support, up to 40× Color Grading &amp; 8.7× compositor speedups, 10 live QA fixes, zero cloud upload, and zero telemetry.</p>${note}
     </section>
 
     <div class="cards">
@@ -208,8 +208,9 @@ ${rows}
     <section class="section-block" aria-labelledby="platforms">
       <h2 id="platforms">Platform support &amp; notes</h2>
       <ul>
-        <li><strong>Desktop apps:</strong> Windows x64 (pre-built installer &amp; portable ZIP) and macOS (build from source).</li>
-        <li><strong>Linux CLI:</strong> Headless project automation, rendering, and <code>joy-media mcp</code> server from source.</li>
+        <li><strong>Windows x64:</strong> Pre-built installer &amp; portable ZIP (Electron desktop studio, CLI, worker, and 15-tool stdio MCP server).</li>
+        <li><strong>Linux Desktop, CLI &amp; Worker:</strong> Full desktop, headless CLI, and worker support with <code>.tar.gz</code>, <code>.deb</code>, and <code>AppImage</code> packaging from source/release builds.</li>
+        <li><strong>macOS:</strong> Desktop studio and CLI built from source.</li>
         <li><strong>Offline by default:</strong> JOY Media does not auto-update or phone home. Return here or to the <a href="${REPOSITORY_URL}/releases">GitHub releases page</a> for updates.</li>
         <li>The installer, ZIP, and <code>joy-media.exe</code> are the desktop app. <code>joy-worker.exe</code>, the bundle, and manifest power headless CLI rendering and release verification.</li>
       </ul>
@@ -270,13 +271,13 @@ function homeBody(tag) {
       </div>
       <p class="eyebrow">Open-Source MIT · Release ${esc(tag)}</p>
       <h1>The local-first video editor built for creators &amp; coding agents.</h1>
-      <p class="lead">Transactional SQLite NLE, embedded circular Color Wheels &amp; Scopes, local Strata &amp; WanGP bridges, native Persian RTL typography, OpenCut-inspired 60fps Timeline, and 36 local ACP coding harnesses — with zero cloud upload.</p>
+      <p class="lead">Now on Windows and Linux (<code>.tar.gz</code> / <code>.deb</code> / <code>AppImage</code>) with up to 40× Color Grading &amp; 8.7× compositor speedups, 10 live QA fixes, local Strata &amp; WanGP bridges, native Persian RTL typography, and 36 local ACP coding harnesses — zero cloud upload.</p>
       <p class="actions">
         <a class="button" href="/download">Download for Windows (${esc(tag)})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">View source on GitHub</a>
         <a class="button button-quiet" href="/fa">نسخه فارسی</a>
       </p>
-      <p class="small hero-meta">Windows x64 installer &amp; portable ZIP · macOS desktop &amp; Linux CLI from source · MIT License</p>
+      <p class="small hero-meta">Windows x64 installer &amp; portable ZIP · Linux Desktop, CLI &amp; Worker (.tar.gz/.deb/AppImage) · macOS from source · MIT License</p>
 
       <figure class="media-stage">
         <div class="monitor-frame">
@@ -284,22 +285,22 @@ function homeBody(tag) {
             <source src="/video/joy-media-v123-showcase.webm" type="video/webm">
           </video>
         </div>
-        <figcaption class="media-caption">JOY Media ${esc(tag)} showcase film — edited, staged, and verified locally. Watch with sound for the studio tour.</figcaption>
+        <figcaption class="media-caption">JOY Media studio showcase film — edited, staged, and verified locally. Watch with sound for the studio tour.</figcaption>
       </figure>
     </section>
 
     <section class="spec-strip" aria-label="${esc(tag)} highlights">
+      <div class="spec-cell"><strong>Linux &amp; Windows</strong><span>Linux Desktop, CLI, Worker &amp; .tar.gz / .deb / AppImage packaging</span></div>
+      <div class="spec-cell"><strong>Up to 40× Faster</strong><span>40× Color Grading &amp; 8.7× compositor runtime speedups</span></div>
+      <div class="spec-cell"><strong>10 Live QA Fixes</strong><span>Engine, ACP, openfilm &amp; UI reliability fixes verified live</span></div>
       <div class="spec-cell"><strong>Local Bridges</strong><span>Strata LLM + WanGP GPU visuals with automatic VRAM handoff</span></div>
-      <div class="spec-cell"><strong>Color Wheels</strong><span>Embedded 3-Way Wheels, Curves, 8-Band HSL &amp; Live Scopes</span></div>
-      <div class="spec-cell"><strong>36 Harnesses</strong><span>Local ACP coding agents wired to 15-tool Live-Editor MCP</span></div>
-      <div class="spec-cell"><strong>Native EN / FA RTL</strong><span>MIT Persian Chatterbox voices, Whisper v2 &amp; ZWNJ preservation</span></div>
     </section>
 
     <section class="feature" aria-labelledby="workspace">
       <div class="feature-text">
         <p class="eyebrow">Obsidian Studio Workspace · ${esc(tag)}</p>
-        <h2 id="workspace">Embedded Color Wheels, 3-Gray Studio Palette &amp; 60fps Precision Timeline.</h2>
-        <p>Grade shots right inside <code>Inspector → Color</code> with circular 3-Way Lift/Gamma/Gain + Offset Color Wheels, RGB Curves, 8-Band HSL, Looks, and Live Scopes. Every project lives in a portable WAL SQLite <code>.joyproj</code> folder with an OpenCut-inspired adaptive ruler, frame-accurate grid, logarithmic zoom, unified track gutter, safe-margin Persian RTL anchoring, and immediate MP4 export after live edits.</p>
+        <h2 id="workspace">Embedded Color Wheels, up to 40× Color Grading &amp; 8.7× Faster Compositing.</h2>
+        <p>Grade shots right inside <code>Inspector → Color</code> with circular 3-Way Lift/Gamma/Gain + Offset Color Wheels, RGB Curves, 8-Band HSL, Looks, and Live Scopes — accelerated by hoisted v2 color-grade prep, optimized BT.709 I420 conversion, and row-level compositing for up to 40× Color Grading and 8.7× compositor speedups. Every project lives in a portable WAL SQLite <code>.joyproj</code> folder with 10 live QA fixes across engine, ACP, <code>openfilm</code>, and UI, an adaptive 60fps ruler, unified track gutter, safe-margin Persian RTL anchoring, and immediate MP4 export after live edits.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="JOY Media ${esc(tag)} Obsidian workspace showing embedded circular 3-Way Color Wheels in Inspector, 3D sculpture in Program Monitor, offline Audio and 3D Asset Library, Joy Code sidebar, and 60fps precision multi-track timeline.">
@@ -308,9 +309,9 @@ function homeBody(tag) {
 
     <section class="feature feature-grid" aria-labelledby="agent-workflow">
       <div class="feature-text">
-        <p class="eyebrow">New in ${esc(tag)} · Local Open-Weight Bridges, Scoped Skills &amp; Telegram Remote Control</p>
+        <p class="eyebrow">New in ${esc(tag)} · Linux Packaging, 10 Live QA Fixes &amp; Local Open-Weight Bridges</p>
         <h2 id="agent-workflow">Strata LLM, WanGP GPU visuals, 36 ACP harnesses &amp; optional Telegram <code>/rc</code></h2>
-        <p>Connect your own user-hosted Strata (MIT) LLM/vision server and WanGP (WanGP Community License 2.0, zero code or weights bundled) visual generator via <code>Joy Code → Local Bridges</code> with automatic single-GPU VRAM handoff, 0-credit preflight, and I2V frame staging — allowed even inside Local-only privacy mode. Combine local bridges with 36 local ACP coding harnesses, Point-to-Agent <code>[1]</code> canvas pills, live Program Monitor build stages, and optional desktop-hosted Telegram remote control (<code>/rc</code>, off by default, now with final MP4 export attachment). When enabled and paired with your own BotFather bot (token stored in OS-encrypted local storage), Telegram traffic reaches Telegram servers and model calls go to your selected provider or audited ACP harness (currently Qwen Code; unverified harnesses fail closed), supporting remote timeline editing, authorized <code>/workspace</code> coding controls, and session-scoped approval modes (<code>/approve off</code>, <code>/approve auto</code>, and <code>/approve all</code> — where <code>/approve all</code> includes destructive timeline edits while destructive coding actions still require approval; use <code>/undo</code> or <code>/approve off</code>).</p>
+        <p>Ship and automate on Linux Desktop, CLI, and Worker with <code>.tar.gz</code>, <code>.deb</code>, and <code>AppImage</code> packaging alongside Windows x64, backed by 10 live QA fixes and incremental SQLite snapshot writes. Connect your own user-hosted Strata (MIT) LLM/vision server and WanGP (WanGP Community License 2.0, zero code or weights bundled) visual generator via <code>Joy Code → Local Bridges</code> with automatic single-GPU VRAM handoff, 0-credit preflight, and I2V frame staging — allowed even inside Local-only privacy mode. Combine local bridges with 36 local ACP coding harnesses, Point-to-Agent <code>[1]</code> canvas pills, live Program Monitor build stages, and optional desktop-hosted Telegram remote control (<code>/rc</code>, off by default, now with final MP4 export attachment). When enabled and paired with your own BotFather bot (token stored in OS-encrypted local storage), Telegram traffic reaches Telegram servers and model calls go to your selected provider or audited ACP harness (currently Qwen Code; unverified harnesses fail closed), supporting remote timeline editing, authorized <code>/workspace</code> coding controls, and session-scoped approval modes (<code>/approve off</code>, <code>/approve auto</code>, and <code>/approve all</code> — where <code>/approve all</code> includes destructive timeline edits while destructive coding actions still require approval; use <code>/undo</code> or <code>/approve off</code>).</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/local-bridges.webp" width="1920" height="1038" alt="Settings Local Models and Runtimes dialog showing Strata Local LLM Bridge and WanGP Local Visual Bridge with single-GPU VRAM coexistence handoff.">
@@ -390,13 +391,13 @@ function persianHomeBody(tag) {
       </div>
       <p class="eyebrow">متن‌باز تحت مجوز MIT · نسخه ${esc(tag)}</p>
       <h1>ویرایشگر ویدیوی محلی و آزاد؛ ساخته‌شده برای تدوین‌گران و عامل‌های هوشمند</h1>
-      <p class="lead">تایم‌لاین دقیق ۶۰ فریم با پایگاه‌داده SQLite، چرخ‌های رنگ دایره‌ای در بازرس، پل‌های مدل محلی Strata و WanGP، تایپوگرافی و صدای بومی فارسی و پشتیبانی از ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
+      <p class="lead">پشتیبانی از ویندوز و لینوکس (دسکتاپ، CLI، Worker و بسته‌های <code>.tar.gz</code> / <code>.deb</code> / <code>AppImage</code>)، شتاب تا ۴۰× در اصلاح رنگ و ۸.۷× در کامپوزیتور، ۱۰ رفع اشکال QA زنده، پل‌های محلی Strata و WanGP، تایپوگرافی بومی فارسی و ۳۶ عامل کدنویسی محلی (ACP) — بدون آپلود ابری.</p>
       <p class="actions">
         <a class="button" href="/download">دانلود برای ویندوز (${esc(tag)})</a>
         <a class="button button-quiet" href="${REPOSITORY_URL}">مشاهده کد در گیت‌هاب</a>
         <a class="button button-quiet" href="/">English Version</a>
       </p>
-      <p class="small hero-meta">نصب‌کننده و نسخه قابل‌حمل ویندوز ۶۴بیتی · نسخه مک و خط فرمان لینوکس از سورس · کاملاً رایگان و متن‌باز</p>
+      <p class="small hero-meta">نصب‌کننده و نسخه قابل‌حمل ویندوز ۶۴بیتی · لینوکس دسکتاپ، CLI و Worker (.tar.gz/.deb/AppImage) · نسخه مک از سورس · متن‌باز MIT</p>
 
       <figure class="media-stage">
         <div class="monitor-frame">
@@ -404,22 +405,22 @@ function persianHomeBody(tag) {
             <source src="/video/joy-media-v123-showcase.webm" type="video/webm">
           </video>
         </div>
-        <figcaption class="media-caption">ویدیوی معرفی JOY Media ${esc(tag)} — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
+        <figcaption class="media-caption">ویدیوی معرفی استودیوی JOY Media — تدوین و رندر محلی روی دسکتاپ بدون سرور واسط.</figcaption>
       </figure>
     </section>
 
     <section class="spec-strip" aria-label="ویژگی‌های کلیدی نسخه ${faVersion}">
+      <div class="spec-cell"><strong>لینوکس و ویندوز</strong><span>دسکتاپ، CLI و Worker لینوکس با بسته‌بندی .tar.gz / .deb / AppImage</span></div>
+      <div class="spec-cell"><strong>تا ۴۰× سریع‌تر</strong><span>شتاب ۴۰× اصلاح رنگ و ۸.۷× کامپوزیتور در زمان اجرا</span></div>
+      <div class="spec-cell"><strong>۱۰ رفع اشکال QA زنده</strong><span>بهبود پایداری موتور، ACP، openfilm و رابط کاربری</span></div>
       <div class="spec-cell"><strong>پل‌های مدل محلی</strong><span>اتصال محلی Strata LLM و تولید ویدیوی WanGP با مدیریت خودکار VRAM</span></div>
-      <div class="spec-cell"><strong>چرخ‌های رنگ حرفه‌ای</strong><span>چرخ‌های ۳مسیره، منحنی RGB، تفکیک ۸باند HSL و اسکوپ زنده در بازرس</span></div>
-      <div class="spec-cell"><strong>۳۶ عامل محلی ACP</strong><span>اتصال مستقیم Claude Code، Codex، Grok، Qwen و Kimi به ۱۵ ابزار MCP</span></div>
-      <div class="spec-cell"><strong>صدای بومی فارسی MIT</strong><span>صداهای Chatterbox فارسی، مدل Whisper v2 فارسی و حفظ نیم‌فاصله</span></div>
     </section>
 
     <section class="feature" aria-labelledby="fa-workspace">
       <div class="feature-text">
         <p class="eyebrow">محیط کار ابسیدین سه‌طیف · نسخه ${faVersion}</p>
-        <h2 id="fa-workspace">چرخ‌های رنگ یکپارچه، خط‌کش دقیق تایم‌لاین و روانکاری ۶۰ فریم</h2>
-        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. در نسخه ${faVersion} پنل کامل اصلاح رنگ با چرخ‌های دایره‌ای، منحنی‌ها و اسکوپ زنده مستقیماً در تب <code>Color</code> بازرس قرار گرفته، خط‌کش و زوم تایم‌لاین با دقت فریم بازنویسی شده، پالت سه‌طیف ابسیدین یکپارچه شده و خروجی MP4 بلافاصله پس از ویرایش اجرا می‌شود.</p>
+        <h2 id="fa-workspace">چرخ‌های رنگ یکپارچه با شتاب ۴۰× و کامپوزیتور ۸.۷× سریع‌تر</h2>
+        <p>تمام پروژه‌ها در پوشه مستقل <code>.joyproj</code> با SQLite WAL ذخیره می‌شوند و بین نسخه دسکتاپ و خط فرمان مشترک هستند. در نسخه ${faVersion} شتاب پردازش رنگ تا ۴۰× و سرعت کامپوزیتور تا ۸.۷× افزایش یافته، ۱۰ اشکال QA زنده در موتور و ACP و <code>openfilm</code> و رابط کاربری برطرف شده و پنل کامل اصلاح رنگ با چرخ‌های دایره‌ای، منحنی‌ها و اسکوپ زنده مستقیماً در تب <code>Color</code> بازرس با اجرای فوری خروجی MP4 در دسترس است.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/hero.webp" width="1920" height="1038" alt="نمای محیط کار JOY Media نسخه ${faVersion} با چرخ‌های رنگ دایره‌ای در بازرس، مجسمه سه‌بعدی در مانیتور، کتابخانه رسانه، Joy Code و تایم‌لاین دقیق ۶۰ فریم.">
@@ -428,9 +429,9 @@ function persianHomeBody(tag) {
 
     <section class="feature feature-grid" aria-labelledby="fa-agent">
       <div class="feature-text">
-        <p class="eyebrow">جدید در نسخه ${faVersion} · پل‌های محلی Strata و WanGP و کنترل از راه دور اختیاری تلگرام</p>
+        <p class="eyebrow">جدید در نسخه ${faVersion} · بسته‌بندی لینوکس، ۱۰ رفع اشکال QA زنده و پل‌های محلی Strata و WanGP</p>
         <h2 id="fa-agent">مدل‌های وزن‌باز محلی، ۳۶ عامل ACP و ارسال خودکار خروجی ویدیو در تلگرام</h2>
-        <p>سرور محلی Strata (مدل زبانی و بینایی MIT) و WanGP (تولید ویدیو و تصویر روی کارت گرافیک بدون اعتبار و بدون گنجاندن کد WanGP در اپ) را با آزادسازی خودکار VRAM در منوی <code>Joy Code → Local Bridges</code> متصل کنید — حتی در حالت حریم خصوصی Local-only. نسخه ${faVersion} در کنار ۳۶ عامل ACP و انتخاب ناحیه روی مانیتور، کنترل از راه دور اختیاری در تلگرام (<code>/rc</code>، به‌صورت پیش‌فرض خاموش با دروازه روی دسکتاپ و همراه با ارسال فایل ویدیوی نهایی در چت) را ارائه می‌دهد. با اتصال و جفت‌سازی ربات شخصی BotFather روی دسکتاپ (توکن در حافظه رمزنگاری‌شده سیستم‌عامل می‌ماند)، پیام‌ها، پاسخ‌ها، دیف‌ها، خلاصه عملیات و جزئیات تأیید از سرورهای تلگرام عبور می‌کنند و درخواست‌های مدل مستقیماً به ارائه‌دهنده ابری/محلی انتخابی شما یا عامل ACP تأییدشده (فعلاً Qwen Code؛ سایر عامل‌های تأییدنشده در تلگرام مسدود می‌مانند) ارسال می‌شوند. این قابلیت از ویرایش تایم‌لاین از راه دور، کنترل پوشه کدنویسی مجاز <code>/workspace</code> و حالت‌های تأیید <code>/approve off</code> (پرسش برای هر تغییر)، <code>/approve auto</code> (افزودنی‌های ایمن تایم‌لاین؛ تغییرات مخرب و کدنویسی نیازمند تأیید) و <code>/approve all</code> (اجرای خودکار ویرایش‌های تایم‌لاین در همان نشست از جمله ویرایش‌های مخرب تایم‌لاین با قابلیت بازگشت با <code>/undo</code> و بازنشانی با <code>/approve off</code> یا خروج/ریستارت، در حالی که اقدامات مخرب کدنویسی همچنان نیازمند تأیید هستند) پشتیبانی می‌کند.</p>
+        <p>نسخه ${faVersion} پشتیبانی کامل از لینوکس (دسکتاپ، CLI، Worker و بسته‌های <code>.tar.gz</code>، <code>.deb</code> و <code>AppImage</code>) را در کنار ویندوز ۶۴بیتی ارائه می‌دهد. سرور محلی Strata (مدل زبانی و بینایی MIT) و WanGP (تولید ویدیو و تصویر روی کارت گرافیک بدون اعتبار و بدون گنجاندن کد WanGP در اپ) را با آزادسازی خودکار VRAM در منوی <code>Joy Code → Local Bridges</code> متصل کنید — حتی در حالت حریم خصوصی Local-only. نسخه ${faVersion} در کنار ۳۶ عامل ACP و انتخاب ناحیه روی مانیتور، کنترل از راه دور اختیاری در تلگرام (<code>/rc</code>، به‌صورت پیش‌فرض خاموش با دروازه روی دسکتاپ و همراه با ارسال فایل ویدیوی نهایی در چت) را ارائه می‌دهد. با اتصال و جفت‌سازی ربات شخصی BotFather روی دسکتاپ (توکن در حافظه رمزنگاری‌شده سیستم‌عامل می‌ماند)، پیام‌ها، پاسخ‌ها، دیف‌ها، خلاصه عملیات و جزئیات تأیید از سرورهای تلگرام عبور می‌کنند و درخواست‌های مدل مستقیماً به ارائه‌دهنده ابری/محلی انتخابی شما یا عامل ACP تأییدشده (فعلاً Qwen Code؛ سایر عامل‌های تأییدنشده در تلگرام مسدود می‌مانند) ارسال می‌شوند. این قابلیت از ویرایش تایم‌لاین از راه دور، کنترل پوشه کدنویسی مجاز <code>/workspace</code> و حالت‌های تأیید <code>/approve off</code> (پرسش برای هر تغییر)، <code>/approve auto</code> (افزودنی‌های ایمن تایم‌لاین؛ تغییرات مخرب و کدنویسی نیازمند تأیید) و <code>/approve all</code> (اجرای خودکار ویرایش‌های تایم‌لاین در همان نشست از جمله ویرایش‌های مخرب تایم‌لاین با قابلیت بازگشت با <code>/undo</code> و بازنشانی با <code>/approve off</code> یا خروج/ریستارت، در حالی که اقدامات مخرب کدنویسی همچنان نیازمند تأیید هستند) پشتیبانی می‌کند.</p>
       </div>
       <figure class="shot-frame">
         <img class="shot" src="/img/local-bridges.webp" width="1920" height="1038" alt="تنظیمات پل‌های محلی Strata و WanGP با مدیریت خودکار حافظه کارت گرافیک VRAM.">
@@ -851,7 +852,7 @@ export function renderSite({ tag, commit, sums = null, sumsSha256 = null }) {
       active: '/fa',
       lang: 'fa',
       dir: 'rtl',
-      description: `JOY Media نسخه ${faVersion}؛ ویرایشگر ویدیوی محلی و آزاد با تایپوگرافی بومی فارسی، مهارت‌های محدودشده Joy Code و ۳۶ عامل کدنویسی محلی ACP.`,
+      description: `JOY Media نسخه ${faVersion}؛ ویرایشگر ویدیوی محلی و آزاد با پشتیبانی لینوکس (دسکتاپ/CLI/Worker و بسته‌های .tar.gz/.deb/AppImage)، شتاب رنگ تا ۴۰× و کامپوزیتور ۸.۷×، ۱۰ رفع اشکال QA زنده، پل‌های محلی Strata و WanGP و ۳۶ عامل کدنویسی محلی ACP.`,
       body: persianHomeBody(tag),
     }),
     'download.html': layout({

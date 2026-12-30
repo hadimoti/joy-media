@@ -567,9 +567,9 @@ describe('BUG-P11-CLI-03..07: SQLite lock handling, inspect clip kinds/bindings,
     });
   });
 
-  it('BUG-P11-CLI-05: reports version 1.2.3 across CLI_VERSION and JOY_MCP_HOST_VERSION', () => {
-    expect(CLI_VERSION).toBe('1.2.3');
-    expect(JOY_MCP_HOST_VERSION).toBe('1.2.3');
+  it('BUG-P11-CLI-05: reports version 1.2.5 across CLI_VERSION and JOY_MCP_HOST_VERSION', () => {
+    expect(CLI_VERSION).toBe('1.2.5');
+    expect(JOY_MCP_HOST_VERSION).toBe('1.2.5');
   });
 
   it('BUG-P11-CLI-06: caps joy-media edit --help column padding at <= 48 chars without 100+ space runs', () => {

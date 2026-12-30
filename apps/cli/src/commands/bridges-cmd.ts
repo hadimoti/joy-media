@@ -679,7 +679,7 @@ export function createCliWanGpMcpClient(
         await rpc('initialize', {
           protocolVersion: '2025-03-26',
           capabilities: {},
-          clientInfo: { name: 'joy-media-cli', version: '1.2.3' },
+          clientInfo: { name: 'joy-media-cli', version: '1.2.5' },
         });
         try {
           await rpc('notifications/initialized', undefined, true);

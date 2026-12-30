@@ -149,7 +149,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
     expect(init.status).toBe(200);
     expect((init.json['result'] as Record<string, unknown>)['serverInfo']).toEqual({
       name: 'joy-media-live',
-      version: '1.2.3',
+      version: '1.2.5',
     });
 
     const list = await rpcCall(bridge, { jsonrpc: '2.0', id: 3, method: 'tools/list' });
@@ -4030,7 +4030,7 @@ describe('JoyLiveMcpBridge (WP-1.1)', () => {
       ) as Record<string, unknown>;
       expect(capPayload).toMatchObject({
         ok: true,
-        joyVersion: '1.2.3',
+        joyVersion: '1.2.5',
         mcpProtocolVersions: ['2025-03-26'],
         activeWindow: { windowId: 505, projectId: 'proj-live-cap' },
         renderProfiles: ['encode', 'master', 'draft'],
