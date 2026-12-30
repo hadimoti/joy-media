@@ -78,17 +78,17 @@ describe('parseSha256Sums (PLAN-v4 7b)', () => {
 });
 
 describe('release tag and download links', () => {
-  it('defaults to the version in apps/site/package.json (v1.2.3)', () => {
+  it('defaults to the version in apps/site/package.json (v1.2.5)', () => {
     const pkg = JSON.parse(readFileSync(join(SITE_DIR, 'package.json'), 'utf8')) as {
       version: string;
     };
     expect(DEFAULT_RELEASE_TAG).toBe(`v${pkg.version}`);
-    expect(DEFAULT_RELEASE_TAG).toBe('v1.2.3');
+    expect(DEFAULT_RELEASE_TAG).toBe('v1.2.5');
   });
 
   it('rejects tags that are not vX.Y.Z', () => {
-    expect(() => renderSite({ tag: 'latest', commit: 'x' })).toThrow(/v1\.2\.3/);
-    expect(() => renderSite({ tag: '1.1.0', commit: 'x' })).toThrow(/v1\.2\.3/);
+    expect(() => renderSite({ tag: 'latest', commit: 'x' })).toThrow(/v1\.2\.5/);
+    expect(() => renderSite({ tag: '1.1.0', commit: 'x' })).toThrow(/v1\.2\.5/);
   });
 
   it('builds tag-specific GitHub URLs, never /latest/download/', () => {
@@ -99,18 +99,28 @@ describe('release tag and download links', () => {
     }
   });
 
-  it('renders the target tag dynamically across English and Persian markup with zero stale v1.2.1 leakage', () => {
+  it('renders the target tag dynamically across English and Persian markup with zero stale v1.2.1/v1.2.3 leakage', () => {
     const files = build();
     const faVersion = toPersianDigits(versionNumber(TAG));
     for (const [path, html] of Object.entries(files).filter(([key]) => key.endsWith('.html'))) {
       expect(html, `${path} brand badge`).toContain(`<span class="brand-badge">${TAG}</span>`);
       expect(html, `${path} must not leak v1.2.1`).not.toContain('v1.2.1');
       expect(html, `${path} must not leak ۱.۲.۱`).not.toContain('۱.۲.۱');
+      expect(html, `${path} must not leak v1.2.3`).not.toContain('v1.2.3');
+      expect(html, `${path} must not leak ۱.۲.۳`).not.toContain('۱.۲.۳');
     }
     expect(files['index.html']).toContain(`Release ${TAG}`);
     expect(files['index.html']).toContain(`aria-label="${TAG} highlights"`);
+    expect(files['index.html']).toContain('40× Color Grading');
+    expect(files['index.html']).toContain('8.7× compositor');
+    expect(files['index.html']).toContain('AppImage');
+    expect(files['index.html']).toContain('10 live QA fixes');
     expect(files['fa.html']).toContain(`نسخه ${TAG}`);
     expect(files['fa.html']).toContain(`نسخه ${faVersion}`);
+    expect(files['fa.html']).toContain('AppImage');
+    expect(files['fa.html']).toContain('۴۰×');
+    expect(files['fa.html']).toContain('۸.۷×');
+    expect(files['download.html']).toContain('Linux Desktop, CLI &amp; Worker');
   });
 });
 
@@ -187,8 +197,8 @@ describe('release records and build script truthfulness', () => {
       const currentText = readFileSync(currentSumsFile, 'utf8');
       const currentMap = parseSha256Sums(currentText, TAG);
       expect([...currentMap.keys()].sort()).toEqual([...NAMES].sort());
-      // Guard against accidentally copying v1.2.1 or v1.2.2 hashes into v1.2.3.
-      for (const prevTag of ['v1.2.1', 'v1.2.2']) {
+      // Guard against accidentally copying historical hashes into v1.2.5.
+      for (const prevTag of ['v1.2.1', 'v1.2.2', 'v1.2.3']) {
         const prevText = readFileSync(join(SITE_DIR, 'release', prevTag, 'SHA256SUMS.txt'), 'utf8');
         const prevHashes = new Set(parseSha256Sums(prevText, prevTag).values());
         for (const [name, hash] of currentMap.entries()) {
@@ -198,8 +208,8 @@ describe('release records and build script truthfulness', () => {
       return;
     }
 
-    // Pre-release state: build script must emit explicit placeholder state and never fall back to v1.2.1.
-    const outDir = mkdtempSync(join(tmpdir(), 'joy-site-v122-'));
+    // Pre-release state: build script must emit explicit placeholder state and never fall back to a previous tag.
+    const outDir = mkdtempSync(join(tmpdir(), 'joy-site-v125-'));
     try {
       execFileSync(process.execPath, [BUILD_SCRIPT, '--out', outDir], {
         cwd: SITE_DIR,
@@ -219,6 +229,7 @@ describe('release records and build script truthfulness', () => {
       const downloadHtml = readFileSync(join(outDir, 'download.html'), 'utf8');
       expect(downloadHtml.match(/data-sha256-state="placeholder"/g)).toHaveLength(NAMES.length);
       expect(downloadHtml).not.toContain('v1.2.1');
+      expect(downloadHtml).not.toContain('v1.2.3');
 
       // Publish guard must fail closed when checksums are required but not yet published.
       expect(() =>

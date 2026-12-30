@@ -1,8 +1,8 @@
 # JOY Media — Current State & Architecture Ledger
 
-**Last Updated:** 2026-12-28 (UTC)
-**Target Release:** `v1.2.3` (MIT Open Source)
-**Primary Surfaces:** Local-First Desktop NLE (Windows x64 installer/ZIP, macOS from source), Headless CLI & 15-Tool Stdio MCP Server (Windows/macOS/Linux)
+**Last Updated:** 2026-12-30 (UTC)
+**Target Release:** `v1.2.5` (MIT Open Source)
+**Primary Surfaces:** Local-First Desktop NLE (Windows x64 installer/ZIP, Linux `.tar.gz`/`.deb`/`AppImage` + source, macOS from source), Headless CLI & 15-Tool Stdio MCP Server (Windows/Linux/macOS)
 **Public Landing Site:** Static bilingual EN/FA RTL site at [`https://joyst.ir`](https://joyst.ir) / [`https://joyst.ir/fa`](https://joyst.ir/fa) (`apps/site`, zero scripts, zero forms, zero cookies, zero server API)  
 **Historical Log:** Preserved at [`docs/archive/STATE-historical-2026-09-18.md`](docs/archive/STATE-historical-2026-09-18.md)
 
@@ -34,7 +34,14 @@ JOY Media is a **100% local-first, open-source MIT video editor, headless CLI, a
 
 ---
 
-## 2. Release v1.2.3 Highlights
+## 2. Release v1.2.5 Highlights
+
+See [`RELEASE_NOTES_v1.2.5.md`](RELEASE_NOTES_v1.2.5.md) for the complete user-facing breakdown (historical `RELEASE_NOTES_v1.2.3.md`, `RELEASE_NOTES_v1.2.2.md`, `RELEASE_NOTES_v1.2.1.md`, and `RELEASE_NOTES_v1.2.0.md` remain intact):
+
+1. **Linux Desktop, CLI, Worker & Packaging Support (PR #87, `ef16232f6`)** (`apps/desktop/scripts/package-linux-artifacts.mjs`, `apps/desktop/build/joy-media.png`, `apps/desktop/src/main/protocol-registration.ts`, `apps/desktop/src/main/electron-entry.ts`, `apps/desktop/src/main/secrets/electron-secret-store.ts`, `apps/desktop/src/main/worker-supervisor.ts`, `apps/desktop/src/main/native-verified-export.ts`, `apps/desktop/src/main/gpu-encode-fallback.ts`, `apps/cli/src/utils/sqlite-location.ts`, `apps/cli/src/commands/doctor-local-cmd.ts`, `apps/worker/audio/joy_deepfilternet_runner.mjs`): `256x256` PNG icon, `.desktop` `x-scheme-handler/joy` + `CHROME_DESKTOP`, `package:linux` `.tar.gz`/`.deb`/`AppImage` + `.sha256` sidecars, Linux Ozone/Wayland auto-hint, detached POSIX worker process-group reaping, `EXDEV` atomic export fallback, fail-closed `libsecret`/`kwallet5`/`kwallet6` diagnostics, Desktop <-> CLI XDG SQLite parity, Linux `doctor-local`, `deep-filter` Linux binary wiring, and `h264_nvenc` -> `h264_vaapi` -> `libx264` encoder chains.
+2. **v1.2.4 Runtime Performance, Live QA & Agent Evals (PR #86, `a0bef0079`, folded into `v1.2.5`)**: up to `40x` Color Grade v2 speedup, `8.7x` 1080p film compositor speedup, `55x` CAS SQLite snapshot speedup, `5x` faster sharded CI, 10 Project 15/16 live QA fixes plus 13 High and 13 Medium Stage-2 runtime bug fixes, offline `AGENTS.md` + `pnpm eval:agent` 10/10 harness (`tooling/agent-evals/`), 317 dead files removed, and 94 obsolete/vacuous test suites pruned.
+
+## 3. Release v1.2.3 Highlights (Prior Published Baseline)
 
 See [`RELEASE_NOTES_v1.2.3.md`](RELEASE_NOTES_v1.2.3.md) and [`docs/USER-GUIDE-v1.2.3.md`](docs/USER-GUIDE-v1.2.3.md) for the complete user-facing breakdown (historical `RELEASE_NOTES_v1.2.2.md`, `RELEASE_NOTES_v1.2.1.md`, and `RELEASE_NOTES_v1.2.0.md` remain intact):
 
@@ -46,8 +53,8 @@ See [`RELEASE_NOTES_v1.2.3.md`](RELEASE_NOTES_v1.2.3.md) and [`docs/USER-GUIDE-v
 
 ---
 
-## 3. Release Status (`v1.2.3` Checksums Verified)
+## 4. Release Status (`v1.2.5` Preparing; `v1.2.3` Checksums Verified)
 
-- **Windows x64 Release Payload:** Built on clean `main` commit `918d909ea8488e8663b1b26de2783e6be43d6f29` (`release: JOY Media v1.2.3 (#65)`), smoke-verified via `joy-media.exe --smoke` and `smoke-standalone.mjs`, with all 6 immutable payload digests recorded in `apps/site/release/v1.2.3/SHA256SUMS.txt` (`sha256=f3e31f6a73aaebe5644fab2342a53b4c34e6606a4ade264b71807d362aa9c669`).
-- **Landing Site Build Integrity:** `apps/site/scripts/build.mjs --require-sums` builds with `release_tag=v1.2.3` and `hash_source=SHA256SUMS.txt` (zero placeholder digests).
-- **Historical Checksum Preservation:** `v1.1.0`, `v1.1.1`, `v1.2.0`, `v1.2.1`, and `v1.2.2` `SHA256SUMS.txt` records remain intact under `apps/site/release/`.
+- **v1.2.5 Release Branch:** `release/v1.2.5` branched from merged PR #87 (`ef16232f6`) with version lockstep bumped to `1.2.5`, `RELEASE_NOTES_v1.2.5.md`, `README.md`, and `STATE.md` updated. Final Windows/Linux `v1.2.5` payload builds and `SHA256SUMS.txt` publication are pending release packaging.
+- **Prior Published Windows x64 Release Payload (`v1.2.3`):** Built on clean `main` commit `918d909ea8488e8663b1b26de2783e6be43d6f29` (`release: JOY Media v1.2.3 (#65)`), smoke-verified via `joy-media.exe --smoke` and `smoke-standalone.mjs`, with all 6 immutable payload digests recorded in `apps/site/release/v1.2.3/SHA256SUMS.txt` (`sha256=f3e31f6a73aaebe5644fab2342a53b4c34e6606a4ade264b71807d362aa9c669`).
+- **Historical Checksum Preservation:** `v1.1.0`, `v1.1.1`, `v1.2.0`, `v1.2.1`, `v1.2.2`, and `v1.2.3` `SHA256SUMS.txt` records remain intact under `apps/site/release/`.

@@ -528,7 +528,7 @@ export function createStreamableHttpMcpClient(
 ): StreamableHttpMcpClientHandle {
   let sessionId: string | undefined;
   let nextId = 1;
-  const clientInfo = options.clientInfo ?? { name: 'JOY Media Desktop', version: '1.2.3' };
+  const clientInfo = options.clientInfo ?? { name: 'JOY Media Desktop', version: '1.2.5' };
 
   async function rpc(
     method: string,
