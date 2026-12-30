@@ -1,0 +1,6 @@
+bb669ab7850d2e06a117ee9642014b636f712a6c5a41d80a8997869120c5a555  joy-media-bundle.mjs
+575b3cb5ae19458b19fdb954d9da95d27cd5357a7cb85d3e67c980aba214119d  joy-media-release-manifest.json
+73917c409dcb2c5e7aca0ba70f649d0c6efa27bedc56eb2ef9bc3895fa8851c7  joy-media-windows-x64-v1.2.5.zip
+5304ef8d4a56253639c72aa31bb822e9ef6bfad8e3fe4ea9cfa17689aa553b90  joy-media.exe
+b92425d9bf06c5cd4e59342629abcf3bf7488c0ecf44bf26417f5643a30e445f  joy-worker.exe
+4370f8c8fb4ade339eb260231e9b4ece5fe86cf995cb6c289fb5d79edf91e3ad  joy-media-setup.exe
